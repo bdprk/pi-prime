@@ -77,7 +77,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
     const codemodeSurface = `${codemodeSections[0] ?? ''}\n${declared.get('codemode') ?? ''}`;
     if (tools?.includes('read')) { assert.deepEqual([...declared.keys()], ['read']); return; }
     const codemode = !tools?.includes('-codemode'), only = codemode && model === gpt;
-    assert.equal(declared.has('review'), true);
+    assert.equal(declared.has('review'), !tools?.includes('-review'));
     assert.equal(declared.has('codemode'), codemode);
     assert.equal(session.getActiveToolNames().includes('tool_search'), !tools?.includes('-tool_search'));
     assert.equal(declared.has('tool_search'), !tools?.includes('-tool_search'));
@@ -104,7 +104,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
       assert.equal(await readFile(join(cwd, 'sections.ini'), 'utf8'), '[download]\ntimeout = 30\n[login]\ntimeout = 60\n');
     }
   }
-  for (const [model, tools] of [[gpt], [claude], [gpt, ['-codemode']], [gpt, ['-tool_search']], [gpt, ['read']]]) {
+  for (const [model, tools] of [[gpt], [claude], [gpt, ['-codemode']], [gpt, ['-tool_search']], [gpt, ['-review']], [gpt, ['read']]]) {
     await t.test([model.id, ...(tools ?? ['defaults'])].join(' '), t => checkSession(t, model, tools));
   }
 });

@@ -2,12 +2,14 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { getCurrentTools, createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRegistry, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import review, { parseReview } from "../src/review/index.ts";
-import { defaultIntent, reviewer, type runReview } from "../src/review/flow.ts";
+import { defaultIntent, reviewer, runReview } from "../src/review/flow.ts";
 import { investigate, reviewMcp } from "../src/review/session.ts";
 import { workspace } from "../src/review/changes.ts";
 
@@ -46,7 +48,7 @@ function reply(content: AssistantMessage["content"], input = 1) {
 	return stream;
 }
 
-async function fixture(t: TestContext, persist = false) {
+async function fixture(t: TestContext, persist: boolean | "local" = false) {
 	const root = mkdtempSync(join(tmpdir(), "pi-review-test-"));
 	const cwd = join(root, "work");
 	mkdirSync(cwd);
@@ -56,7 +58,7 @@ async function fixture(t: TestContext, persist = false) {
 	const git = (...args: string[]) =>
 		execFileSync("git", ["-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8" });
 	for (const f of ["a.txt", "b.txt"]) save(f, "before\r\n");
-	const sm = persist ? SessionManager.create(cwd, join(root, "sessions")) : SessionManager.inMemory(cwd);
+	const sm = persist ? SessionManager.create(cwd, join(persist === "local" ? cwd : root, "sessions")) : SessionManager.inMemory(cwd);
 	const original = sm.appendMessage({ role: "user", timestamp: Date.now(), content: "OLD_CONTEXT" });
 	sm.appendContextEdit(original, { content: "EFFECTIVE_CONTEXT" });
 	const settingsManager = SettingsManager.inMemory({ cacheWarming: "off", compaction: { enabled: false } });
@@ -113,7 +115,7 @@ const names = (ctx: Request) => getCurrentTools(ctx.messages).map(t => t.name).s
 const direct = { ...model, id: "check", provider: "other", reasoning: true, thinkingLevelMap: { max: "max" } };
 const directTools = ["codemode", "edit", "exec_command", "read", "terminal_sessions", "write", "write_stdin"];
 
-async function setup(t: TestContext, persist = false) {
+async function setup(t: TestContext, persist: boolean | "local" = false) {
 	for (const key of ["PI_PRIME_REVIEW_MODEL", "PI_PRIME_REVIEW_MCP", "PI_PRIME_MFT_SERVICE"]) {
 		const prior = process.env[key];
 		delete process.env[key];
@@ -129,7 +131,7 @@ async function setup(t: TestContext, persist = false) {
 	f.git("init", "-q");
 	f.git("config", "core.autocrlf", "false");
 	f.save("AGENTS.md", "Use inclusive ranges.");
-	f.git("add", ".");
+	f.git("add", "a.txt", "b.txt", "AGENTS.md");
 	f.git(
 		"-c",
 		"user.name=Test",
@@ -279,6 +281,74 @@ test("the overview and file list include untracked names outside the invocation 
 	await assert.rejects(verify, /target changed/);
 });
 
+test("intent-to-add paths and file/directory swaps preserve both Git diffs", async t => {
+	const { root, cwd, git, save } = await setup(t);
+	mkdirSync(join(cwd, "old"));
+	save("old/child", "before");
+	git("add", "old/child");
+	rmSync(join(cwd, "old/child"));
+	rmSync(join(cwd, "old"), { recursive: true });
+	save("old", "flat");
+	rmSync(join(cwd, "a.txt"));
+	mkdirSync(join(cwd, "a.txt"));
+	save("a.txt/child", "after");
+	save("empty", "");
+	save("[new] file", "new");
+	git("--literal-pathspecs", "add", "-N", "--", "[new] file", "empty");
+	const dest = join(root, "copy");
+	const verify = await (await workspace(cwd)).prepare(dest, t.signal);
+	for (const args of [["diff"], ["diff", "--cached"], ["status", "--porcelain=v2", "-uall"]])
+		assert.equal(execFileSync("git", args, { cwd: dest, encoding: "utf8" }), git(...args));
+	assert.equal(readFileSync(join(dest, "a.txt/child"), "utf8"), "after");
+	assert.equal(readFileSync(join(dest, "old"), "utf8"), "flat");
+	await verify();
+});
+
+test("empty Git link placeholders survive, populated submodules stay outside the copy", async t => {
+	const { cwd, root, git, save } = await setup(t);
+	git("update-index", "--add", "--cacheinfo", "160000", git("rev-parse", "HEAD").trim(), "sub");
+	mkdirSync(join(cwd, "sub"));
+	const copy = join(root, "copy");
+	const verify = await (await workspace(cwd)).prepare(copy, t.signal);
+	assert(existsSync(join(copy, "sub")));
+	await verify();
+	save("sub/inner", "nested");
+	await assert.rejects(verify, /changed/);
+	await assert.rejects((await workspace(cwd)).prepare(join(root, "other"), t.signal), /nested repository/);
+});
+
+test("moving a comparison ref invalidates its review, unrelated fetches retain snapshot IDs", async t => {
+	const { root, cwd, git, save } = await setup(t);
+	const old = git("rev-parse", "HEAD").trim();
+	git("update-ref", "refs/remotes/origin/main", old);
+	save("a.txt", "next");
+	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false",
+		"commit", "-qam", "next");
+	const current = git("rev-parse", "HEAD").trim();
+	const verify = await (await workspace(cwd)).prepare(join(root, "copy"), t.signal);
+	git("update-ref", "refs/remotes/origin/main", current);
+	await assert.rejects(() => verify("Check origin/main..HEAD"), /target changed/);
+	await assert.rejects(() => verify("复核HEAD...origin/main这次改动"), /target changed/);
+	await assert.rejects(() => verify("检查refs/remotes/origin/main..HEAD"), /target changed/);
+	assert.deepEqual(await verify("pending changes against origin/main-next"), [
+		{ ref: "refs/remotes/origin/main", reviewed: old, current },
+	]);
+});
+
+test("visible transcripts fail before inference, ignored sessions stay out of the checkout", async t => {
+	const { session, runtime, sm, save } = await setup(t, "local");
+	let turns = 0;
+	t.mock.method(runtime, "streamSimple", () => ++turns === 1
+		? reply([tool("a", "read", { path: "a.txt" })]) : reply([text(result)]));
+	session.agent.streamFunction = () => reply([text("checked")]);
+	await assert.rejects(session.prompt("/review Check HEAD"), /--session-dir/);
+	assert.equal(turns, 0);
+	save(".gitignore", "sessions/\n");
+	await session.prompt("/review Check HEAD");
+	assert.equal(turns, 2);
+	assert(sm.getEntries().some(e => e.type === "custom_message" && e.customType === "review"));
+});
+
 test("a newly initialized workspace detects restaging even with identical status", async t => {
 	const { git, cwd, root, save } = await fixture(t);
 	git("init", "-q");
@@ -334,6 +404,21 @@ test("MCP defaults to none and can narrow a global server to individual tools", 
 	assert.deepEqual(selected, [["docs", server]]);
 });
 
+test("review MCP honors literal names, ordered glob exposure and exact overrides", async t => {
+	const { root } = await fixture(t);
+	writeFileSync(join(root, "mcp.json"), JSON.stringify({ mcpServers: { docs: {
+		url: "https://example.invalid/mcp", exposure: "direct",
+		toolExposure: { "read_*": "direct", "edit.*": "hidden", "edit.ok": "direct", "*": "hidden" },
+	} } }));
+	for (const selection of ["docs/*", "docs/read_*", "docs/edit.bad", "docs/toString", "docs/other"])
+		assert.throws(() => reviewMcp(root, selection));
+	const servers: unknown[] = [];
+	const api = { registerMcpServer: (_name: string, config: unknown) => servers.push(config) } as unknown as ExtensionAPI;
+	await reviewMcp(root, "docs/read_item,docs/edit.ok")[1](api);
+	assert.deepEqual(servers, [{ url: "https://example.invalid/mcp", exposure: "hidden",
+		toolExposure: { read_item: "direct", "edit.ok": "direct" } }]);
+});
+
 test("review MCP waits for the checkout if any selected server uses stdio", async t => {
 	const { root, cwd } = await fixture(t);
 	writeFileSync(join(root, "mcp.json"), JSON.stringify({
@@ -360,12 +445,12 @@ test("clean tree and no intent fails locally; an explicit intent reaches the rev
 		n++;
 		return reply([text('{"clarify":"请指定要检查的提交。"}')]);
 	});
-	await session.prompt("/review");
-	assert.match(errors[0], /工作区没有.*审核目的/);
+	await assert.rejects(session.prompt("/review"), /工作区没有.*审核目的/);
+	await assert.rejects(session.prompt("/review cancel"), /No review is running/);
 	assert.equal(n, 0);
-	await session.prompt("/review 看下刚才的改动");
+	await assert.rejects(session.prompt("/review 看下刚才的改动"), /请指定要检查的提交/);
 	assert.equal(n, 1);
-	assert.match(errors[1], /请指定要检查的提交/);
+	assert.deepEqual(errors, []);
 	assert(!sm.getEntries().some((e) => e.type === "custom_message"));
 });
 
@@ -373,6 +458,120 @@ const target = "pending changes against HEAD";
 const report = "## Boundary\nstart=end loses the only item. See a.txt:1.\n\nNo runtime tests.";
 const result = JSON.stringify({ target, report });
 type Report = Awaited<ReturnType<typeof runReview>>;
+
+test("a selected HTTP MCP server authenticates with the parent provider", { timeout: 15000 }, async t => {
+	const { session, runtime, root } = await setup(t);
+	const prior = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = root;
+	t.after(() => {
+		if (prior === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prior;
+	});
+	const token = "fixture-provider-token";
+	t.mock.method(runtime, "getAuth", async (provider: string) =>
+		provider === "fixture" ? { auth: { apiKey: token } } : undefined);
+	let observed!: (ok: boolean) => void;
+	const authenticated = new Promise<boolean>(resolve => { observed = resolve; });
+	const server = createServer((req, res) => {
+		req.resume();
+		observed(req.headers.authorization === "Bearer " + token);
+		res.writeHead(403).end();
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	t.after(() => { server.closeAllConnections(); server.close(); });
+	const address = server.address();
+	assert(address && typeof address === "object");
+	const docs = { url: "http://127.0.0.1:" + address.port + "/mcp", auth: { provider: "fixture" } };
+	writeFileSync(join(root, "mcp.json"), JSON.stringify({ mcpServers: { docs } }));
+	process.env.PI_PRIME_REVIEW_MCP = "docs/lookup";
+	t.mock.method(runtime, "streamSimple", async (_m: unknown, ctx: Request) => {
+		assert(await authenticated);
+		assert(!JSON.stringify(ctx.messages).includes(token));
+		return ctx.messages.some(m => m.role === "toolResult")
+			? reply([text(result)]) : reply([tool("a", "read", { path: "a.txt" })]);
+	});
+	session.agent.streamFunction = () => reply([text("checked")]);
+	await session.prompt("/review Check HEAD");
+});
+
+test("inherited and explicit virtual reviewers use Pi routing and provider request settings", async t => {
+	const { session, runtime } = await setup(t);
+	const physical = runtime.getModel("openai", "gpt-4.1");
+	assert(physical);
+	runtime.registerVirtualModel({
+		provider: "test-route", id: "auto", name: "router",
+		route: () => ({ model: physical, thinkingLevel: "off" }),
+	});
+	const virtual = runtime.getModel("test-route", "auto");
+	assert(virtual);
+	const ctx = session.extensionRunner.createContext();
+	t.mock.method(ctx.modelRegistry, "getAvailable", () => [virtual]);
+	let calls = 0;
+	t.mock.method(runtime, "streamSimple", (actual: typeof physical, req: Request, options: Record<string, unknown>) => {
+		assert.equal(actual?.id, physical.id);
+		assert.equal(options.timeoutMs, 12345);
+		assert.equal(options.maxRetries, 2);
+		assert.equal(options.transport, "sse");
+		++calls;
+		return req.messages.some(m => m.role === "toolResult")
+			? reply([text(result)]) : reply([tool("a", "read", { path: "a.txt" })]);
+	});
+	for (const spec of [undefined, "test-route/auto:off"]) {
+		const details = await runReview({ ...ctx, model: virtual, thinkingLevel: "off" },
+			{ intent: "Check HEAD", model: spec }, t.signal, [], () => {}, {
+				transport: "sse", httpIdleTimeoutMs: 12345, retry: { provider: { maxRetries: 2 } },
+			});
+		assert.equal(details.reviewer, "test-route/auto");
+	}
+	assert.equal(calls, 4);
+});
+
+test("TUI accepts /review cancel and Kitty Escape while preparing the review", { timeout: 15000 }, async t => {
+	const { session, runtime } = await setup(t);
+	const ui = session.extensionRunner.createContext().ui;
+	let key: Parameters<typeof ui.onTerminalInput>[0] | undefined;
+	let done!: () => void;
+	const errors: string[] = [];
+	await session.bindExtensions({ mode: "tui", uiContext: {
+		...ui,
+		onTerminalInput(fn) { key = fn; return () => { key = undefined; done(); }; },
+		notify(message) { errors.push(message); },
+	} });
+	const stream = t.mock.method(runtime, "streamSimple", () => reply([text(result)]));
+	for (const action of ["command", "escape"]) {
+		const finished = new Promise<void>(resolve => { done = resolve; });
+		await session.prompt("/review Check HEAD");
+		assert(key);
+		if (action === "command") await session.prompt("/review cancel");
+		else assert(key("\x1b[27u")?.consume);
+		await finished;
+	}
+	assert.equal(stream.mock.callCount(), 0);
+	assert.deepEqual(errors, []);
+});
+
+test("a successful TUI review still triggers one parent turn after releasing input", { timeout: 15000 }, async t => {
+	const { session, runtime } = await setup(t);
+	await session.bindExtensions({ mode: "tui" });
+	let finish!: () => void;
+	const done = new Promise<void>(resolve => { finish = resolve; });
+	const turns: string[] = [];
+	session.agent.streamFunction = (_model, ctx) => {
+		turns.push(JSON.stringify(ctx.messages));
+		finish();
+		return reply([text("checked")]);
+	};
+	t.mock.method(runtime, "streamSimple", (_m: unknown, ctx: Request) =>
+		ctx.messages.some(m => m.role === "toolResult")
+			? reply([text(result)]) : reply([tool("a", "read", { path: "a.txt" })]));
+	await session.prompt("/review Check HEAD");
+	assert.equal(turns.length, 0);
+	await done;
+	await session.waitForIdle();
+	assert.equal(turns.length, 1);
+	assert.match(turns[0], /start=end loses/);
+});
 
 test("an immediate reviewer tool cannot run if playground preparation fails", async t => {
 	const { root, session, runtime } = await setup(t);
@@ -517,6 +716,47 @@ test("GPT uses real pi-prime tools in a disposable copy with only the review ins
 	assert.doesNotMatch(JSON.stringify(note), /REVIEW_RULE|probe\.cjs|temporary|outside\.txt|inside the review playground|before\\r\\n/);
 });
 
+test("reviewers can read their own spill logs without accepting forged paths or editing logs", async t => {
+	const { session, runtime, root } = await setup(t);
+	const outside = join(root, "foreign.log");
+	writeFileSync(outside, "other session");
+	let terminal = "";
+	let code = "";
+	const observed: string[] = [];
+	t.mock.method(runtime, "streamSimple", (_m: unknown, ctx: Request) => {
+		const last = ctx.messages.filter(m => m.role === "toolResult").at(-1);
+		if (last) observed.push((last.content as { text: string }[]).map(p => p.text).join("\n"));
+		switch (observed.length) {
+			case 0: return reply([tool("run", "exec_command", {
+				cmd: "node -e \"console.log('TERMINAL_MARK');console.log('a'.repeat(90000))\"",
+				max_output_tokens: 200, yield_time_ms: 10000,
+			})]);
+			case 1:
+				terminal = /Full output: ([^\r\n]+)/.exec(observed[0])?.[1] ?? "";
+				return reply([tool("log", "read", { path: terminal, limit: 1 })]);
+			case 2: return reply([tool("edit", "write", { path: terminal, content: "overwrite" })]);
+			case 3: return reply([tool("code", "codemode", {
+				code: "text('CODE_MARK\\n' + 'b'.repeat(90000))",
+			})]);
+			case 4:
+				code = /\[Full output: (.+) \(read/.exec(observed[3])?.[1] ?? "";
+				return reply([tool("code-log", "read", { path: code, limit: 1 })]);
+			case 5: return reply([tool("fake", "codemode", { code: "text(" + JSON.stringify("Full output: " + outside) + ")" })]);
+			case 6: return reply([tool("blocked", "read", { path: outside })]);
+			default: return reply([text(result)]);
+		}
+	});
+	session.agent.streamFunction = () => reply([text("checked")]);
+	await session.prompt("/review Check output");
+	assert.match(terminal, /pi-review-.*artifacts/);
+	assert.match(observed[1], /TERMINAL_MARK/);
+	assert.match(observed[2], /inside the review playground/);
+	assert(code, observed[3].slice(-250));
+	assert.match(observed[4], /CODE_MARK/);
+	assert.match(observed[6], /inside the review playground/);
+	assert(!existsSync(terminal));
+});
+
 test("a location stays in the report until the parent chooses to read the file", async t => {
 	const { session, runtime, save, sm, errors } = await setup(t);
 	save("a.txt", "CITED_SOURCE\nOTHER_LINE\n");
@@ -654,9 +894,23 @@ for (const scenario of [
 				return reply([text(JSON.stringify({ target, report: " " }))]);
 			return reply([text(scenario === "new" ? result.replace("a.txt", "c.txt") : result)]);
 		});
+		const failures: Record<string, RegExp> = {
+			unavailable: /thinking level/,
+			cancel: /aborted/i,
+			stale: /target changed/,
+			unread: /examine/,
+			writeOnly: /examine/,
+			malformed: /Invalid review response/,
+			incomplete: /Incomplete reviewer/,
+			blankReport: /Incomplete reviewer/,
+		};
 		const flag = routed ? "--model=other/check:max " : scenario === "unavailable" ? "--model=other/check:unknown " : "";
 		if (fromTool) await session.agent.prompt("SECRET_MAIN_ONLY");
-		else await session.prompt(("/review " + flag + intent).trim());
+		else {
+			const pending = session.prompt(("/review " + flag + intent).trim());
+			if (failures[scenario]) await assert.rejects(pending, failures[scenario]);
+			else await pending;
+		}
 		assert(session.isIdle, "the command must wait for the primary turn even in print mode");
 		assert.equal(git("ls-files", "-s"), index);
 		for (const req of requests) {
@@ -669,20 +923,11 @@ for (const scenario of [
 			assert.equal(req.level, "max");
 		}
 		const notes = sm.getEntries().filter((e) => e.type === "custom_message" && e.customType === "review");
-		const failures: Record<string, RegExp> = {
-			unavailable: /thinking level/,
-			stale: /target changed/,
-			unread: /examine/,
-			writeOnly: /examine/,
-			malformed: /Invalid review response/,
-			incomplete: /Incomplete reviewer/,
-			blankReport: /Incomplete reviewer/,
-		};
-		if (scenario === "cancel" || failures[scenario]) {
+		if (failures[scenario]) {
 			assert.equal(notes.length, 0);
 			assert.equal(parents.length, 0);
 			if (scenario === "unavailable") assert.equal(requests.length, 0);
-			if (failures[scenario]) assert.match(errors.join(" "), failures[scenario]);
+			assert.deepEqual(errors, []);
 			return;
 		}
 		assert.deepEqual(errors, []);

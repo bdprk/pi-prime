@@ -1,13 +1,26 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
-	createAgentSession, createMcpExtension, DefaultResourceLoader, getAgentDir, ModelRuntime,
+	createAgentSession, createMcpExtension, DefaultResourceLoader, getAgentDir,
 	SessionManager, SettingsManager, type ExtensionAPI, type ExtensionContext, type ExtensionFactory, type McpServerConfig, type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
 import { resolveFilePath } from "../file-contract.ts";
 import primeTools from "../tools.ts";
 import { inside } from "./changes.ts";
+
+// Pi's internal getMcpToolExposure is not exported. Exact names take precedence,
+// then the first matching pattern. Only '*' is a wildcard.
+function exposureFor(server: McpServerConfig, tool: string) {
+	const overrides = server.toolExposure ?? {};
+	if (Object.hasOwn(overrides, tool)) return overrides[tool];
+	for (const [pattern, exposure] of Object.entries(overrides)) {
+		if (!pattern.includes("*")) continue;
+		const source = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+		if (new RegExp("^" + source + "$").test(tool)) return exposure;
+	}
+	return server.exposure ?? "codemode";
+}
 
 // Never start a project server or copy credentials into the playground. Let Pi
 // validate registrations and manage the selected connections and tool schemas.
@@ -21,13 +34,14 @@ export function reviewMcp(agentDir: string, allow = process.env.PI_PRIME_REVIEW_
 	for (const entry of entries) {
 		const [name, tool, extra] = entry.split("/");
 		const server = Object.hasOwn(mcpServers, name) && mcpServers[name];
-		if (!server || server.enabled === false || tool === "" || extra !== undefined)
+		if (!server || server.enabled === false || tool === "" || extra !== undefined ||
+			tool?.includes("*") || (tool && Object.hasOwn(Object.prototype, tool)))
 			throw Error("Unknown or disabled review MCP selection: " + entry);
 		if (!tool || entries.includes(name)) {
 			selected.set(name, server);
 			continue;
 		}
-		const exposure = server.toolExposure?.[tool] ?? server.exposure ?? "codemode";
+		const exposure = exposureFor(server, tool);
 		if (exposure === "hidden") throw Error("Hidden review MCP tool: " + entry);
 		selected.set(name, {
 			...server, exposure: "hidden",
@@ -67,6 +81,14 @@ function inPlayground(cwd: string, input: string) {
 	}
 }
 
+// Keep review transcripts out of the main session list. Respect --no-session.
+export function reviewSession(ctx: ExtensionContext, cwd: string) {
+	const parentSession = ctx.sessionManager.getSessionFile();
+	return parentSession
+		? SessionManager.create(cwd, join(ctx.sessionManager.getSessionDir(), "reviews", ctx.sessionManager.getSessionId()), { parentSession })
+		: SessionManager.inMemory(cwd);
+}
+
 export async function investigate(
 	ctx: ExtensionContext,
 	route: Pick<ExtensionContext, "model" | "thinkingLevel">,
@@ -76,10 +98,14 @@ export async function investigate(
 	signal: AbortSignal,
 	usage: UsageRecord[],
 	ready: Promise<unknown>,
+	settings: ReturnType<ExtensionAPI["getSettings"]> = {},
+	sessionManager = reviewSession(ctx, cwd),
 ) {
 	const { model, thinkingLevel } = route;
 	if (!model) throw Error("No model selected.");
 	const agentDir = join(dirname(cwd), "agent");
+	const artifacts = join(dirname(cwd), "artifacts");
+	const outputs = new Map<string, string>();
 	let investigated = false;
 	let last: AssistantMessage | undefined;
 	const record = (pi: ExtensionAPI) => {
@@ -95,12 +121,24 @@ export async function investigate(
 			signal.throwIfAborted();
 			const path = toolName === "exec_command" ? input.workdir :
 				["read", "write", "edit"].includes(toolName) && "path" in input ? input.path : undefined;
-			if (typeof path === "string" && !inPlayground(cwd, path))
-				return { block: true, reason: "Use a path inside the review playground." };
+			if (typeof path !== "string" || inPlayground(cwd, path)) return;
+			if (toolName === "read") {
+				const file = resolveFilePath(path, cwd);
+				if (inPlayground(artifacts, file)) return;
+				if (outputs.has(file) && realpathSync.native(file) === outputs.get(file)) return;
+			}
+			return { block: true, reason: "Use a path inside the review playground." };
 		});
 		pi.on("tool_result", event => {
-			if (event.isError) return;
 			const tool = event.toolName;
+			// Pi spills truncated output to OS temp. Trust only paths issued by Pi
+			// in this session's tool metadata, never paths embedded in model text.
+			if (["codemode", "bash", "powershell", "read_mcp_resource"].includes(tool) || tool.startsWith("mcp__")) {
+				const file = (event.details as { fullOutputPath?: unknown } | undefined)?.fullOutputPath;
+				if (typeof file === "string" && lstatSync(file, { throwIfNoEntry: false })?.isFile())
+					outputs.set(resolve(file), realpathSync.native(file));
+			}
+			if (event.isError) return;
 			if (["read", "exec_command", "write_stdin", "bash", "powershell", "grep"].includes(tool) ||
 				tool.startsWith("mcp__")) investigated = true;
 		});
@@ -116,13 +154,10 @@ export async function investigate(
 		});
 	};
 
-	// Keep review transcripts out of the main session list. Respect --no-session.
-	const parentSession = ctx.sessionManager.getSessionFile();
-	const sessionManager = parentSession
-		? SessionManager.create(cwd, join(ctx.sessionManager.getSessionDir(), "reviews", ctx.sessionManager.getSessionId()), { parentSession })
-		: SessionManager.inMemory(cwd);
+	const { retry, transport, httpIdleTimeoutMs, websocketConnectTimeoutMs, thinkingBudgets } = settings;
 	const settingsManager = SettingsManager.inMemory({
-		cacheWarming: "off", compaction: { enabled: true }, retry: { enabled: false },
+		cacheWarming: "off", compaction: { enabled: true },
+		retry, transport, httpIdleTimeoutMs, websocketConnectTimeoutMs, thinkingBudgets,
 	});
 	const mcp = reviewMcp(getAgentDir(), process.env.PI_PRIME_REVIEW_MCP, ready);
 	const loader = new DefaultResourceLoader({
@@ -134,9 +169,9 @@ export async function investigate(
 	const error = loader.getExtensions().errors[0];
 	if (error) throw Error("Cannot load review tools: " + error.error);
 	signal.throwIfAborted();
-	const modelRuntime = await ModelRuntime.create({
-		authPath: join(agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false,
-	});
+	// Pi exposes the parent's ModelRuntime through its ModelRegistry facade.
+	// Reuse provider auth and virtual routes, keeping transcript and tools private.
+	const modelRuntime = ctx.modelRegistry["runtime"];
 	const { session } = await createAgentSession({
 		cwd, agentDir, modelRuntime, model, thinkingLevel, settingsManager,
 		sessionManager, resourceLoader: loader,
@@ -145,15 +180,6 @@ export async function investigate(
 	const errors: string[] = [];
 	try {
 		await session.bindExtensions({ mode: "json", onError: e => errors.push(e.error) });
-		session.agent.streamFunction = (target, context, options) => {
-			signal.throwIfAborted();
-			if (target.id !== model.id || target.provider !== model.provider) throw Error("Unexpected reviewer model");
-			if (options?.reasoning !== (thinkingLevel === "off" ? undefined : thinkingLevel))
-				throw Error("Unexpected reviewer thinking level");
-			// Pi may pre-resolve auth for summary calls. Always use the parent's registry.
-			const { apiKey: _key, headers: _headers, env: _env, ...request } = options ?? {};
-			return ctx.modelRegistry.streamSimple(model, context, { ...request, maxRetries: 0 });
-		};
 		signal.addEventListener("abort", abort, { once: true });
 		signal.throwIfAborted();
 		// Start a real turn so Pi prepares codemode and MCP before the first request.

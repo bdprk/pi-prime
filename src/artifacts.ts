@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { lstat, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +7,9 @@ import { basename, dirname, join, resolve } from "node:path";
 // Evaluation runners and power users can override where retained tool outputs are stored.
 const defaultRoot = typeof process.getuid === "function" ? `pi-prime-artifacts-${process.getuid()}` : "pi-prime-artifacts";
 export const artifactsRoot = resolve(process.env.PI_PRIME_ARTIFACTS_DIR || join(tmpdir(), defaultRoot));
-const root = artifactsRoot;
+// Reviews own their terminal and recovery files. Never redirect another session
+// by changing the process-wide temp directory or environment.
+export const privateArtifacts = new AsyncLocalStorage<string>();
 const RETENTION_MS = 14 * 24 * 60 * 60_000;
 const MAX_TEXT_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
@@ -57,10 +60,11 @@ async function reap(directory: string, now: number, created: string) {
 }
 
 export function artifactDirectory(kind: "terminal" | "codemode"): string {
+	const root = privateArtifacts.getStore() ?? artifactsRoot;
 	mkdirSync(root, { recursive: true, mode: 0o700 });
 	const directory = mkdtempSync(join(root, `${kind}-${process.pid}-`));
 	const now = Date.now();
-	if (now - lastSweep > 60 * 60_000) {
+	if (root === artifactsRoot && now - lastSweep > 60 * 60_000) {
 		lastSweep = now;
 		void realpath(root).then(path => reap(path, now, basename(directory))).catch(() => {});
 	}

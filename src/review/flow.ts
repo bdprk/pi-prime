@@ -1,10 +1,11 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionContext, UsageRecord } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, UsageRecord } from "@earendil-works/pi-coding-agent";
+import { privateArtifacts } from "../artifacts.ts";
 import { workspace } from "./changes.ts";
 import { resolveReviewer } from "./route.ts";
-import { investigate } from "./session.ts";
+import { investigate, reviewSession } from "./session.ts";
 
 export const defaultIntent = "Review the current staged, unstaged and untracked changes for regressions.";
 
@@ -44,25 +45,29 @@ export async function runReview(
 	signal: AbortSignal,
 	usage: UsageRecord[],
 	progress: (message: string) => void,
+	settings?: ReturnType<ExtensionAPI["getSettings"]>,
 ) {
 	signal.throwIfAborted();
-	const repo = await workspace(ctx.cwd);
-	signal.throwIfAborted();
-	if (!repo.dirty && !request.intent)
-		throw Error("工作区没有待审改动。请补充审核目的，例如 /review 检查最近一次提交是否引入回归");
-	const route = request.model ? resolveReviewer(ctx, request.model) : ctx;
-	if (!route.model) throw Error("No model selected.");
-	const intent = request.intent || defaultIntent;
 	const root = mkdtempSync(join(realpathSync.native(tmpdir()), "pi-review-"));
 	try {
 		const cwd = join(root, "work");
+		const session = reviewSession(ctx, cwd);
+		const transcripts = [ctx.sessionManager.getSessionFile(), session.getSessionFile()];
+		const repo = await workspace(ctx.cwd, transcripts.filter((s): s is string => !!s));
+		signal.throwIfAborted();
+		if (!repo.dirty && !request.intent)
+			throw Error("工作区没有待审改动。请补充审核目的，例如 /review 检查最近一次提交是否引入回归");
+		const route = request.model ? resolveReviewer(ctx, request.model) : ctx;
+		if (!route.model) throw Error("No model selected.");
+		const intent = request.intent || defaultIntent;
 		progress("独立审核中");
 		// The first inference only needs the overview. All tools wait for the verified copy.
 		const stop = new AbortController();
 		const active = AbortSignal.any([signal, stop.signal]);
 		const ready = repo.prepare(cwd, active);
-		const review = investigate(ctx, route, cwd, reviewer,
-			intent + "\n\nRepository: " + repo.overview, active, usage, ready);
+		const review = privateArtifacts.run(join(root, "artifacts"), () =>
+			investigate(ctx, route, cwd, reviewer, intent + "\n\nRepository: " + repo.overview,
+				active, usage, ready, settings, session));
 		const [verify, { raw, investigated }] = await Promise.all([ready, review]).catch(async error => {
 			stop.abort();
 			await Promise.allSettled([ready, review]);
@@ -71,11 +76,11 @@ export async function runReview(
 		signal.throwIfAborted();
 		const { target, report } = conclusion(raw);
 		if (!investigated) throw Error("Reviewer did not examine the target.");
-		await verify();
+		const movedRefs = await verify([intent, target, report].join("\n"));
 		signal.throwIfAborted();
 		return {
 			intent, target, head: repo.base || null, reviewer: route.model.provider + "/" + route.model.id,
-			report,
+			report, ...(movedRefs.length ? { movedRefs } : {}),
 		};
 	} finally {
 		rmSync(root, { recursive: true, force: true, maxRetries: 3 });
