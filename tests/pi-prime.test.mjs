@@ -77,6 +77,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
     const codemodeSurface = `${codemodeSections[0] ?? ''}\n${declared.get('codemode') ?? ''}`;
     if (tools?.includes('read')) { assert.deepEqual([...declared.keys()], ['read']); return; }
     const codemode = !tools?.includes('-codemode'), only = codemode && model === gpt;
+    assert.equal(declared.has('review'), true);
     assert.equal(declared.has('codemode'), codemode);
     assert.equal(session.getActiveToolNames().includes('tool_search'), !tools?.includes('-tool_search'));
     assert.equal(declared.has('tool_search'), !tools?.includes('-tool_search'));
@@ -122,7 +123,7 @@ test('pi-prime registers core tools, replaces built-in codemode/tool-search with
   const terminalTools = ['bash', 'powershell', 'exec_command', 'write_stdin', 'terminal_sessions'];
   assert.deepEqual(
     new Set(extension.tools.keys()),
-    new Set(['session_recall', 'tool_search', 'codemode', 'read', 'edit', 'write', ...terminalTools]),
+    new Set(['review', 'session_recall', 'tool_search', 'codemode', 'read', 'edit', 'write', ...terminalTools]),
   );
   assert.equal(extension.toolRenderers.length, 2);
   assert.equal(extension.handlers.get('session_before_compact')?.length, 1);
@@ -138,7 +139,7 @@ test('pi-prime registers core tools, replaces built-in codemode/tool-search with
     path, edits: [{ oldText: 'it’s', newText: 'updated' }],
   }, undefined, undefined, { cwd });
   assert.equal(await readFile(path, 'utf8'), 'Ａ updated  \r\n');
-  assert.deepEqual([...extension.commands.keys()], ['terminal']);
+  assert.deepEqual([...extension.commands.keys()], ['terminal', 'review']);
 
   // Verify zero-config replacement of Pi's built-in replaceable codemode and tool-search extensions.
   const defaultSettings = SettingsManager.inMemory({ cacheWarming: 'off', compaction: { enabled: false } });

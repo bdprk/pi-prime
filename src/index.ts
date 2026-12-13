@@ -1,19 +1,12 @@
 import { getReadmePath, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import modelSelector from "./model-selector.ts";
-import codemode from "./codemode.ts";
-import edit from "./edit.ts";
-import read from "./read.ts";
-import write from "./write.ts";
 import tps from "./tps.ts";
-import toolSearch from "./tool-search.ts";
 import openRouter from "./openrouter.ts";
 import google from "./google.ts";
-import toolResultContent from "./tool-result-content.ts";
-import sessionRecall from "./session-recall.ts";
 import compact from "./compact.ts";
-import terminal from "./terminal/index.ts";
-import executionResources from "./execution-resources.ts";
 import tuiRedaction from "./tui-redaction.ts";
+import primeTools from "./tools.ts";
+import review from "./review/index.ts";
 
 const PROMPT_GUIDELINES = [
 	"Deliver the intended result in the form the request, history, and project instructions call for, and complete the implied steps within scope. Preserve user work, keep secrets out of commits and shared outputs, and push, publish, send, or make destructive changes only as authorized.",
@@ -28,7 +21,6 @@ export default async function piPrime(pi: ExtensionAPI): Promise<void> {
 	});
 	modelSelector(pi);
 	tuiRedaction(pi);
-	sessionRecall(pi);
 	compact(pi);
 	await openRouter(pi).catch(error => {
 		console.warn("[pi-prime] OpenRouter transport enhancements could not initialize. Pi's provider remains available:", error);
@@ -37,12 +29,6 @@ export default async function piPrime(pi: ExtensionAPI): Promise<void> {
 		console.warn("[pi-prime] Google Interactions API provider could not initialize. Pi's provider remains available:", error);
 	});
 	tps(pi);
-	toolSearch(pi);
-	codemode(pi);
-	read(pi);
-	edit(pi);
-	write(pi);
-	toolResultContent(pi);
-	terminal(pi);
-	executionResources(pi);
+	primeTools(pi);
+	review(pi);
 }

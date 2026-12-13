@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `/review` and the `review` tool. A separate reviewer can test changes in a disposable Git copy and report file locations for the main agent to verify. Saved reviews have their own transcripts and long reviews compact automatically.
+
 ## [0.1.26] - 2026-12-12
 
 - Target Pi 1.10.0. pi-prime supports only the latest stable Pi and uses its native streaming path for text reads.

@@ -126,6 +126,22 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 
 ---
 
+## 独立审核
+
+运行 `/review` 检查已暂存、未暂存和未跟踪的改动是否引入回归。工作区干净时请指定目标，例如 `/review 检查最近一次提交有没有破坏分页逻辑`。主代理也可调用 `review({ intent })`。
+
+<details>
+<summary>审核范围、模型选择和会话保存</summary>
+
+一名独立审核官接收审核目的和仓库概况，不继承主线程聊天记录。它可以在临时 Git 副本里查历史、写复现脚本、运行测试。主线程收到附带文件位置的报告，自行查证并按用户授权处理。单独请求审核不会授权修复。交互审核期间按 Esc 或输入 `/review cancel` 可取消。原工作区在审核期间发生变化时需要重新审核。
+
+- 默认沿用当前模型和思考等级。设置 `PI_PRIME_REVIEW_MODEL=provider/model:level` 对两个入口均生效，也可以用 `/review --model=provider/model:level 审核目的` 单次指定。
+- 默认关闭 MCP。`PI_PRIME_REVIEW_MCP` 接受 Pi 全局 `mcp.json` 中的服务名或 `服务名/工具名`，多个条目用英文逗号分隔。只填服务名会放行该服务公开的全部工具。
+- 长审核使用审核模型和 Pi 原生自动压缩。每次审核的 JSONL 记录单独保存在主会话目录下的 `reviews/<主会话 ID>/`，可能包含源码和命令输出。使用 `--no-session` 时审核会话也只保存在内存中。
+- 请使用可信的仓库和模型服务。副本隔离普通文件编辑，**Shell 仍然拥有当前用户的系统权限**。被 Git 忽略的依赖可能缺失，链接、已填充的子模块及特殊 Git 配置可能导致副本准备失败。
+
+</details>
+
 ## 安装与配置
 
 - **Pi 支持范围**　仅测试并支持最新稳定版 Pi。本次发布针对 `@earendil-works/pi-coding-agent` `1.10.0`，可用 `pi update --self` 更新 Pi。

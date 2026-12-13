@@ -1,0 +1,161 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+	createAgentSession, createMcpExtension, DefaultResourceLoader, getAgentDir, ModelRuntime,
+	SessionManager, SettingsManager, type ExtensionAPI, type ExtensionContext, type ExtensionFactory, type McpServerConfig, type UsageRecord,
+} from "@earendil-works/pi-coding-agent";
+import { resolveFilePath } from "../file-contract.ts";
+import primeTools from "../tools.ts";
+import { inside } from "./changes.ts";
+
+// Never start a project server or copy credentials into the playground. Let Pi
+// validate registrations and manage the selected connections and tool schemas.
+export function reviewMcp(agentDir: string, allow = process.env.PI_PRIME_REVIEW_MCP): ExtensionFactory[] {
+	const entries = allow?.split(",").map(s => s.trim()).filter(Boolean);
+	if (!entries?.length) return [];
+	const source = join(agentDir, "mcp.json");
+	const { mcpServers = {} }: { mcpServers?: Record<string, McpServerConfig> } =
+		JSON.parse(readFileSync(source, "utf8").replace(/^\uFEFF/, ""));
+	const selected = new Map<string, McpServerConfig>();
+	for (const entry of entries) {
+		const [name, tool, extra] = entry.split("/");
+		const server = Object.hasOwn(mcpServers, name) && mcpServers[name];
+		if (!server || server.enabled === false || tool === "" || extra !== undefined)
+			throw Error("Unknown or disabled review MCP selection: " + entry);
+		if (!tool || entries.includes(name)) {
+			selected.set(name, server);
+			continue;
+		}
+		const exposure = server.toolExposure?.[tool] ?? server.exposure ?? "codemode";
+		if (exposure === "hidden") throw Error("Hidden review MCP tool: " + entry);
+		selected.set(name, {
+			...server, exposure: "hidden",
+			toolExposure: { ...selected.get(name)?.toolExposure, [tool]: exposure },
+		});
+	}
+	return [
+		createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }) }),
+		pi => { for (const [name, server] of selected) pi.registerMcpServer(name, server); },
+	];
+}
+
+// Catch mistaken absolute paths and links, including calls from codemode.
+// A local shell still runs with the user's privileges. This is not an OS sandbox.
+function inPlayground(cwd: string, input: string) {
+	let path = resolveFilePath(input, cwd);
+	if (!inside(cwd, path)) return false;
+	while (!lstatSync(path, { throwIfNoEntry: false })) {
+		const parent = dirname(path);
+		if (parent === path || !inside(cwd, parent)) return false;
+		path = parent;
+	}
+	try {
+		return inside(cwd, realpathSync.native(path));
+	} catch {
+		return false;
+	}
+}
+
+export async function investigate(
+	ctx: ExtensionContext,
+	route: Pick<ExtensionContext, "model" | "thinkingLevel">,
+	cwd: string,
+	systemPrompt: string,
+	intent: string,
+	signal: AbortSignal,
+	usage: UsageRecord[],
+) {
+	const { model, thinkingLevel } = route;
+	if (!model) throw Error("No model selected.");
+	const agentDir = join(dirname(cwd), "agent");
+	let investigated = false;
+	let last: AssistantMessage | undefined;
+	const record = (pi: ExtensionAPI) => {
+		// A custom preamble suppresses Pi's whole rules section. Keep each direct
+		// tool's own hints. Codemode already describes the tools it wraps.
+		pi.on("before_agent_start", ({ systemPromptOptions: options }) => {
+			const hints = options.selectedTools.filter(name => !options.hiddenTools.includes(name))
+				.flatMap(name => options.toolGuidelines[name] ?? []);
+			if (hints.length) options.sections.tool_guidelines = [...new Set(hints)].join("\n");
+		});
+		pi.on("tool_call", ({ toolName, input }) => {
+			signal.throwIfAborted();
+			const path = toolName === "exec_command" ? input.workdir :
+				["read", "write", "edit"].includes(toolName) && "path" in input ? input.path : undefined;
+			if (typeof path === "string" && !inPlayground(cwd, path))
+				return { block: true, reason: "Use a path inside the review playground." };
+		});
+		pi.on("tool_result", event => {
+			if (event.isError) return;
+			const tool = event.toolName;
+			if (["read", "exec_command", "write_stdin", "bash", "powershell", "grep"].includes(tool) ||
+				tool.startsWith("mcp__")) investigated = true;
+		});
+		pi.on("message_end", ({ message }) => {
+			if (message.role !== "assistant") return;
+			last = message;
+			usage.push({ kind: "review", provider: message.provider, model: message.model, usage: message.usage });
+		});
+		pi.on("session_compact", ({ compactionEntry }) => {
+			if (compactionEntry.usage) usage.push({
+				kind: "review", provider: model.provider, model: model.id, usage: compactionEntry.usage, note: "Review compaction",
+			});
+		});
+	};
+
+	// Keep review transcripts out of the main session list. Respect --no-session.
+	const parentSession = ctx.sessionManager.getSessionFile();
+	const sessionManager = parentSession
+		? SessionManager.create(cwd, join(ctx.sessionManager.getSessionDir(), "reviews", ctx.sessionManager.getSessionId()), { parentSession })
+		: SessionManager.inMemory(cwd);
+	const settingsManager = SettingsManager.inMemory({
+		cacheWarming: "off", compaction: { enabled: true }, retry: { enabled: false },
+	});
+	const loader = new DefaultResourceLoader({
+		cwd, agentDir, settingsManager, systemPrompt, appendSystemPrompt: [],
+		noExtensions: true, noContextFiles: true, noSkills: true, noThemes: true, noPromptTemplates: true,
+		extensionFactories: [primeTools, ...reviewMcp(getAgentDir()), record],
+	});
+	await loader.reload();
+	const error = loader.getExtensions().errors[0];
+	if (error) throw Error("Cannot load review tools: " + error.error);
+	signal.throwIfAborted();
+	const modelRuntime = await ModelRuntime.create({
+		authPath: join(agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false,
+	});
+	const { session } = await createAgentSession({
+		cwd, agentDir, modelRuntime, model, thinkingLevel, settingsManager,
+		sessionManager, resourceLoader: loader,
+	});
+	const abort = () => { void session.abort(); };
+	const errors: string[] = [];
+	try {
+		await session.bindExtensions({ mode: "json", onError: e => errors.push(e.error) });
+		session.agent.streamFunction = (target, context, options) => {
+			signal.throwIfAborted();
+			if (target.id !== model.id || target.provider !== model.provider) throw Error("Unexpected reviewer model");
+			if (options?.reasoning !== (thinkingLevel === "off" ? undefined : thinkingLevel))
+				throw Error("Unexpected reviewer thinking level");
+			// Pi may pre-resolve auth for summary calls. Always use the parent's registry.
+			const { apiKey: _key, headers: _headers, env: _env, ...request } = options ?? {};
+			return ctx.modelRegistry.streamSimple(model, context, { ...request, maxRetries: 0 });
+		};
+		signal.addEventListener("abort", abort, { once: true });
+		signal.throwIfAborted();
+		// Start a real turn so Pi prepares codemode and MCP before the first request.
+		await session.sendCustomMessage({ customType: "review-intent", content: intent, display: false }, { triggerTurn: true });
+		signal.throwIfAborted();
+		if (errors.length) throw Error(errors[0]);
+		if (last?.stopReason !== "stop") throw Error(last?.errorMessage || last?.stopReason || "Incomplete review");
+		const raw = last.content.filter(p => p.type === "text").map(p => p.text).join("\n");
+		return { raw, investigated };
+	} finally {
+		signal.removeEventListener("abort", abort);
+		try {
+			await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		} finally {
+			session.dispose();
+		}
+	}
+}

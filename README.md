@@ -126,6 +126,22 @@ Choose the intended block and keep its heading in `newText`. If the sections swa
 
 ---
 
+## Independent review
+
+Run `/review` to check staged, unstaged and untracked changes for regressions. On a clean tree, name a target, for example `/review Check the last commit for pagination regressions`. The main agent can also call `review({ intent })`.
+
+<details>
+<summary>Review scope, model selection and saved sessions</summary>
+
+One independent reviewer gets your request and a repository overview, without the parent chat. It can inspect history, write probes and run tests in a disposable Git copy. The parent receives the report with file and line references, chooses what to verify and responds within your request. Review alone grants no permission to fix files. Press Esc or use `/review cancel` to stop an interactive review. If the original checkout changes during review, run the review again.
+
+- The reviewer inherits the current model and thinking level. Set `PI_PRIME_REVIEW_MODEL` to `provider/model:level` for both entry points, or use `/review --model=provider/model:level <goal>` once.
+- MCP is off by default. `PI_PRIME_REVIEW_MCP` takes a comma-separated list of servers or `server/tool` pairs from the global Pi `mcp.json`. A server name allows all its exposed tools.
+- Long reviews use Pi's automatic compaction with the reviewer model. Each saved review has its own JSONL transcript under `reviews/<parent-session-id>/` in the parent's session directory. It may include source and command output. `--no-session` keeps reviews in memory.
+- Use trusted repositories and providers. The copy isolates ordinary edits. **Shell commands still run with your OS permissions.** Git-ignored dependencies may be absent. Links, populated submodules and special Git configurations can prevent preparation.
+
+</details>
+
 ## Install & Configuration
 
 - **Pi support** — We test and support only the latest stable Pi. This release targets `@earendil-works/pi-coding-agent` `1.10.0`. Run `pi update --self` to update Pi.
