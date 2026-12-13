@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.28] - 2026-12-13
+
+- Make failed `/review` commands exit nonzero in print and JSON modes without replaying an old answer. Interactive reviews now accept `/review cancel` and Esc while running. The `review` tool honors `-review` in tool selections.
+- Respect global MCP exposure patterns and provider authentication. Route virtual reviewers through Pi and inherit its transport, timeout and retry settings.
+- Preserve `git add -N`, file and directory replacements and empty submodule placeholders. Recheck named Git refs before handoff and include snapshot IDs for other refs that moved.
+- Refuse Git-visible session files before inference. Let reviewers read their own truncated tool output while keeping other sessions' logs out of reach of `read`.
+
 ## [0.1.27] - 2026-12-13
 
 - Add `/review` and the `review` tool. A separate reviewer can test changes in a disposable Git copy and report file locations for the main agent to verify. Saved reviews have their own transcripts and long reviews compact automatically.

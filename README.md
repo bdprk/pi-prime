@@ -136,10 +136,11 @@ Run `/review` to check staged, unstaged and untracked changes for regressions. O
 
 One independent reviewer gets your request and a repository overview, without the parent chat. It can inspect history, write probes and run tests in a disposable Git copy. The parent receives the report with file and line references, chooses what to verify and responds within your request. Review alone grants no permission to fix files. Press Esc or use `/review cancel` to stop an interactive review. If the original checkout changes during review, run the review again.
 
-- The reviewer inherits the current model and thinking level. Set `PI_PRIME_REVIEW_MODEL` to `provider/model:level` for both entry points, or use `/review --model=provider/model:level <goal>` once.
-- MCP is off by default. `PI_PRIME_REVIEW_MCP` takes a comma-separated list of servers or `server/tool` pairs from the global Pi `mcp.json`. A server name allows all its exposed tools.
+- The reviewer inherits the current model and thinking level. Set `PI_PRIME_REVIEW_MODEL` to `provider/model:level` for both entry points, or use `/review --model=provider/model:level <goal>` once. Pi handles virtual model routing, transport and retries.
+- MCP is off by default. `PI_PRIME_REVIEW_MCP` takes a comma-separated list of servers or exact `server/tool` pairs from the global Pi `mcp.json`. A server name allows all its exposed tools. Hidden tools stay hidden, including those hidden by wildcard rules.
+- If a named comparison branch or tag moves, run the review again. The report includes the old and new object IDs for other refs that moved during review.
 - The reviewer can start reasoning from the repository overview while Pi prepares the copy. All tools wait for verification. If preparation fails, the first model request may still count toward usage. HTTP-only MCP selections connect in the background, so their tools may appear after the first request. If any selected server uses stdio, Pi verifies the copy before starting MCP and the review.
-- Long reviews use Pi's automatic compaction with the reviewer model. Each saved review has its own JSONL transcript under `reviews/<parent-session-id>/` in the parent's session directory. It may include source and command output. `--no-session` keeps reviews in memory.
+- Long reviews use Pi's automatic compaction with the reviewer model. Each saved review has its own JSONL transcript under `reviews/<parent-session-id>/` in the parent's session directory. It may include source and command output. Keep session files outside the repository or ignored by Git. Review stops before the first model call if Git can see either session file. `--no-session` keeps reviews in memory.
 - Use trusted repositories and providers. The copy borrows existing Git objects from the checkout and keeps working files, the index and refs private. Keep the source repository available during review. **Shell commands still run with your OS permissions.** Git-ignored dependencies may be absent. Links, populated submodules and special Git configurations can prevent preparation.
 
 </details>
@@ -148,7 +149,7 @@ One independent reviewer gets your request and a repository overview, without th
 
 - **Pi support** — We test and support only the latest stable Pi. This release targets `@earendil-works/pi-coding-agent` `1.10.0`. Run `pi update --self` to update Pi.
 - **Requirements** — Node.js `>=22.19.0` · PowerShell 7 (`pwsh`) on Windows or `bash` on Linux/macOS. Rust/Cargo is optional. Prebuilt binaries ship for all 6 platforms with `SHA256SUMS.txt` verification.
-- **Try once without editing settings** — `pi -e npm:pi-prime` · **Pin a release tag** — `pi install git:github.com/l1ngzi/pi-prime@v0.1.27`.
+- **Try once without editing settings** — `pi -e npm:pi-prime` · **Pin a release tag** — `pi install git:github.com/l1ngzi/pi-prime@v0.1.28`.
 - **Silence replaced built-in notice**: Disable `codemode` and `tool-search` under **Built-in** in `pi config` (or add `"-builtin:codemode", "-builtin:tool-search"` to `extensions` in `~/.pi/agent/settings.json`).
 
 <details>

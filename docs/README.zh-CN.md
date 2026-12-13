@@ -136,10 +136,11 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 
 一名独立审核官接收审核目的和仓库概况，不继承主线程聊天记录。它可以在临时 Git 副本里查历史、写复现脚本、运行测试。主线程收到附带文件位置的报告，自行查证并按用户授权处理。单独请求审核不会授权修复。交互审核期间按 Esc 或输入 `/review cancel` 可取消。原工作区在审核期间发生变化时需要重新审核。
 
-- 默认沿用当前模型和思考等级。设置 `PI_PRIME_REVIEW_MODEL=provider/model:level` 对两个入口均生效，也可以用 `/review --model=provider/model:level 审核目的` 单次指定。
-- 默认关闭 MCP。`PI_PRIME_REVIEW_MCP` 接受 Pi 全局 `mcp.json` 中的服务名或 `服务名/工具名`，多个条目用英文逗号分隔。只填服务名会放行该服务公开的全部工具。
+- 默认沿用当前模型和思考等级。设置 `PI_PRIME_REVIEW_MODEL=provider/model:level` 对两个入口均生效，也可以用 `/review --model=provider/model:level 审核目的` 单次指定。虚拟模型路由、传输和重试沿用 Pi 的设置。
+- 默认关闭 MCP。`PI_PRIME_REVIEW_MCP` 接受 Pi 全局 `mcp.json` 中的服务名或精确的 `服务名/工具名`，多个条目用英文逗号分隔。只填服务名会放行该服务公开的全部工具。全局配置通过工具名或通配符隐藏的工具仍然不可用。
+- 指定的对比分支或标签在审核期间移动时，需要重新审核。其他引用发生变化时，报告会附上变动前后的 Git 对象 ID。
 - 准备副本时，审核官可以先根据仓库概况思考，所有工具都要等副本校验通过后才能执行。若副本准备失败，首轮模型请求仍可能产生用量。若只启用 HTTP MCP 服务，Pi 会在后台连接，工具可能在首轮请求后才出现。若包含 stdio 服务，Pi 会等副本校验通过再启动 MCP 和审核。
-- 长审核使用审核模型和 Pi 原生自动压缩。每次审核的 JSONL 记录单独保存在主会话目录下的 `reviews/<主会话 ID>/`，可能包含源码和命令输出。使用 `--no-session` 时审核会话也只保存在内存中。
+- 长审核使用审核模型和 Pi 原生自动压缩。每次审核的 JSONL 记录单独保存在主会话目录下的 `reviews/<主会话 ID>/`，可能包含源码和命令输出。请把会话文件放在仓库外，或让 Git 忽略它们。若 Git 能看到主会话或审核会话文件，审核会在首次调用模型前停止。使用 `--no-session` 时审核会话也只保存在内存中。
 - 请使用可信的仓库和模型服务。副本借用原仓库的 Git 对象，工作文件、暂存区和引用各自独立。审核期间请保持原仓库可用。**Shell 仍然拥有当前用户的系统权限**。被 Git 忽略的依赖可能缺失，链接、已填充的子模块及特殊 Git 配置可能导致副本准备失败。
 
 </details>
@@ -148,7 +149,7 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 
 - **Pi 支持范围**　仅测试并支持最新稳定版 Pi。本次发布针对 `@earendil-works/pi-coding-agent` `1.10.0`，可用 `pi update --self` 更新 Pi。
 - **环境要求**　Node.js `>=22.19.0` · Windows 需 PowerShell 7（`pwsh`），Linux/macOS 需 `bash`。Rust/Cargo 可选，6 个平台的预编译产物自带 `SHA256SUMS.txt` 校验。
-- **不改配置临时试用**　`pi -e npm:pi-prime` · **固定版本标签**　`pi install git:github.com/l1ngzi/pi-prime@v0.1.27`。
+- **不改配置临时试用**　`pi -e npm:pi-prime` · **固定版本标签**　`pi install git:github.com/l1ngzi/pi-prime@v0.1.28`。
 - **消除内置扩展替换提示**：在 `pi config` 的 **Built-in** 中关闭 `codemode` 和 `tool-search`（或在 `~/.pi/agent/settings.json` 的 `extensions` 中加入 `"-builtin:codemode", "-builtin:tool-search"`）。
 
 <details>
