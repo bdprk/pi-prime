@@ -2,7 +2,7 @@
 
 [English](../README.md) · **简体中文**
 
-**面向 [Pi](https://pi.dev) 的 Rust + TypeScript 核心底座增强包——零额外工具，零运行时 npm 依赖。**
+**用 Rust 和 TypeScript 增强 [Pi](https://pi.dev) 的核心能力，支持独立代码审核，零运行时 npm 依赖。**
 
 同模型 **70.6% 通过率**（原生 Pi 为 61.3%，22 家排第 1，每题成本比 Claude Code 低 41%）· 三平台公开 CI 对 Claude Code **29/29**、对 Codex CLI **20/21**。
 
@@ -14,7 +14,7 @@ pi install npm:pi-prime
   <img alt="pi-prime (π′) 铅字封面" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/pi-prime-masthead.jpg" width="680">
 </p>
 
-> **设计理念：** 功能与基本功需要平衡——现在的模型已经足够强大，自定义功能应该留给用户自己构建。在没有添加任何 connector、skill 或工作流的前提下，`pi-prime` 仅通过底层基建优化与低摩擦设计，同时拉升人类体验与 Agent 表现，让每个模型充分发挥自身的能力与个性。
+> **设计理念**　日常工作在一个会话里完成。你或主代理需要[独立审核](#独立审核)时，审核官才会介入，检查代码并把发现带回原会话。
 
 ---
 
@@ -80,10 +80,11 @@ pi install npm:pi-prime
 
 ---
 
-## 六项底层升级
+## pi-prime 提供的能力
 
 | 层级 | 真实任务里的直接收益 |
 |---|---|
+| **[独立审核](#独立审核)** | 用 `/review` 检查待提交的改动，也可指定提交或版本范围。审核官可以在临时 Git 副本中实测，返回附带文件和行号的报告。 |
 | **原生持久终端** | 轻量 Rust ConPTY / PTY 会话跨 `/reload` 存活；常见只读搜索/列举/体积统计与简单外部 CLI 无感走 Rust 快路径（Windows 含只读 `$MFT` + USN 服务），轮询状态刷屏与通过的测试明细自动折叠并完整保留失败栈与落盘日志。 |
 | **无损严格文件 I/O** | 精确编辑保留混合换行符与 UTF-8 BOM。遇到重复文本，可用 `edits[].atLine` 指定起始行号（从 1 开始），逐行核对完整内容。支持重复与近似匹配提示、`read` 窗口页脚、UTF-8 校验、UTF-16/NUL 拦截、Windows 保留名检查和图片 `autoResize`。 |
 | **自适应 Code Mode 与 Tool Search** | 无缝接管内置扩展：GPT 系自动走 `codemode: only`，其他模型保留直调工具，默认 12 秒前台等待超预算自动转后台并交回可续取 `job_id` 句柄，附带 QuickJS 源码行号诊断与嵌套调用恢复日志。 |
@@ -147,7 +148,7 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 
 - **Pi 支持范围**　仅测试并支持最新稳定版 Pi。本次发布针对 `@earendil-works/pi-coding-agent` `1.10.0`，可用 `pi update --self` 更新 Pi。
 - **环境要求**　Node.js `>=22.19.0` · Windows 需 PowerShell 7（`pwsh`），Linux/macOS 需 `bash`。Rust/Cargo 可选，6 个平台的预编译产物自带 `SHA256SUMS.txt` 校验。
-- **不改配置临时试用**　`pi -e npm:pi-prime` · **固定版本标签**　`pi install git:github.com/l1ngzi/pi-prime@v0.1.26`。
+- **不改配置临时试用**　`pi -e npm:pi-prime` · **固定版本标签**　`pi install git:github.com/l1ngzi/pi-prime@v0.1.27`。
 - **消除内置扩展替换提示**：在 `pi config` 的 **Built-in** 中关闭 `codemode` 和 `tool-search`（或在 `~/.pi/agent/settings.json` 的 `extensions` 中加入 `"-builtin:codemode", "-builtin:tool-search"`）。
 
 <details>
@@ -190,6 +191,8 @@ Windows 交互式 TUI 启动时自动安装或升级只读 `$MFT` + USN 服务�
 | 变量 | 说明 |
 |---|---|
 | `PI_PRIME_COMPACT_CONFIG` | 指定精简压缩的 JSON 配置文件路径。 |
+| `PI_PRIME_REVIEW_MODEL` | 指定审核模型和思考等级（`provider/model:level`），默认沿用当前选择。 |
+| `PI_PRIME_REVIEW_MCP` | 指定审核官可用的全局 MCP 服务名或 `服务名/工具名`，用英文逗号分隔。默认关闭。 |
 | `PI_PRIME_TERMINAL_CONFIG` | 指定终端配置文件（`pi-prime-terminal.json`）路径。 |
 | `PI_PRIME_MFT_SERVICE` | 设为 `0` 关闭 Windows 启动时的 `$MFT` 服务自动安装。 |
 | `PI_PRIME_REDACT_TUI` | 设为 `0` 关闭 TUI 工具输出的实时视觉脱敏。 |

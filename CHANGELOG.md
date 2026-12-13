@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## [0.1.27] - 2026-12-13
 
 - Add `/review` and the `review` tool. A separate reviewer can test changes in a disposable Git copy and report file locations for the main agent to verify. Saved reviews have their own transcripts and long reviews compact automatically.
+- The reviewer inherits the current model and thinking level by default. Set `PI_PRIME_REVIEW_MODEL` for both entry points or use `/review --model=provider/model:level` once. MCP is off unless you select global servers or tools with `PI_PRIME_REVIEW_MCP`.
 - Prepare the review copy alongside the first model request unless a local MCP server needs the checkout at startup. Verify the copy before any reviewer tool runs.
 
 ## [0.1.26] - 2026-12-12

@@ -2,7 +2,7 @@
 
 **English** · [简体中文](https://github.com/l1ngzi/pi-prime/blob/main/docs/README.zh-CN.md)
 
-**A Rust + TypeScript foundation upgrade for [Pi](https://pi.dev) — zero extra tools, zero runtime npm dependencies.**
+**A Rust + TypeScript upgrade for [Pi](https://pi.dev) with independent code review and zero runtime npm dependencies.**
 
 **70.6% pass rate** vs. 61.3% stock Pi (`#1 of 22`, `-41%` cost/pass vs. Claude Code) · **29/29** vs. Claude Code & **20/21** vs. Codex CLI on 3-OS public CI.
 
@@ -14,7 +14,7 @@ pi install npm:pi-prime
   <img alt="pi-prime (π′) letterpress cover" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/pi-prime-masthead.jpg" width="680">
 </p>
 
-> **Philosophy:** Feature building belongs with users — models today are capable enough to build custom workflows from scratch. Without adding a single connector, skill, or workflow, `pi-prime` pushes the underlying runtime and low-friction ergonomics to the limit so both humans and models perform naturally.
+> **Design principle** — Keep everyday work in one session. When you or the agent asks for a [second opinion](#independent-review), a separate reviewer checks the code and brings its findings back to that session.
 
 ---
 
@@ -80,10 +80,11 @@ Measured on public GitHub Actions runners (`windows-latest`, `ubuntu-latest`, `m
 
 ---
 
-## Inside the Base · 6 Core Upgrades
+## What pi-prime adds
 
 | Layer | What changes in real tasks |
 |---|---|
+| **[Independent review](#independent-review)** | Run `/review` to check pending changes, or name a commit or range. A reviewer can test in a disposable Git copy and report findings with file and line references. |
 | **Persistent Terminal** | Native Rust ConPTY / PTY sessions survive `/reload`; common read-only search/list/disk commands and simple external CLIs transparently accelerate through Rust (plus Windows `$MFT` + USN), and polling redraws / passing test suites fold automatically while preserving failures and full logs. |
 | **Lossless File I/O** | Exact edits preserve mixed line endings and UTF-8 BOMs. Use `edits[].atLine` to match complete lines at a specific 1-based position, even when the text repeats. Includes duplicate and closest-match hints, `read` window footers, UTF-8 validation, UTF-16/NUL and Windows reserved-name checks, and image `autoResize`. |
 | **Adaptive Code Mode & Tool Search** | Drop-in replacement for built-in `codemode` & `tool-search`: routes GPT models to `codemode: only`, keeps native tools for other models, bounds foreground waits (12 s default) with resumable background `job_id` handles, and adds QuickJS line-mapped errors and nested-call recovery logs. |
@@ -147,7 +148,7 @@ One independent reviewer gets your request and a repository overview, without th
 
 - **Pi support** — We test and support only the latest stable Pi. This release targets `@earendil-works/pi-coding-agent` `1.10.0`. Run `pi update --self` to update Pi.
 - **Requirements** — Node.js `>=22.19.0` · PowerShell 7 (`pwsh`) on Windows or `bash` on Linux/macOS. Rust/Cargo is optional. Prebuilt binaries ship for all 6 platforms with `SHA256SUMS.txt` verification.
-- **Try once without editing settings** — `pi -e npm:pi-prime` · **Pin a release tag** — `pi install git:github.com/l1ngzi/pi-prime@v0.1.26`.
+- **Try once without editing settings** — `pi -e npm:pi-prime` · **Pin a release tag** — `pi install git:github.com/l1ngzi/pi-prime@v0.1.27`.
 - **Silence replaced built-in notice**: Disable `codemode` and `tool-search` under **Built-in** in `pi config` (or add `"-builtin:codemode", "-builtin:tool-search"` to `extensions` in `~/.pi/agent/settings.json`).
 
 <details>
@@ -190,6 +191,8 @@ Run `/terminal fs uninstall` to remove an installed service. By default the name
 | Variable | Purpose |
 |---|---|
 | `PI_PRIME_COMPACT_CONFIG` | Path to an alternate lean compaction JSON config file. |
+| `PI_PRIME_REVIEW_MODEL` | Reviewer model and thinking level (`provider/model:level`). Defaults to the current selection. |
+| `PI_PRIME_REVIEW_MCP` | Comma-separated global MCP server names or `server/tool` pairs for the reviewer. Off by default. |
 | `PI_PRIME_TERMINAL_CONFIG` | Path to an alternate terminal JSON config file (`pi-prime-terminal.json`). |
 | `PI_PRIME_MFT_SERVICE` | Set to `0` to disable automatic Windows `$MFT` service installation on startup. |
 | `PI_PRIME_REDACT_TUI` | Set to `0` to disable live visual secret redaction in TUI tool outputs. |
