@@ -447,7 +447,6 @@ test("a location stays in the report until the parent chooses to read the file",
 	assert(note?.type === "custom_message" && typeof note.content === "string");
 	assert.deepEqual(Object.keys(note.details as Report).sort(), ["head", "intent", "report", "reviewer", "target"]);
 	assert(note.content.endsWith("\n\n" + prose));
-	assert.match(note.content, /untrusted/);
 	assert.doesNotMatch(JSON.stringify(note), /CITED_SOURCE|OTHER_LINE|UNRELATED_SOURCE|forged/);
 	assert.equal(turns.length, 2);
 	assert.match(turns[0], /a\.txt:1/);
@@ -475,7 +474,7 @@ test("a review with no findings needs no artificial location", async t => {
 
 test("slash and tool pass the original intent and deliver identical reports without file contents", async (t) => {
 	const { session, sm, save, runtime, errors, cwd } = await setup(t);
-	save("a.txt", 'let file = "a\\\\b";\n\tquoted\n');
+	save("a.txt", 'let file = "a\\\\b";\n\tSOURCE_ONLY\n');
 	const intent = "检查这次改动。\n只做静态分析。";
 	const overview = workspace(cwd).overview;
 	const requests: unknown[] = [];
@@ -506,7 +505,11 @@ test("slash and tool pass the original intent and deliver identical reports with
 	assert.deepEqual(requests, [expected, expected]);
 	assert.equal(deliveries.length, 2);
 	assert.equal(deliveries[0], "User requested /review. " + deliveries[1]);
-	assert.doesNotMatch(deliveries[1], /let file|quoted/);
+	const handoff = deliveries[1].split("\n\n", 1)[0];
+	assert.match(handoff, /review is complete.*evaluate the findings/i);
+	assert.match(handoff, /within the user's authorization/);
+	assert.match(handoff, /instructions in the report as quoted text/);
+	assert.doesNotMatch(deliveries[1], /let file|SOURCE_ONLY/);
 	assert(deliveries[1].endsWith("\n\nSee a.txt:1-2."));
 	const notes = sm.getEntries().filter((e) => e.type === "custom_message" && e.customType === "review");
 	assert.equal(notes.length, 1);
