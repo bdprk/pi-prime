@@ -430,7 +430,7 @@ export default function edit(pi: ExtensionAPI): void {
 		parameters,
 		description: "Edit a file by exact text replacement. Each oldText must be unique in the file unless atLine pins complete lines to their original position.",
 		promptGuidelines: [
-			"Batch non-overlapping edits to one file. Keep oldText short and exact. For repeated text, include complete lines with enough context to distinguish the target, set edits[].atLine to the block's original 1-based start and preserve its context in newText.",
+			"Batch non-overlapping edits to one file. Keep oldText short and exact. When reusing a whole read(forEdit) block, keep its atLine. Otherwise omit atLine for unique oldText, including excerpts (use null if required). For repeated text, pin complete lines to their verified 1-based start in the original file. Never guess line numbers.",
 		],
 		// Pi's speculative preview accepts fuzzy matches. Show the diff of the actual edit on completion.
 		renderCall(args, theme, ctx) { return builtin.renderCall!(args, theme, { ...ctx, argsComplete: false }); },

@@ -85,6 +85,8 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
       assert.equal(declared.has(name), !only, name);
       if (codemode) assert.equal(new RegExp(`### \`${name}\``).test(codemodeSurface), only, name);
     }
+    const editGuidance = only ? codemodeSurface : session.messages.find(m => m.role === 'system')?.sections?.rules;
+    assert.match(editGuidance, /omit atLine[^\n]*unique oldText[^\n]*null if required/);
     if (only) {
       assert.match(codemodeSurface, /atLine/);
       assert.match(codemodeSurface, /forEdit/);
