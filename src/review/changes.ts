@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, copyFileSync, createReadStream, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { closeSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { setImmediate } from "node:timers/promises";
 
 export function inside(root: string, path: string) {
 	const rel = relative(root, path);
@@ -26,18 +27,48 @@ const files = (cwd: string) =>
 
 const changed = () => Error("The review target changed. Run /review again.");
 
-// Fingerprint the bytes the reviewer actually starts with. A status line can stay
-// identical across edits, and the reviewer's own experiments may change its copy.
-async function fingerprint(root: string, names: string[], signal: AbortSignal) {
+// Hash the exact bytes written to the copy, then repeat without a destination
+// before handoff. An already-modified file can change without changing Git status.
+async function snapshot(root: string, names: string[], signal: AbortSignal, dest?: string) {
 	const hash = createHash("sha256");
+	const dirs = new Set([dest]);
+	const buffer = Buffer.allocUnsafe(64 * 1024);
 	for (const name of names) {
 		signal.throwIfAborted();
 		const path = join(root, name);
 		const stat = lstatSync(path, { throwIfNoEntry: false });
 		hash.update(JSON.stringify([name, stat?.size, stat?.mode]));
-		if (!stat) continue;
-		if (!stat.isFile() || !inside(root, realpathSync.native(path))) throw changed();
-		for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
+		if (!stat) continue; // An unstaged deletion.
+		if (!stat.isFile() || !inside(root, realpathSync.native(path))) {
+			if (dest) throw Error("Cannot copy link or nested repository into the review playground: " + name);
+			throw changed();
+		}
+		const input = openSync(path, "r");
+		let output: number | undefined;
+		try {
+			if (dest) {
+				const to = join(dest, name);
+				if (!inside(dest, to)) throw Error("Invalid Git path: " + name);
+				const dir = dirname(to);
+				if (!dirs.has(dir)) {
+					mkdirSync(dir, { recursive: true });
+					dirs.add(dir);
+				}
+				output = openSync(to, "wx", stat.mode & 0o777);
+			}
+			for (;;) {
+				const n = readSync(input, buffer);
+				if (!n) break;
+				const bytes = buffer.subarray(0, n);
+				hash.update(bytes);
+				if (output !== undefined) writeFileSync(output, bytes);
+				// Yield even while copying a single large file so Esc can cancel it.
+				await setImmediate(undefined, { signal });
+			}
+		} finally {
+			closeSync(input);
+			if (output !== undefined) closeSync(output);
+		}
 	}
 	return hash.digest("hex");
 }
@@ -62,34 +93,24 @@ export function workspace(cwd: string) {
 		}),
 		async prepare(dest: string, signal: AbortSignal) {
 			signal.throwIfAborted();
+			// A temporary directory may be reached through an alias (e.g. /var on macOS).
+			dest = join(realpathSync.native(dirname(dest)), basename(dest));
 			if (inside(root, dest)) throw Error("Choose a temporary directory outside the reviewed repository.");
+			if (lstatSync(dest, { throwIfNoEntry: false })) throw Error("Review destination must be new.");
 			const staged = index(root);
-			// Local cloning includes staged blobs and local refs without sharing a worktree or hardlinks.
-			git(root, ["clone", "--quiet", "--mirror", "--local", "--no-hardlinks", "--", root, join(dest, ".git")]);
+			// Borrow Git objects through alternates. Refs, index and working files remain private.
+			const config = git(root, ["config", "-z", "--get-regexp", "^core\\.(autocrlf|eol|filemode|symlinks)$"]);
+			const options = config.split("\0").filter(Boolean).flatMap(pair => ["-c", pair.includes("\n") ? pair.replace("\n", "=") : pair + "=true"]);
+			git(root, ["clone", "--quiet", "--mirror", "--local", "--shared", ...options, "--", root, join(dest, ".git")]);
 			git(dest, ["config", "--local", "core.bare", "false"]);
 			git(dest, ["config", "--local", "--remove-section", "remote.origin"]);
-			const config = git(root, ["config", "-z", "--get-regexp", "^core\\.(autocrlf|eol|filemode|symlinks)$"]);
-			for (const pair of config.split("\0").filter(Boolean)) {
-				const [key, value] = pair.split("\n");
-				git(dest, ["config", "--local", key, value ?? "true"]);
-			}
 			git(dest, ["update-index", "-z", "--index-info"], staged);
-			for (const name of names) {
-				signal.throwIfAborted();
-				const from = join(root, name), to = join(dest, name);
-				const stat = lstatSync(from, { throwIfNoEntry: false });
-				if (!stat) continue; // An unstaged deletion.
-				if (!stat.isFile() || !inside(root, realpathSync.native(from)) || !inside(dest, to))
-					throw Error("Cannot copy link or nested repository into the review playground: " + name);
-				mkdirSync(dirname(to), { recursive: true });
-				copyFileSync(from, to, constants.COPYFILE_FICLONE);
-			}
+			const digest = await snapshot(root, names, signal, dest);
 			if (head(dest) !== base || index(dest) !== staged || status(dest) !== pending)
 				throw Error("Could not reproduce HEAD, index and status in the review playground.");
-			const digest = await fingerprint(dest, names, signal);
 			return async () => {
 				if (head(root) !== base || status(root) !== pending || index(root) !== staged ||
-					await fingerprint(root, names, signal) !== digest) throw changed();
+					await snapshot(root, names, signal) !== digest) throw changed();
 			};
 		},
 	};

@@ -188,6 +188,51 @@ test("copy preserves history, both sides of staging, pending files and raw bytes
 	await assert.rejects(verify, /target changed/);
 });
 
+test("review Git objects are borrowed, with private working files, refs and new objects", async t => {
+	const { root, cwd, save, git, read } = await setup(t);
+	const original = git("rev-parse", "HEAD");
+	save("a.txt", "pending");
+	git("add", "a.txt");
+	const staged = git("ls-files", "--stage");
+	const copy = join(root, "playground");
+	const verify = await workspace(cwd).prepare(copy, t.signal);
+	assert(existsSync(join(copy, ".git", "objects", "info", "alternates")));
+	const run = (...args: string[]) => execFileSync("git", args, { cwd: copy, encoding: "utf8" });
+	assert.equal(run("show", ":a.txt"), "pending");
+	assert.equal(run("show", "HEAD:a.txt"), "before\r\n");
+	writeFileSync(join(copy, "a.txt"), "probe");
+	run("add", "a.txt");
+	run("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "scratch");
+	const scratch = run("rev-parse", "HEAD").trim();
+	assert.equal(git("rev-parse", "HEAD"), original);
+	assert.equal(git("ls-files", "--stage"), staged);
+	assert.equal(read("a.txt"), "pending");
+	assert.throws(() => execFileSync("git", ["cat-file", "-e", scratch], { cwd, stdio: "ignore" }));
+	await verify();
+});
+
+test("snapshot preserves empty files and binary tails, rejects same-size edits and releases handles on cancel", async t => {
+	const { cwd, root, save } = await setup(t);
+	const data = Buffer.alloc(3 * 65536 + 1, 0x86);
+	data[data.length - 1] = 0;
+	const file = join(cwd, "binary.dat");
+	writeFileSync(file, data);
+	save("empty", "");
+	const repo = workspace(cwd);
+	const copy = join(root, "copy");
+	const verify = await repo.prepare(copy, t.signal);
+	assert.deepEqual(readFileSync(join(copy, "binary.dat")), data);
+	assert.equal(readFileSync(join(copy, "empty")).length, 0);
+	data[data.length - 1]++;
+	writeFileSync(file, data);
+	await assert.rejects(verify, /target changed/);
+	const abort = new AbortController();
+	const other = join(root, "aborted");
+	setImmediate(() => abort.abort());
+	await assert.rejects(repo.prepare(other, abort.signal), { name: "AbortError" });
+	rmSync(other, { recursive: true });
+});
+
 test("verification ignores changes to ignored files and detects new visible files", async t => {
 	const { cwd, root, save } = await setup(t);
 	save(".gitignore", "ignored\n");
@@ -216,7 +261,14 @@ test("playgrounds reject links, nested destinations and inherited Git redirectio
 	const { cwd, root } = await setup(t);
 	const repo = workspace(cwd);
 	await assert.rejects(repo.prepare(join(cwd, "recursive"), t.signal), /outside/);
-	symlinkSync(root, join(cwd, "linked"), process.platform === "win32" ? "junction" : "dir");
+	const alias = join(root, "alias");
+	symlinkSync(cwd, alias, process.platform === "win32" ? "junction" : "dir");
+	await assert.rejects(repo.prepare(join(alias, "indirect"), t.signal), /outside/);
+	assert(!existsSync(join(cwd, "indirect")));
+	const outside = join(root, "outside");
+	mkdirSync(outside);
+	writeFileSync(join(outside, "probe"), "outside");
+	symlinkSync(outside, join(cwd, "linked"), process.platform === "win32" ? "junction" : "dir");
 	await assert.rejects(workspace(cwd).prepare(join(root, "copy"), t.signal), /link/);
 	process.env.GIT_INDEX_FILE = join(root, "external-index");
 	try {
