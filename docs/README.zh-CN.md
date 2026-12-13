@@ -137,6 +137,7 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 
 - 默认沿用当前模型和思考等级。设置 `PI_PRIME_REVIEW_MODEL=provider/model:level` 对两个入口均生效，也可以用 `/review --model=provider/model:level 审核目的` 单次指定。
 - 默认关闭 MCP。`PI_PRIME_REVIEW_MCP` 接受 Pi 全局 `mcp.json` 中的服务名或 `服务名/工具名`，多个条目用英文逗号分隔。只填服务名会放行该服务公开的全部工具。
+- 准备副本时，审核官可以先根据仓库概况思考，所有工具都要等副本校验通过后才能执行。若副本准备失败，首轮模型请求仍可能产生用量。若只启用 HTTP MCP 服务，Pi 会在后台连接，工具可能在首轮请求后才出现。若包含 stdio 服务，Pi 会等副本校验通过再启动 MCP 和审核。
 - 长审核使用审核模型和 Pi 原生自动压缩。每次审核的 JSONL 记录单独保存在主会话目录下的 `reviews/<主会话 ID>/`，可能包含源码和命令输出。使用 `--no-session` 时审核会话也只保存在内存中。
 - 请使用可信的仓库和模型服务。副本借用原仓库的 Git 对象，工作文件、暂存区和引用各自独立。审核期间请保持原仓库可用。**Shell 仍然拥有当前用户的系统权限**。被 Git 忽略的依赖可能缺失，链接、已填充的子模块及特殊 Git 配置可能导致副本准备失败。
 

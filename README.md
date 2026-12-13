@@ -137,6 +137,7 @@ One independent reviewer gets your request and a repository overview, without th
 
 - The reviewer inherits the current model and thinking level. Set `PI_PRIME_REVIEW_MODEL` to `provider/model:level` for both entry points, or use `/review --model=provider/model:level <goal>` once.
 - MCP is off by default. `PI_PRIME_REVIEW_MCP` takes a comma-separated list of servers or `server/tool` pairs from the global Pi `mcp.json`. A server name allows all its exposed tools.
+- The reviewer can start reasoning from the repository overview while Pi prepares the copy. All tools wait for verification. If preparation fails, the first model request may still count toward usage. HTTP-only MCP selections connect in the background, so their tools may appear after the first request. If any selected server uses stdio, Pi verifies the copy before starting MCP and the review.
 - Long reviews use Pi's automatic compaction with the reviewer model. Each saved review has its own JSONL transcript under `reviews/<parent-session-id>/` in the parent's session directory. It may include source and command output. `--no-session` keeps reviews in memory.
 - Use trusted repositories and providers. The copy borrows existing Git objects from the checkout and keeps working files, the index and refs private. Keep the source repository available during review. **Shell commands still run with your OS permissions.** Git-ignored dependencies may be absent. Links, populated submodules and special Git configurations can prevent preparation.
 

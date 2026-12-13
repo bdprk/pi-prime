@@ -11,7 +11,7 @@ import { inside } from "./changes.ts";
 
 // Never start a project server or copy credentials into the playground. Let Pi
 // validate registrations and manage the selected connections and tool schemas.
-export function reviewMcp(agentDir: string, allow = process.env.PI_PRIME_REVIEW_MCP): ExtensionFactory[] {
+export function reviewMcp(agentDir: string, allow = process.env.PI_PRIME_REVIEW_MCP, ready?: Promise<unknown>): ExtensionFactory[] {
 	const entries = allow?.split(",").map(s => s.trim()).filter(Boolean);
 	if (!entries?.length) return [];
 	const source = join(agentDir, "mcp.json");
@@ -34,8 +34,18 @@ export function reviewMcp(agentDir: string, allow = process.env.PI_PRIME_REVIEW_
 			toolExposure: { ...selected.get(name)?.toolExposure, [tool]: exposure },
 		});
 	}
+	const local = [...selected.values()].some(server => "command" in server);
+	const mcp = createMcpExtension({
+		loadConfig: () => ({ servers: [], errors: [] }),
+		startupWaitMs: local ? undefined : 0,
+	});
 	return [
-		createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }) }),
+		async pi => {
+			// A stdio server can inspect the working directory at startup. HTTP servers
+			// can connect in the background while Pi prepares the copy and the first turn.
+			if (local) await ready;
+			await mcp(pi);
+		},
 		pi => { for (const [name, server] of selected) pi.registerMcpServer(name, server); },
 	];
 }
@@ -65,6 +75,7 @@ export async function investigate(
 	intent: string,
 	signal: AbortSignal,
 	usage: UsageRecord[],
+	ready: Promise<unknown>,
 ) {
 	const { model, thinkingLevel } = route;
 	if (!model) throw Error("No model selected.");
@@ -79,7 +90,8 @@ export async function investigate(
 				.flatMap(name => options.toolGuidelines[name] ?? []);
 			if (hints.length) options.sections.tool_guidelines = [...new Set(hints)].join("\n");
 		});
-		pi.on("tool_call", ({ toolName, input }) => {
+		pi.on("tool_call", async ({ toolName, input }) => {
+			await ready;
 			signal.throwIfAborted();
 			const path = toolName === "exec_command" ? input.workdir :
 				["read", "write", "edit"].includes(toolName) && "path" in input ? input.path : undefined;
@@ -112,10 +124,11 @@ export async function investigate(
 	const settingsManager = SettingsManager.inMemory({
 		cacheWarming: "off", compaction: { enabled: true }, retry: { enabled: false },
 	});
+	const mcp = reviewMcp(getAgentDir(), process.env.PI_PRIME_REVIEW_MCP, ready);
 	const loader = new DefaultResourceLoader({
 		cwd, agentDir, settingsManager, systemPrompt, appendSystemPrompt: [],
 		noExtensions: true, noContextFiles: true, noSkills: true, noThemes: true, noPromptTemplates: true,
-		extensionFactories: [primeTools, ...reviewMcp(getAgentDir()), record],
+		extensionFactories: [primeTools, ...mcp, record],
 	});
 	await loader.reload();
 	const error = loader.getExtensions().errors[0];

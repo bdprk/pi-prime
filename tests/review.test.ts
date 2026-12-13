@@ -8,7 +8,7 @@ import { getCurrentTools, createAssistantMessageEventStream, type AssistantMessa
 import { createAgentSession, DefaultResourceLoader, ModelRegistry, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import review, { parseReview } from "../src/review/index.ts";
 import { defaultIntent, reviewer, type runReview } from "../src/review/flow.ts";
-import { reviewMcp } from "../src/review/session.ts";
+import { investigate, reviewMcp } from "../src/review/session.ts";
 import { workspace } from "../src/review/changes.ts";
 
 const model = {
@@ -157,7 +157,7 @@ test("parses natural intent without treating it as a file list", () => {
 
 test("copy preserves history, both sides of staging, pending files and raw bytes", async t => {
 	const { save, cwd, root, git, read } = await setup(t);
-	assert.equal(workspace(cwd).dirty, false);
+	assert.equal((await workspace(cwd)).dirty, false);
 	save("a.txt", "stage\r\n");
 	git("add", "a.txt");
 	save("a.txt", "\uFEFFcurrent\r\n");
@@ -166,7 +166,7 @@ test("copy preserves history, both sides of staging, pending files and raw bytes
 	save("secret", "ignored");
 	save("新 文件", "new");
 	mkdirSync(join(cwd, "lib"));
-	const repo = workspace(join(cwd, "lib"));
+	const repo = await workspace(join(cwd, "lib"));
 	assert(repo.dirty);
 	assert.match(repo.overview, /AGENTS.md/);
 	const copy = join(root, "copy");
@@ -195,7 +195,7 @@ test("review Git objects are borrowed, with private working files, refs and new 
 	git("add", "a.txt");
 	const staged = git("ls-files", "--stage");
 	const copy = join(root, "playground");
-	const verify = await workspace(cwd).prepare(copy, t.signal);
+	const verify = await (await workspace(cwd)).prepare(copy, t.signal);
 	assert(existsSync(join(copy, ".git", "objects", "info", "alternates")));
 	const run = (...args: string[]) => execFileSync("git", args, { cwd: copy, encoding: "utf8" });
 	assert.equal(run("show", ":a.txt"), "pending");
@@ -218,7 +218,7 @@ test("snapshot preserves empty files and binary tails, rejects same-size edits a
 	const file = join(cwd, "binary.dat");
 	writeFileSync(file, data);
 	save("empty", "");
-	const repo = workspace(cwd);
+	const repo = await workspace(cwd);
 	const copy = join(root, "copy");
 	const verify = await repo.prepare(copy, t.signal);
 	assert.deepEqual(readFileSync(join(copy, "binary.dat")), data);
@@ -228,8 +228,19 @@ test("snapshot preserves empty files and binary tails, rejects same-size edits a
 	await assert.rejects(verify, /target changed/);
 	const abort = new AbortController();
 	const other = join(root, "aborted");
-	setImmediate(() => abort.abort());
-	await assert.rejects(repo.prepare(other, abort.signal), { name: "AbortError" });
+	// Wait until the file is open. Cancelling during asynchronous Git discovery
+	// would finish before any file handles were acquired.
+	let poll: NodeJS.Immediate;
+	const cancelDuringCopy = () => {
+		if (existsSync(join(other, "binary.dat"))) abort.abort();
+		else poll = setImmediate(cancelDuringCopy);
+	};
+	poll = setImmediate(cancelDuringCopy);
+	try {
+		await assert.rejects(repo.prepare(other, abort.signal), { name: "AbortError" });
+	} finally {
+		clearImmediate(poll);
+	}
 	rmSync(other, { recursive: true });
 });
 
@@ -237,10 +248,34 @@ test("verification ignores changes to ignored files and detects new visible file
 	const { cwd, root, save } = await setup(t);
 	save(".gitignore", "ignored\n");
 	save("ignored", "original");
-	const verify = await workspace(cwd).prepare(join(root, "copy"), t.signal);
+	const verify = await (await workspace(cwd)).prepare(join(root, "copy"), t.signal);
 	save("ignored", "changed");
 	await verify();
 	save("extra", "new");
+	await assert.rejects(verify, /target changed/);
+});
+
+test("the overview and file list include untracked names outside the invocation directory", async t => {
+	const { cwd, root, save, git } = await setup(t);
+	mkdirSync(join(cwd, "nested"));
+	save("AGENTS.md", "new instructions");
+	save("outside space.md", "untracked");
+	save("nested/CLAUDE.md", "nested instructions");
+	save("nested/two  spaces.txt", "staged");
+	git("add", "nested/two  spaces.txt");
+	save("nested/two  spaces.txt", "edited");
+	const repo = await workspace(join(cwd, "nested"));
+	const overview = JSON.parse(repo.overview);
+	assert(overview.instructions.includes("nested/CLAUDE.md"));
+	assert.match(overview.status, /\?\? outside space\.md/);
+	assert.match(overview.status, /^AM nested\/two  spaces\.txt$/m);
+	assert.match(overview.status, /^ M AGENTS\.md$/m);
+	assert.equal(repo.base, git("rev-parse", "HEAD").trim());
+	const dest = join(root, "copy");
+	const verify = await repo.prepare(dest, t.signal);
+	assert.equal(readFileSync(join(dest, "outside space.md"), "utf8"), "untracked");
+	await verify();
+	save("outside space.md", "UNTRACKED");
 	await assert.rejects(verify, /target changed/);
 });
 
@@ -248,7 +283,7 @@ test("a newly initialized workspace detects restaging even with identical status
 	const { git, cwd, root, save } = await fixture(t);
 	git("init", "-q");
 	git("add", "a.txt");
-	const repo = workspace(cwd);
+	const repo = await workspace(cwd);
 	assert(repo.dirty);
 	assert.equal(repo.base, "");
 	const verify = await repo.prepare(join(root, "copy"), t.signal);
@@ -259,7 +294,7 @@ test("a newly initialized workspace detects restaging even with identical status
 
 test("playgrounds reject links, nested destinations and inherited Git redirection", async t => {
 	const { cwd, root } = await setup(t);
-	const repo = workspace(cwd);
+	const repo = await workspace(cwd);
 	await assert.rejects(repo.prepare(join(cwd, "recursive"), t.signal), /outside/);
 	const alias = join(root, "alias");
 	symlinkSync(cwd, alias, process.platform === "win32" ? "junction" : "dir");
@@ -269,10 +304,10 @@ test("playgrounds reject links, nested destinations and inherited Git redirectio
 	mkdirSync(outside);
 	writeFileSync(join(outside, "probe"), "outside");
 	symlinkSync(outside, join(cwd, "linked"), process.platform === "win32" ? "junction" : "dir");
-	await assert.rejects(workspace(cwd).prepare(join(root, "copy"), t.signal), /link/);
+	await assert.rejects((await workspace(cwd)).prepare(join(root, "copy"), t.signal), /link/);
 	process.env.GIT_INDEX_FILE = join(root, "external-index");
 	try {
-		assert.throws(() => workspace(cwd), /GIT_INDEX_FILE/);
+		await assert.rejects(workspace(cwd), /GIT_INDEX_FILE/);
 	} finally {
 		delete process.env.GIT_INDEX_FILE;
 	}
@@ -299,6 +334,25 @@ test("MCP defaults to none and can narrow a global server to individual tools", 
 	assert.deepEqual(selected, [["docs", server]]);
 });
 
+test("review MCP waits for the checkout if any selected server uses stdio", async t => {
+	const { root, cwd } = await fixture(t);
+	writeFileSync(join(root, "mcp.json"), JSON.stringify({
+		mcpServers: { local: { command: "node" }, remote: { url: "https://example.invalid/mcp" } },
+	}));
+	const ready = Promise.reject(Error("copy failed"));
+	void ready.catch(() => {});
+	const load = async (allow: string) => {
+		const loader = new DefaultResourceLoader({
+			cwd, agentDir: root, noExtensions: true, noContextFiles: true, noSkills: true,
+			noThemes: true, noPromptTemplates: true, extensionFactories: reviewMcp(root, allow, ready),
+		});
+		await loader.reload();
+		return loader.getExtensions().errors;
+	};
+	assert.deepEqual(await load("remote"), []);
+	assert.match((await load("local,remote"))[0].error, /copy failed/);
+});
+
 test("clean tree and no intent fails locally; an explicit intent reaches the reviewer", async (t) => {
 	const { session, runtime, errors, sm } = await setup(t);
 	let n = 0;
@@ -319,6 +373,43 @@ const target = "pending changes against HEAD";
 const report = "## Boundary\nstart=end loses the only item. See a.txt:1.\n\nNo runtime tests.";
 const result = JSON.stringify({ target, report });
 type Report = Awaited<ReturnType<typeof runReview>>;
+
+test("an immediate reviewer tool cannot run if playground preparation fails", async t => {
+	const { root, session, runtime } = await setup(t);
+	const cwd = join(root, "pending", "work");
+	mkdirSync(cwd, { recursive: true });
+	let fail!: (reason: Error) => void;
+	const ready = new Promise<void>((_resolve, reject) => { fail = reject; });
+	// The outer flow normally observes the rejection alongside the running investigation.
+	void ready.catch(() => {});
+	let turns = 0;
+	t.mock.method(runtime, "streamSimple", () => {
+		if (turns++) return reply([text(result)]);
+		fail(Error("failed to verify the copy"));
+		return reply([tool("write", "write", { path: "premature", content: "too soon" })]);
+	});
+	const ctx = session.extensionRunner.createContext();
+	await investigate(ctx, { model: direct, thinkingLevel: "max" }, cwd, reviewer, "Check this",
+		t.signal, [], ready);
+	assert.equal(turns, 2);
+	assert(!existsSync(join(cwd, "premature")));
+});
+
+test("an instant reviewer can read the private Git config only after the mirror is ready", async t => {
+	const { session, runtime, errors } = await setup(t);
+	let config = "";
+	t.mock.method(runtime, "streamSimple", (_m: unknown, ctx: Request) => {
+		const read = ctx.messages.find(m => m.role === "toolResult");
+		if (!read) return reply([tool("config", "read", { path: ".git/config" })]);
+		config = JSON.stringify(read.content);
+		return reply([text(result)]);
+	});
+	session.agent.streamFunction = () => reply([text("checked")]);
+	await session.prompt("/review inspect HEAD");
+	assert.deepEqual(errors, []);
+	assert.match(config, /bare = false/);
+	assert.doesNotMatch(config, /remote |mirror = true/);
+});
 
 test("saved reviews compact mid-investigation, continue reading and retain a standalone transcript", async t => {
 	const { session, sm, save, runtime, errors } = await setup(t, true);
@@ -476,7 +567,7 @@ test("slash and tool pass the original intent and deliver identical reports with
 	const { session, sm, save, runtime, errors, cwd } = await setup(t);
 	save("a.txt", 'let file = "a\\\\b";\n\tSOURCE_ONLY\n');
 	const intent = "检查这次改动。\n只做静态分析。";
-	const overview = workspace(cwd).overview;
+	const overview = (await workspace(cwd)).overview;
 	const requests: unknown[] = [];
 	t.mock.method(runtime, "streamSimple", (_m: unknown, ctx: Request) => {
 		if (ctx.messages.some((m) => m.role === "toolResult"))

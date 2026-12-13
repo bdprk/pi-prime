@@ -46,7 +46,8 @@ export async function runReview(
 	progress: (message: string) => void,
 ) {
 	signal.throwIfAborted();
-	const repo = workspace(ctx.cwd);
+	const repo = await workspace(ctx.cwd);
+	signal.throwIfAborted();
 	if (!repo.dirty && !request.intent)
 		throw Error("工作区没有待审改动。请补充审核目的，例如 /review 检查最近一次提交是否引入回归");
 	const route = request.model ? resolveReviewer(ctx, request.model) : ctx;
@@ -54,12 +55,19 @@ export async function runReview(
 	const intent = request.intent || defaultIntent;
 	const root = mkdtempSync(join(realpathSync.native(tmpdir()), "pi-review-"));
 	try {
-		progress("准备临时 Git 副本");
 		const cwd = join(root, "work");
-		const verify = await repo.prepare(cwd, signal);
 		progress("独立审核中");
-		const { raw, investigated } = await investigate(ctx, route, cwd, reviewer,
-			intent + "\n\nRepository: " + repo.overview, signal, usage);
+		// The first inference only needs the overview. All tools wait for the verified copy.
+		const stop = new AbortController();
+		const active = AbortSignal.any([signal, stop.signal]);
+		const ready = repo.prepare(cwd, active);
+		const review = investigate(ctx, route, cwd, reviewer,
+			intent + "\n\nRepository: " + repo.overview, active, usage, ready);
+		const [verify, { raw, investigated }] = await Promise.all([ready, review]).catch(async error => {
+			stop.abort();
+			await Promise.allSettled([ready, review]);
+			throw error;
+		});
 		signal.throwIfAborted();
 		const { target, report } = conclusion(raw);
 		if (!investigated) throw Error("Reviewer did not examine the target.");
