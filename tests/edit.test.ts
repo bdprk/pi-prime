@@ -573,6 +573,42 @@ test("an interior U+FEFF stays literal in a file without a BOM", async t => {
 	assert.equal(await f.read(), "first\n\uFEFFupdated");
 });
 
+test("a BOM-prefixed excerpt must be unique across the header and concatenated records", async t => {
+	for (const nl of ["\n", "\r\n"]) {
+		const before = ["\uFEFF2,A", "1,B", "\uFEFF2,C", ""].join(nl);
+		const f = await fixture(t, before);
+		await assert.rejects(f.run([
+			{ oldText: "1,B", newText: "1,D" },
+			{ oldText: "\uFEFF2,", newText: "3," },
+		]), /edits\[1\].*not unique.*atLine/);
+		assert.equal(await f.read(), before);
+		await f.run([
+			{ atLine: 1, oldText: "\uFEFF2,A", newText: "3,A" },
+			{ atLine: 3, oldText: "\uFEFF2,C", newText: "4,C" },
+		]);
+		assert.equal(await f.read(), ["\uFEFF3,A", "1,B", "4,C", ""].join(nl));
+	}
+});
+
+test("a unique interior U+FEFF matches literally even when the file has a BOM", async t => {
+	const f = await fixture(t, "\uFEFFfirst\r\nsecond\r\n\uFEFFsecond\r\nlast");
+	await f.run([{ oldText: "\uFEFFsecond", newText: "\uFEFFupdated" }]);
+	assert.equal(await f.read(), "\uFEFFfirst\r\nsecond\r\n\uFEFFupdated\r\nlast");
+	await f.run([{ oldText: "\uFEFFupdated\nlast", newText: "updated\nlast" }]);
+	assert.equal(await f.read(), "\uFEFFfirst\r\nsecond\r\nupdated\r\nlast");
+});
+
+test("through cannot extend a repeated BOM-prefixed opening back to the file header", async t => {
+	const before = "\uFEFFid,name\n3,A\n\uFEFFid,name\n2,C\n9,last\n";
+	const f = await observedFile(t, before);
+	await f.see();
+	const span = { oldText: "\uFEFFid,name", through: "2,C\n", newText: "2,D\n" };
+	await assert.rejects(f.change(span), /not unique/);
+	assert.equal(await f.read(), before);
+	await f.change({ ...span, oldText: "\uFEFFid,name\n2,", through: "C\n" });
+	assert.equal(await f.read(), "\uFEFFid,name\n3,A\n2,D\n9,last\n");
+});
+
 test("edits reject lossy encodings and binary files without changing any bytes", async t => {
 	const f = await fixture(t, "");
 	for (const before of [
@@ -601,7 +637,8 @@ test("invalid edits fail before any write, including overlapping exact occurrenc
 		["abc", [{ oldText: "a", newText: "x" }, { oldText: "missing", newText: "y" }], /No exact match/],
 		["abc", [{ oldText: "", newText: "x" }], /empty/],
 		["\uFEFF", [{ oldText: "\uFEFF", newText: "x" }], /empty file.*Use write instead/],
-		["\uFEFFfirst\nsecond\n\uFEFFsecond", [{ oldText: "\uFEFFsecond", newText: "x" }], /No exact match/],
+		["\uFEFFfirst\nsecond", [{ oldText: "\uFEFFsecond", newText: "x" }], /No exact match/],
+		["\uFEFFfirst\n\uFEFFsecond\n\uFEFFsecond", [{ oldText: "\uFEFFsecond", newText: "x" }], /not unique/],
 		["\uFEFFfirst", [{ oldText: "\uFEFF", newText: "x" }], /empty/],
 	] as const) {
 		const f = await fixture(t, before);

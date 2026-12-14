@@ -362,9 +362,14 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 	const lines = byLine && hasBareCR ? original.replace(/\r\n/g, "\n") : normalized;
 	const offsets = byLine ? lineOffsets(lines, edits, path) : [];
 	const matches = edits.map(({ oldText, newText, atLine, through }, i) => {
-		// A U+FEFF read from an explicit interior line is literal, even in a BOM file.
+		// The file BOM is stored separately. Count it alongside literal U+FEFF
+		// matches in the body before deciding which kind of match this is.
 		const includesBom = hasBom && oldText.startsWith("\uFEFF");
-		const anchored = includesBom && (atLine === undefined || atLine === 1);
+		const literal = includesBom && atLine === undefined && normalized.includes(toLF(oldText));
+		if (literal && normalized.startsWith(toLF(oldText.slice(1)))) {
+			throw new MatchError(i, `edits[${i}].oldText is not unique in ${path} (matches the file BOM and interior text). Use atLine with complete lines or include more surrounding context.`);
+		}
+		const anchored = includesBom && !literal && (atLine === undefined || atLine === 1);
 		if (anchored) {
 			oldText = oldText.slice(1);
 			newText = newText.replace(/^\uFEFF/, "");
