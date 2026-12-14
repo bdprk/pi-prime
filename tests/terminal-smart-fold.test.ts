@@ -64,10 +64,13 @@ test("only failed checks with budget to spare can request small, permitted sourc
   for (const name of ["a test.ts", "main.rs"]) await writeFile(join(sub, name), "unrelated");
   const nested = (cmd: string, text = diag) => run(text, cmd, {}, undefined, ctx, sub);
   assert.match((await nested("npm run check"))!, /Source \(lib[\\/]a test.ts:6\)/);
+  assert.ok(await nested("npm run check -s -- --pretty false"));
   assert.match((await nested("cargo test", "thread 'x' panicked at main.rs:3:5:"))!, /Source \(lib[\\/]main.rs:3\)/);
   assert.match((await nested("tsc"))!, /Source \(lib[\\/]src[\\/]a test.ts:6\)/);
   for (const cmd of ['npm run check "--workspace=client"', "npm run check -w client", "npm run check --prefix pkg",
     "npm run check --w client", "npm run check --ws", "npm run check --work client", "npm run check --pref pkg",
+    "npm run check -sw client", "npm run check -sw=client", "npm run check --sw client",
+    "npm run check -sC client", "npm run check --C client",
     "pnpm run check -C pkg", "pnpm run check -F pkg", "pnpm run check -r", "env -C pkg npm test", "yarn test --cwd pkg",
     'bun test "--cwd=client"', 'vitest run "--root" client']) {
     assert.equal(await nested(cmd), undefined, cmd);

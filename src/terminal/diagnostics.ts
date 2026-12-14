@@ -48,11 +48,19 @@ function literalArgs(command: string) {
   } catch { return; }
 }
 
-function changesPackageRoot(token: string, npm: boolean) {
-  if (/^(?:-[wCF]|-r$|--(?:workspaces?|prefix|filter(?:-prod)?|dir|cwd|recursive)(?:=|$))/.test(token)) return true;
-  // npm accepts unambiguous prefixes and the ws shorthand with either dash style.
-  const option = npm && /^--?([a-z]+)(?:=|$)/.exec(token)?.[1];
-  return option && (option === "ws" || "workspace".startsWith(option) || "prefix".startsWith(option));
+function changesPackageRoot(args: string[]) {
+  // npm accepts abbreviations and clusters with either dash style (-sw,
+  // --sC). Don't try to reproduce npm's parser. Only known local options
+  // before the script separator can establish a relative location.
+  const npm = /^npm$/i.test(args[0]);
+  let forwarded = false;
+  for (const token of args) {
+    if (token === "--") { forwarded = true; continue; }
+    if (npm && !forwarded && token.startsWith("-") &&
+        !/^(?:-s|--(?:silent|if-present|ignore-scripts|no-audit|no-fund|verbose))$/.test(token)) return true;
+    if (/^(?:-[wCF]|-r$|--(?:workspaces?|prefix|filter(?:-prod)?|dir|cwd|root|rootDir|chdir|recursive)(?:=|$))/.test(token)) return true;
+  }
+  return false;
 }
 
 // Don't interpret search results, echoed logs, or pipelines as diagnostic requests.
@@ -75,8 +83,8 @@ async function checkDirectories({ cmd, cwd }: DiagnosticCommand, root: string) {
   }
   if (/^(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:build|check|typecheck|test)(?=[:\s]|$)/i.test(single)
       && !/^bun\s+test\b/i.test(single)) {
-    const npm = /^npm\s/i.test(single), tokens = literalArgs(single);
-    if (!tokens || tokens.some(token => changesPackageRoot(token, npm))) return [];
+    const tokens = literalArgs(single);
+    if (!tokens || changesPackageRoot(tokens)) return [];
     return manifestDirectories(root, cwd, "package.json");
   }
   if (/^(?:npx\s+)?tsc(?:\s|$)/i.test(single)) return [cwd];
