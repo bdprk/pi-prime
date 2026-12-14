@@ -68,10 +68,12 @@ test("only failed checks with budget to spare can request small, permitted sourc
   assert.match((await nested("tsc"))!, /Source \(lib[\\/]src[\\/]a test.ts:6\)/);
   for (const cmd of ['npm run check "--workspace=client"', "npm run check -w client", "npm run check --prefix pkg",
     "npm run check --w client", "npm run check --ws", "npm run check --work client", "npm run check --pref pkg",
-    "pnpm run check -C pkg", "pnpm run check -r", "env -C pkg npm test", "yarn test --cwd pkg"]) {
+    "pnpm run check -C pkg", "pnpm run check -F pkg", "pnpm run check -r", "env -C pkg npm test", "yarn test --cwd pkg",
+    'bun test "--cwd=client"', 'vitest run "--root" client']) {
     assert.equal(await nested(cmd), undefined, cmd);
   }
   assert.match((await nested("npm run check --workspace=client", stack))!, /Source \(lib[\\/]a test.ts:1\)/);
+  assert.match((await nested('vitest run "--root" client', stack))!, /Source \(lib[\\/]a test.ts:1\)/);
   assert.equal(await run(diag, "npm run check", {}, undefined, { ...ctx, cwd: sub }, sub), undefined);
   await writeFile(join(sub, "package.json"), "{}");
   assert.match((await nested("npm run check"))!, /Source \(lib[\\/]src[\\/]a test.ts:6\)/);

@@ -75,15 +75,16 @@ async function checkDirectories({ cmd, cwd }: DiagnosticCommand, root: string) {
   }
   if (/^(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:build|check|typecheck|test)(?=[:\s]|$)/i.test(single)
       && !/^bun\s+test\b/i.test(single)) {
-    const tokens = literalArgs(single);
-    if (!tokens || tokens.some(token => changesPackageRoot(token, /^npm\s/i.test(single)))) return [];
+    const npm = /^npm\s/i.test(single), tokens = literalArgs(single);
+    if (!tokens || tokens.some(token => changesPackageRoot(token, npm))) return [];
     return manifestDirectories(root, cwd, "package.json");
   }
   if (/^(?:npx\s+)?tsc(?:\s|$)/i.test(single)) return [cwd];
   if (classifyCommandIntent(single) === "test") {
     // A wrapper or runner can change directories before invoking the test.
-    return /^(?:node|tsx|jest|vitest|mocha|ava|bun)\s/i.test(single) &&
-      !/\s(?:-C|--(?:cwd|dir|root|chdir))(?=[=\s]|$)/.test(single) ? [cwd] : [];
+    const tokens = literalArgs(single);
+    return tokens && /^(?:node|tsx|jest|vitest|mocha|ava|bun)$/i.test(tokens[0]) &&
+      !tokens.some(t => /^(?:-C|--(?:cwd|dir|root|rootDir|chdir)(?:=|$))/.test(t)) ? [cwd] : [];
   }
 }
 
