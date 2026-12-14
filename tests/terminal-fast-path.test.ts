@@ -409,6 +409,17 @@ test("PowerShell expands Hidden attributes only on explicit paths or forced inpu
   ]) await compare(cmd);
 });
 
+test("PowerShell expands the short cwd without changing explicit item spelling", { skip: !win }, async t => {
+  const cwd = await fixture(t);
+  const short = execFileSync("cmd.exe", ["/d", "/u", "/c", "for %I in (.) do @echo %~fsI"], {
+    cwd, encoding: "utf16le",
+  }).trim();
+  if (!short.includes("~")) return t.skip("8.3 names unavailable on this volume");
+  const compare = compareWalk(t, short);
+  await compare("gci alpha.ts,BETA.txt -Name");
+  await compare("gci -LiteralPath BETA.txt | select -ExpandProperty FullName");
+});
+
 test("PowerShell item and name recursion preserve order, aliases and pipeline selection", { skip: !win }, async t => {
   const cwd = await fixture(t);
   await mkdir(join(cwd, "src", "deep"));

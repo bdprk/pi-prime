@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat, realpath, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { MAX_OUTPUT_BYTES, OutputBuffer, utf8FloorBoundary } from "./output.ts";
 import { wallSeconds, type TerminalOutput } from "./runtime.ts";
 import { supported } from "./shell-lexer.ts";
@@ -75,7 +75,17 @@ export async function tryExecuteFastPath(
         }
       };
       plan.cwd = await expandShort(plan.cwd);
-      for (const t of plan.targets) t.path = await expandShort(t.path);
+      for (const t of plan.targets) {
+        if (plan.source.style === "gci" && t.path.includes("~")) {
+          // PowerShell expands the working directory before resolving relative
+          // names. realpath on the whole target would also recase the filename.
+          t.path = resolve(plan.cwd, t.wildcard ? dirname(t.display) : t.display);
+          // With a literal tilde still present, Name and FullName may even
+          // disagree on the spelling of the same file. Defer those items.
+          if (t.path.includes("~") && !t.wildcard) supported((await lstat(t.path)).isDirectory());
+        }
+        t.path = await expandShort(t.path);
+      }
     }
     ctx.signal?.throwIfAborted();
     const maxOutputBytes = Math.min(MAX_OUTPUT_BYTES, (ctx.maxTokens ?? 8000) * 4);
