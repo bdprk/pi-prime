@@ -120,8 +120,9 @@ export function statusLine(output: TerminalOutput, theme: Theme, options?: { liv
   return line;
 }
 
-export function styleOutput(output: TerminalOutput, theme: Theme): string {
-  const text = output.output.replace(/\r?\n$/, "");
+export function styleOutput(output: TerminalOutput, theme: Theme, expanded = true): string {
+  let text = output.output.replace(/\r?\n$/, "");
+  if (expanded && output.source_context) text += (text ? "\n" : "") + output.source_context;
   if (!text.trim()) return "";
   return text.split("\n").map(raw => {
     // ConPTY pads erased rows to 120 cols; strip trailing whitespace so narrow panes don't wrap blank lines.
@@ -150,12 +151,15 @@ function renderResult(result: AgentToolResult<unknown>, options: ToolRenderResul
   // Expandable input belongs in the result: HTML exports serialize the call only once.
   if (input) parts.push(preview(formatKeys(input, theme), theme, options.expanded, context.keyHint, true));
   if (isOutput(output)) {
-    const styled = styleOutput(output, theme);
+    // Keep diagnostics in the collapsed tail. Source frames can be longer than the error itself.
+    const styled = styleOutput(output, theme, options.expanded);
     if (styled) parts.push(preview(styled, theme, options.expanded, context.keyHint));
     const waitMs = context.args?.yield_time_ms !== undefined
       ? Math.min(MAX_WAIT_MS, Math.max(0, context.args.yield_time_ms))
       : defaultWaitMs;
-    parts.push(new Text(statusLine(output, theme, { live: options.isPartial, waitMs }), 0, 0));
+    let status = statusLine(output, theme, { live: options.isPartial, waitMs });
+    if (output.source_context && !options.expanded) status += " · " + context.keyHint("app.tools.expand", "for source");
+    parts.push(new Text(status, 0, 0));
   } else {
     const text = result.content.map(block => block.type === "text" ? block.text : "").join("\n").trim();
     if (text) parts.push(new Text(theme.fg("error", text), 0, 0));

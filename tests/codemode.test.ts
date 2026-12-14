@@ -109,7 +109,7 @@ test("numbered codemode output keeps terminal cards and the native timer", async
     "Checking build",
     JSON.parse(out({ output: "On branch \x1b[12Xmain\r\nnothing to commit\n", exit_code: 0 })),
     [
-      { status: "fulfilled", value: JSON.parse(out({ output: "boom", exit_code: 1 })) },
+      { status: "fulfilled", value: JSON.parse(out({ output: "boom", exit_code: 1, source_context: "Source (a.ts:1)\n> 1 | \x1b[12Xbroken()" })) },
       { status: "rejected", reason: { name: "Error", message: "unknown session_id: 9" } },
     ],
     { server: JSON.parse(out({ session_id: 4, output: "listening on :8080" })) },
@@ -123,7 +123,7 @@ test("numbered codemode output keeps terminal cards and the native timer", async
   const text = plain(view);
   assert.ok(!text.includes("wall_time_seconds"));
   assert.match(text, /Checking build\n==> text 2\/6 <==\n✓ exit 0 · 0\.4s\nOn branch main\nnothing to commit/);
-  assert.match(text, /\[0\]  ✗ exit 1 · 0\.4s\nboom\n\n\[1\]  ✗ unknown session_id: 9/);
+  assert.match(text, /\[0\]  ✗ exit 1 · 0\.4s\nboom\nSource \(a.ts:1\)\n> 1 \| broken\(\)\n\n\[1\]  ✗ unknown session_id: 9/);
   assert.match(text, /server  ◐ #4 running · 0\.4s\nlistening on :8080/);
   assert.match(text, /\{\n  "files": \[\n    "a\.ts",/);
   assert.match(text, /done\n+Took 1\.2s/);

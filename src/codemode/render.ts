@@ -48,7 +48,7 @@ export function formatTerminalCall(call: Call, theme: Theme): Call {
 // The status leads each block: collapsed previews keep the start, so it stays visible.
 function terminalBlock(output: TerminalOutput, theme: Theme, label?: string): string {
 	const status = (label ? theme.fg("muted", `${label}  `) : "") + statusLine(output, theme);
-	const body = styleOutput({ ...output, output: clean(output.output) }, theme);
+	const body = styleOutput({ ...output, output: clean(output.output), source_context: output.source_context && clean(output.source_context) }, theme);
 	return body ? `${status}\n${body}` : status;
 }
 

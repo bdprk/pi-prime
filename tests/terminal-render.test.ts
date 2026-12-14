@@ -33,6 +33,22 @@ function fits(view: ToolExecutionComponent) {
   }
 }
 
+test("terminal cards keep the error visible and show its source when expanded", () => {
+  for (const name of ["exec_command", "write_stdin"] as const) {
+    const view = component(name, { cmd: "npm run check", session_id: 2 });
+    const source = "Source (example.ts:3)\n" + "  3 | sample\n".repeat(18);
+    view.updateResult(done({ exit_code: 2, output: "error TS2345: failed\n", source_context: source }));
+    assert.match(plain(view), /error TS2345: failed/);
+    assert.match(plain(view), /for source/);
+    assert.doesNotMatch(plain(view), /sample/);
+    fits(view);
+    view.setExpanded(true);
+    assert.match(plain(view), /Source \(example.ts:3\)/);
+    assert.equal(plain(view).match(/sample/g)?.length, 18);
+    assert.doesNotMatch(plain(view), /for source/);
+  }
+});
+
 test("terminal cards keep live sessions neutral and bound output tails and hints", () => {
   const view = component("exec_command", { cmd: 'Get-Location\n"中文 😀"', workdir: "C:/with space", tty: true });
   const pending = background(view);
