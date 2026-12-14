@@ -4,6 +4,7 @@ import { access, lstat, type FileHandle } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { createReadToolDefinition, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { EditHistory } from "./edit-history.ts";
 import { decodeUtf8Text, hasUtf16Bom, openRegularForRead, resolveFilePath, validateDevicePath, validateWritePath } from "./file-contract.ts";
 
 const resizeOmission = "[Image omitted: could not be resized below the inline image size limit.]";
@@ -117,7 +118,7 @@ function editBlock(raw: Buffer, atLine: number, path: string) {
 	return { atLine, oldText: blankLastLine ? text : body };
 }
 
-export default function read(pi: ExtensionAPI): void {
+export default function read(pi: ExtensionAPI, history?: () => EditHistory): void {
 	const builtin = createReadToolDefinition(process.cwd());
 	pi.registerTool({
 		...builtin,
@@ -130,7 +131,7 @@ export default function read(pi: ExtensionAPI): void {
 			...builtin.parameters.properties,
 			offset: Type.Optional(Type.Integer({ minimum: 1, description: "First line to read (1-indexed)." })),
 			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read." })),
-			forEdit: Type.Optional(Type.Boolean({ description: "Return a block { atLine, oldText } without paging notices. Pass { ...block, newText } to edit on the same path. Rejects truncated selections." })),
+			forEdit: Type.Optional(Type.Boolean({ description: "Return { atLine, oldText } for edit on this path. Leaves the last line break on disk unless the last line is blank. To verify a file's final newline, read normally without limit. Rejects truncated selections." })),
 		}),
 		outputSchema: Type.Union([
 			builtin.outputSchema ?? Type.String(),
@@ -143,6 +144,8 @@ export default function read(pi: ExtensionAPI): void {
 			let bytes = 0, newlines = 0, last = -1, isTextFile = false;
 			let imageBytes = 0;
 			let hasUnscannedLines = false;
+			const seen = history?.();
+			let sourcePath = "", sampleStart = 0;
 			const line = args.offset ?? 1, endLine = line + (args.limit ?? Infinity);
 			const totalLines = () => newlines + Number(bytes > 0 && last !== 10);
 			// Keep a bounded raw sample of the requested range to check the text Pi actually returns.
@@ -154,6 +157,10 @@ export default function read(pi: ExtensionAPI): void {
 				for (let start = 0; start < chunk.length;) {
 					const newline = chunk.indexOf(10, start), stop = newline < 0 ? chunk.length : newline + 1;
 					if (newlines + 1 >= line && newlines + 1 < endLine) {
+						if (!sampleBytes) {
+							sourcePath = path;
+							sampleStart = bytes - chunk.length + start;
+						}
 						if (args.forEdit && (newlines + 1 - line >= DEFAULT_MAX_LINES || sampleBytes + stop - start > DEFAULT_MAX_BYTES + 1)) {
 							throw editLimitError();
 						}
@@ -253,6 +260,7 @@ export default function read(pi: ExtensionAPI): void {
 			if (args.forEdit) {
 				if (truncation?.truncated || truncation?.firstLineExceedsLimit) throw editLimitError();
 				const block = editBlock(raw, line, args.path);
+				seen?.remember(sourcePath, sampleStart, raw);
 				return { ...result, content: [{ type: "text", text: JSON.stringify(block) }], structuredContent: block };
 			}
 			if (!bytes) return { ...result, content: [{ type: "text", text: "[Empty file: 0 bytes]" }], structuredContent: "" };
@@ -302,6 +310,8 @@ export default function read(pi: ExtensionAPI): void {
 				const notice = "\n\n[Encoding notice: Invalid UTF-8 bytes in these lines are shown as \uFFFD. Use exec_command with the source encoding for exact text.]";
 				structuredText += notice;
 				displayText += notice;
+			} else if (!truncation?.firstLineExceedsLimit) {
+				seen?.remember(sourcePath, sampleStart, visible);
 			}
 			return { ...result, content: [{ type: "text", text: displayText }], structuredContent: structuredText };
 		},

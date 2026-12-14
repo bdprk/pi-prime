@@ -1,10 +1,12 @@
 import { isAbsolute, relative } from "node:path";
 import { createEditToolDefinition, generateDiffString, generateUnifiedPatch, type EditToolDetails, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import type { EditHistory } from "./edit-history.ts";
 import { decodeUtf8Text, mutateFile, openRegularForRead, resolveFilePath, validateWritePath, validateWriteText, writeTextFile, type FileIdentity, type FileMutationOutcome } from "./file-contract.ts";
 
 const replacement = Type.Object({
 	oldText: Type.String({ description: "Exact original text, including whitespace." }),
+	through: Type.Optional(Type.String({ minLength: 1, description: "For a long span already read, use oldText for the exact opening and through for the exact closing. Both are replaced. The closing must be unique after the opening." })),
 	newText: Type.String({ description: "Replacement text." }),
 	atLine: Type.Optional(Type.Integer({
 		minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
@@ -327,7 +329,13 @@ function lineMismatch(text: string, start: number, line: number, needle: string)
 	return `Current line ${line} reads ${JSON.stringify(preview)}.`;
 }
 
-function replaceExact(original: string, edits: Edit[], path: string, hasBom: boolean): string {
+function countBreaks(text: string, start: number, end: number): number {
+	let count = 0;
+	for (let i = start; i < end; i++) if (text.charCodeAt(i) === 10) count++;
+	return count;
+}
+
+function replaceExact(original: string, edits: Edit[], path: string, hasBom: boolean, covered?: (start: number, end: number) => boolean): string {
 	const hasBareCR = /\r(?!\n)/.test(original);
 	const normalized = toLF(original);
 	if (!edits.length) throw new Error("Supply at least one replacement.");
@@ -335,7 +343,7 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 	const byLine = edits.some(edit => edit.atLine !== undefined);
 	const lines = byLine && hasBareCR ? original.replace(/\r\n/g, "\n") : normalized;
 	const offsets = byLine ? lineOffsets(lines, edits, path) : [];
-	const matches = edits.map(({ oldText, newText, atLine }, i) => {
+	const matches = edits.map(({ oldText, newText, atLine, through }, i) => {
 		// A U+FEFF read from an explicit interior line is literal, even in a BOM file.
 		const includesBom = hasBom && oldText.startsWith("\uFEFF");
 		const anchored = includesBom && (atLine === undefined || atLine === 1);
@@ -344,6 +352,10 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 			newText = newText.replace(/^\uFEFF/, "");
 		}
 		if (!oldText) throw new Error(`edits[${i}].oldText is empty.`);
+		if (through !== undefined) {
+			if (!through) throw new Error(`edits[${i}].through is empty. Supply the exact closing text.`);
+			if (atLine !== undefined) throw new Error(`Use edits[${i}].through with a unique opening, without atLine.`);
+		}
 		if (atLine !== undefined) {
 			const needle = oldText.replace(/\r\n/g, "\n");
 			const start = offsets[i]!;
@@ -364,10 +376,21 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 			throw new Error(`No exact match for edits[${i}].oldText in ${path}.${hint} Read the file again and copy the current text including whitespace.`);
 		}
 		if (!anchored && normalized.indexOf(needle, start + 1) >= 0) {
-			const hint = hasBareCR ? ". Include more surrounding context." : duplicateLineHint(original, normalized, needle, start, hasBom);
+			const hint = through !== undefined ? ". Extend the opening excerpt until it is unique."
+				: hasBareCR ? ". Include more surrounding context." : duplicateLineHint(original, normalized, needle, start, hasBom);
 			throw new Error(`edits[${i}].oldText is not unique in ${path}${hint}`);
 		}
-		return { start, end: start + needle.length, newText: toLF(newText), atLine };
+		let end = start + needle.length;
+		if (through !== undefined) {
+			const closing = toLF(through);
+			const last = normalized.indexOf(closing, end);
+			if (last < 0) throw new Error(`No exact match for edits[${i}].through after oldText in ${path}. Use two non-overlapping excerpts.`);
+			if (normalized.indexOf(closing, last + 1) >= 0) {
+				throw new Error(`edits[${i}].through is not unique after oldText in ${path}. Include more text before the closing boundary.`);
+			}
+			end = last + closing.length;
+		}
+		return { start, end, newText: toLF(newText), atLine, through };
 	}).sort((a, b) => a.start - b.start);
 
 	// Only CRLF changes offsets. Follow the sorted edits once, preserving the original bytes between them.
@@ -386,18 +409,29 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 		parts.push(part);
 	};
 	let cursor = 0, previousEnd = 0;
-	for (const { start, end, newText, atLine } of matches) {
+	let checkedChars = 0, checkedBytes = hasBom ? 3 : 0;
+	for (const { start, end, newText, atLine, through } of matches) {
 		if (start < previousEnd) throw new Error(`The replacements overlap in ${path}. Merge them into one edit.`);
 		const from = rawOffset(start);
 		append(original.slice(cursor, from));
 		cursor = rawOffset(end);
 		previousEnd = end;
+		if (through !== undefined) {
+			const first = checkedBytes + Buffer.byteLength(original.slice(checkedChars, from));
+			checkedBytes = first + Buffer.byteLength(original.slice(from, cursor));
+			checkedChars = cursor;
+			if (!covered?.(first, checkedBytes)) {
+				const line = 1 + countBreaks(original, 0, from);
+				const count = 1 + countBreaks(original, from, cursor - 1);
+				throw new Error(`The span in ${path} was not fully read or has changed. Use read with offset=${line}, limit=${count} and follow any truncation notice before retrying.`);
+			}
+		}
 		if (normalized.slice(start, end) === newText) {
 			append(original.slice(from, cursor));
 			continue;
 		}
 		// A line-based transform with the same number of breaks can keep each original EOL.
-		if (atLine !== undefined && newText.includes("\n")) {
+		if ((atLine !== undefined || through !== undefined) && newText.includes("\n")) {
 			const endings = original.slice(from, cursor).match(/\r\n?|\n/g);
 			if (endings && endings.length === newText.match(/\n/g)?.length) {
 				let i = 0;
@@ -419,7 +453,7 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 	return parts.join("");
 }
 
-export default function edit(pi: ExtensionAPI): void {
+export default function edit(pi: ExtensionAPI, history?: () => EditHistory): void {
 	const builtin = createEditToolDefinition(process.cwd());
 	const parameters = Type.Object({
 		path: builtin.parameters.properties.path,
@@ -428,7 +462,7 @@ export default function edit(pi: ExtensionAPI): void {
 	pi.registerTool<typeof parameters, EditToolDetails & FileMutationOutcome>({
 		...builtin,
 		parameters,
-		description: "Edit a file by exact text replacement. Each oldText must be unique in the file unless atLine pins complete lines to their original position.",
+		description: "Edit a file by exact text replacement. Each oldText must be unique unless atLine pins complete lines. To replace a long block already read, supply its exact opening as oldText and its exact ending as through (inclusive), without atLine.",
 		promptGuidelines: [
 			"Batch non-overlapping edits to one file. Keep oldText short and exact. When reusing a whole read(forEdit) block, keep its atLine. Otherwise omit atLine for unique oldText, including excerpts (use null if required). For repeated text, pin complete lines to their verified 1-based start in the original file. Never guess line numbers.",
 		],
@@ -437,11 +471,13 @@ export default function edit(pi: ExtensionAPI): void {
 		async execute(_id, args, signal, _onUpdate, ctx) {
 			if ("atLine" in args) throw new Error("Put atLine inside the corresponding edits[] item. This call made no changes.");
 			let { path, edits } = args;
+			const seen = history?.();
 			const absolute = resolveFilePath(path, ctx.cwd);
 			validateWritePath(absolute);
-			for (const { oldText, newText } of edits) {
+			for (const { oldText, newText, through } of edits) {
 				validateWriteText(oldText);
 				validateWriteText(newText);
+				if (through !== undefined) validateWriteText(through);
 			}
 			const local = relative(ctx.cwd, absolute);
 			if (isAbsolute(local) || local === ".." || local.startsWith("../") || local.startsWith("..\\")) path = absolute;
@@ -462,7 +498,8 @@ export default function edit(pi: ExtensionAPI): void {
 				const bom = bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? "\uFEFF" : "";
 				try {
 					before = decodeUtf8Text(bytes, path).slice(bom.length);
-					after = replaceExact(before, edits, path, !!bom);
+					const covered = edits.some(e => e.through !== undefined) ? seen?.coverage(absolute, bytes) : undefined;
+					after = replaceExact(before, edits, path, !!bom, covered);
 				} catch (error) {
 					throw new Error(`${(error as Error).message} This call made no changes.`, { cause: error });
 				}

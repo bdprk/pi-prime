@@ -93,7 +93,15 @@ pi install npm:pi-prime
 | **TUI 体验与实时视觉脱敏** | 升级 `/model`（`Ctrl+L`）支持全局搜索、Pi `rank`/`label` 排序展示、收藏、拖拽排序与按模型持久化 thinking level，底栏实时 `≈ tok/s`；渲染层自动遮蔽密钥/JWT/私钥/凭据，绝不改动模型输入与落盘日志。 |
 
 <details>
-<summary>在 codemode 中直接修改指定行，无需让模型抄写原文</summary>
+<summary>编辑长代码块，无需抄写整段原文</summary>
+
+用 `read` 读过整段内容后，`edit` 可以用 `oldText` 指定准确的开头，用 `through` 指定准确的结尾，替换范围包含首尾两段。开头在文件中必须唯一，结尾在开头之后必须唯一。此时省略 `atLine`。例如读完一整节配置后，可以这样删除它。
+
+```js
+await tools.edit({ path: "config.ini", edits: [{ oldText: "[legacy]\n", through: "# end legacy\n", newText: "" }] })
+```
+
+pi-prime 在内存中保留有限数量的近期读取指纹。漏读、原文有变化、切换会话分支或压缩后，按提示重读相应范围即可。短文本仍可直接精确替换，无需事先读取。
 
 开启 `forEdit: true` 后，`read` 返回 `{ atLine, oldText }`，不含分页提示。下面的代码只替换第 80 到 199 行里的 `legacyApi`，其他位置的同名文本保持不变。
 
@@ -103,7 +111,7 @@ const block = await tools.read({ path, offset: 80, limit: 120, forEdit: true })
 await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("legacyApi", "modernApi") }] })
 ```
 
-`limit` 表示最多读取的行数，遇到文件末尾就停止。选区超过读取上限或无法按 UTF-8 无损解码时，调用会报错。读写使用同一路径。若选区以空行结尾，替换时注意保留 `oldText` 末尾的换行符。`edit` 写入前会再次核对指定位置的原文。
+`limit` 表示最多读取的行数，遇到文件末尾就停止。选区超过读取上限或无法按 UTF-8 无损解码时，调用会报错。读写使用同一路径。除非选区以空行结尾，`forEdit` 会把最后一个换行留在文件里。要核对文件末尾的换行，用不带 `limit` 的普通读取。`edit` 写入前会再次核对指定位置的原文。
 
 如果省略 `atLine` 且 `oldText` 命中多处，整批编辑都会取消。错误消息最多给出五个可复用的候选块，每行一个 JSON 对象。例如，两个配置段的超时值相同时，可能会看到下面两个候选。
 

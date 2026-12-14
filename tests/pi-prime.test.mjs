@@ -46,6 +46,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
       const block = await tools.read({ path: "probe.txt", offset: 2, limit: 1, forEdit: true });
       await tools.edit({ path: "probe.txt", edits: [{ ...block, newText: block.oldText.replace("before", "after") }] });
       text(await tools.read({ path: "probe.txt" }));
+      await tools.edit({ path: "probe.txt", edits: [{ oldText: "before", through: "tail", newText: "verified" }] });
 
       const path = "sections.ini";
       await tools.write({ path, content: "[download]\\ntimeout = 30\\n[login]\\ntimeout = 30\\n" });
@@ -90,8 +91,10 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
     if (only) {
       assert.match(codemodeSurface, /atLine/);
       assert.match(codemodeSurface, /forEdit/);
+      assert.match(codemodeSurface, /through/);
     } else {
       assert.ok(requests[0].find(tool => tool.name === 'edit').parameters.properties.edits.items.properties.atLine);
+      assert.ok(requests[0].find(tool => tool.name === 'edit').parameters.properties.edits.items.properties.through);
       assert.ok(requests[0].find(tool => tool.name === 'read').parameters.properties.forEdit);
     }
     if (codemode && !only && declared.has('exec_command')) {
@@ -102,7 +105,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
       const result = session.messages.find(message => message.role === 'toolResult');
       assert.equal(result.isError, false);
       assert.match(JSON.stringify(result.content), /after/);
-      assert.equal(await readFile(join(cwd, 'probe.txt'), 'utf8'), 'before\nafter\ntail');
+      assert.equal(await readFile(join(cwd, 'probe.txt'), 'utf8'), 'verified');
       assert.equal(await readFile(join(cwd, 'sections.ini'), 'utf8'), '[download]\ntimeout = 30\n[login]\ntimeout = 60\n');
     }
   }

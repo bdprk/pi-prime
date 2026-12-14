@@ -8,6 +8,7 @@ import { Check } from "typebox/value";
 import { createWriteToolDefinition, type ExtensionAPI, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { mutateFile } from "../src/file-contract.ts";
 import edit, { type Edit } from "../src/edit.ts";
+import { editSession } from "../src/edit-history.ts";
 import read from "../src/read.ts";
 import write from "../src/write.ts";
 
@@ -26,6 +27,117 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, content: str
 		read: () => readFile(path, "utf8"),
 	};
 }
+
+async function observedFile(t: { after(fn: () => Promise<void>): void }, content: string) {
+	const f = await fixture(t, content);
+	const hooks = new Map<string, () => void>();
+	const tools = new Map<string, ToolDefinition>();
+	const api = {
+		getSettings: () => ({}),
+		registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
+		on: (name: string, handler: () => void) => hooks.set(name, handler),
+	} as unknown as ExtensionAPI;
+	const history = editSession(api);
+	read(api, history);
+	edit(api, history);
+	const run = (name: string, args: object) => tools.get(name)!.execute("test", { path: "sample.txt", ...args }, undefined, undefined, f.ctx);
+	return {
+		...f, hooks, run,
+		see: (offset?: number, limit?: number, forEdit?: boolean) => run("read", { offset, limit, forEdit }),
+		change: (...edits: Edit[]) => run("edit", { edits }),
+	};
+}
+
+test("through joins overlapping reads without showing markers or changing any other bytes", async t => {
+	const initial = "\uFEFF首😀\r\nstart()\r\none\nmiddle\r\ntwo\nfinish()\r\ntail";
+	const f = await observedFile(t, initial);
+	const change = { oldText: "start()", through: "finish()", newText: "shorter\nblock" };
+	await assert.rejects(f.change(change), /not fully read.*offset=2, limit=5/);
+	await f.see(2, 2);
+	await f.see(5, 2);
+	await assert.rejects(f.change(change), /not fully read/);
+	await f.see(3, 3, true);
+	await f.change({ oldText: "tail", newText: "after" }, change);
+	assert.equal(await f.read(), "\uFEFF首😀\r\nshorter\r\nblock\r\nafter");
+});
+
+test("through rejects a changed interior, a different file, and observations from a prior branch", async t => {
+	const body = "unrelated\nstart\nbefore\nend\n";
+	const f = await observedFile(t, body);
+	const change = { oldText: "start", through: "end", newText: "ok" };
+	const other = join(f.ctx.cwd, "second.txt");
+	await writeFile(other, body);
+	for (const event of ["session_tree", "session_start", "session_shutdown", "session_compact"]) {
+		await f.see();
+		f.hooks.get(event)!();
+		await assert.rejects(f.change(change), /not fully read/);
+	}
+	await f.see();
+	await assert.rejects(f.run("edit", { path: other, edits: [change] }), /not fully read/);
+	const external = body.replace("before", "AFTER!");
+	await writeFile(f.path, external);
+	await assert.rejects(f.change({ oldText: "unrelated", newText: "prefix" }, change), /changed.*made no changes/);
+	assert.equal(await f.read(), external);
+	await f.see();
+	await f.change(change);
+	assert.equal(await f.read(), "unrelated\nok\n");
+});
+
+test("through needs two exact non-overlapping boundaries and cannot expand over a second edit", async t => {
+	const body = "first A\ninner B\nend C\nend D\ntrailing";
+	const f = await observedFile(t, body);
+	await f.see();
+	const change = { oldText: "first", newText: "OK" };
+	await assert.rejects(f.change({ ...change, through: "end" }), /through is not unique/);
+	await assert.rejects(f.change({ ...change, through: "absent" }), /No exact match/);
+	await assert.rejects(f.change({ ...change, through: "" }), /empty/);
+	await assert.rejects(f.change({ ...change, through: "st A" }), /non-overlapping/);
+	await assert.rejects(f.change({ ...change, oldText: "end", through: "trailing" }), /not unique/);
+	await assert.rejects(f.change({ ...change, through: "end C" }, { oldText: "inner", newText: "" }), /overlap/);
+	assert.equal(await f.read(), body);
+	await f.change({ ...change, through: "end C\n" });
+	assert.equal(await f.read(), "OKend D\ntrailing");
+});
+
+test("through cannot claim the invisible tail past a truncated read or an omitted long line", async t => {
+	const body = "START\n" + "filler\n".repeat(2200) + "END\n";
+	const f = await observedFile(t, body);
+	const change = { oldText: "START", through: "END", newText: "abc" };
+	await f.see();
+	await assert.rejects(f.change(change), /not fully read/);
+	await f.see(2001);
+	await f.change(change);
+	assert.equal(await f.read(), "abc\n");
+	const long = await observedFile(t, "START" + "a".repeat(55_000) + "END");
+	await long.see();
+	await assert.rejects(long.change(change), /not fully read/);
+});
+
+test("through tracks byte offsets past a stream chunk, preserves mixed EOLs and checks each edit separately", async t => {
+	const prefix = "\uFEFF" + "🌏".repeat(20_000) + "\r\n";
+	const body = "a(中文)\r\nb=1\nc()\r\n⚠️ head\nsafe\nend\n";
+	const f = await observedFile(t, prefix + body);
+	const a = { oldText: "a(", through: "c()", newText: "一\n二\n三" };
+	const b = { oldText: "head", through: "end\n", newText: "ok\n" };
+	await f.see(2, 3);
+	await assert.rejects(f.change(b, a), /offset=5, limit=3/);
+	assert.equal(await f.read(), prefix + body);
+	await f.see(5, 3);
+	await f.change(b, a);
+	assert.equal(await f.read(), prefix + "一\r\n二\n三\r\n⚠️ ok\n");
+});
+
+test("through accepts a BOM opening, rejects malformed input and leaves ordinary one-line edits unchanged", async t => {
+	const f = await observedFile(t, "\uFEFFfirst\nmiddle\nlast\n");
+	const change = { oldText: "\uFEFFfirst", through: "last", newText: "short" };
+	await f.see();
+	await assert.rejects(f.change({ ...change, atLine: 1 }), /without atLine/);
+	await assert.rejects(f.change({ ...change, through: "last\0" }), /NUL/);
+	await assert.rejects(f.change({ ...change, through: "\uD800" }), /surrogate/);
+	await f.change(change);
+	await f.change({ oldText: "short", newText: "done" });
+	assert.equal(await f.read(), "\uFEFFdone\n");
+});
 
 test("exact edits distinguish full-width characters and preserve mixed line endings and the BOM", async t => {
 	const f = await fixture(t, '\uFEFFＡ A it’s  \r\nold\r\nline\nlast\n');

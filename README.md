@@ -93,7 +93,15 @@ Measured on public GitHub Actions runners (`windows-latest`, `ubuntu-latest`, `m
 | **TUI & Live Secret Redaction** | Upgraded `/model` (`Ctrl+L`) with global search, Pi `rank`/`label` support, favorites, reordering, and per-model thinking persistence, live `≈ tok/s` footer, and display-only secret redaction (keys, JWTs, PEMs, credentials) without mutating model inputs or logs. |
 
 <details>
-<summary>Edit a range in codemode without copying the source into the prompt</summary>
+<summary>Edit a long block without repeating the original text</summary>
+
+Once `read` has covered a block, `edit` can replace it from the exact opening `oldText` through the exact closing `through`, including both. The opening must be unique in the file and the closing unique after it. Omit `atLine`. For example, after reading the full section, remove it with a single replacement.
+
+```js
+await tools.edit({ path: "config.ini", edits: [{ oldText: "[legacy]\n", through: "# end legacy\n", newText: "" }] })
+```
+
+Pi-prime keeps a bounded set of fingerprints of recent reads in memory. If the reads have gaps, their bytes changed, or the session switched branches or compacted, read the indicated range again. Short literal edits need no previous read.
 
 With `forEdit: true`, `read` returns `{ atLine, oldText }` without paging notices. This example changes only lines 80–199, even if the same text appears elsewhere.
 
@@ -103,7 +111,7 @@ const block = await tools.read({ path, offset: 80, limit: 120, forEdit: true })
 await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("legacyApi", "modernApi") }] })
 ```
 
-`limit` is a maximum. The range can end at EOF. If the selection exceeds the read limits or cannot be decoded losslessly as UTF-8, the call fails. Use the same path for both calls. If the range ends in a blank line, keep its final newline in the replacement. `edit` checks the original text at that position before writing.
+`limit` is a maximum. The range can end at EOF. If the selection exceeds the read limits or cannot be decoded losslessly as UTF-8, the call fails. Use the same path for both calls. `forEdit` leaves the final line break on disk unless the selection ends in a blank line. Use an ordinary read without `limit` to verify the final newline. `edit` checks the original text at that position before writing.
 
 If `oldText` matches multiple locations and you omit `atLine`, the whole batch fails. The error can include up to five reusable blocks, one JSON object per line. Here the section headings distinguish two identical timeout settings.
 
