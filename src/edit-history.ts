@@ -17,10 +17,10 @@ type FileCall = { owner: EditHistory; retry?: unknown; read?: PendingRead; activ
 export const retryFields = (input: object) => Object.fromEntries(Object.entries(input).filter(([, value]) => value != null));
 
 // Pi restarts nested call numbering when Code Mode returns a background
-// handle. Keep each script call's identity independent of the hook payload.
+// handle. Scope every script call, including plugins that invoke file tools.
 const scriptCalls = new AsyncLocalStorage<Map<string, FileCall>>();
-export function runScriptCall<T>(name: string, run: () => T): T {
-	return name === "read" || name === "edit" ? scriptCalls.run(new Map(), run) : run();
+export function runScriptCall<T>(run: () => T): T {
+	return scriptCalls.run(new Map(), run);
 }
 
 export class EditHistory {

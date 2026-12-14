@@ -176,7 +176,7 @@ export function discoveryContext(
 		const trackedSessions = name === "terminal_sessions" ? receipt.calls.flatMap(call => call.sessionId ?? []) : undefined;
 		receipt.calls.push(call);
 		try {
-			const run = () => runCtx.executeTool(name, args, {
+			const outcome = await runScriptCall(() => runCtx.executeTool(name, args, {
 				...options,
 				onUpdate(partial) {
 					const terminal = recordTerminalResult(receipt, call, partial);
@@ -187,8 +187,7 @@ export function discoveryContext(
 					}
 					options?.onUpdate?.(partial);
 				},
-			});
-			const outcome = await runScriptCall(name, run);
+			}));
 			call.id = outcome.toolCall?.id;
 			const { result, isError } = outcome;
 			// If this nested call finished after its originating parent call detached (or started while detached),

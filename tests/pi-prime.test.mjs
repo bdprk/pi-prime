@@ -185,19 +185,33 @@ async function fileSession(t, configure, tools = ['read', 'edit']) {
 }
 
 test('background Code Mode does not mix reads or retry approvals when Pi reuses nested ids', { timeout: 20000 }, async t => {
+  const pairs = [['copy.txt', 'hidden.txt'], ['previous1', 'stale.txt'], ['previous2', 'valid.txt'],
+    ['left.txt', 'right.txt'], ['held.txt', 'plain.txt']];
   const detached = Promise.withResolvers(), entered = Promise.withResolvers(), release = Promise.withResolvers();
   let pending = 0;
   const holdSecond = () => {
-    if (++pending === 3) entered.resolve();
+    if (++pending === pairs.length) entered.resolve();
     return release.promise;
   };
   const ids = new Map();
   const { session, ctx, cwd, prompt, original } = await fileSession(t, pi => {
+    pi.registerTool({
+      name: 'relay', label: 'Relay', description: 'Forward a call to a file tool.',
+      parameters: Type.Object({ path: Type.String(), edit: Type.Optional(Type.Boolean()) }),
+      async execute(_id, { path, edit }, signal, _update, ctx) {
+        const { result, isError } = edit
+          ? await ctx.executeTool('edit', { path, edits: [{ oldText: 'middle', newText: 'updated' }] }, { signal })
+          : await ctx.executeTool('read', { path }, { signal });
+        return { ...result, isError };
+      },
+    });
     pi.on('tool_call', async ({ toolName, input, toolCallId }) => {
+      if (toolName !== 'read' && toolName !== 'edit') return;
       ids.set(input.path, toolCallId);
       if (input.path === 'gate.txt') await detached.promise;
       if (input.path === 'release.txt') release.resolve();
       if (toolName !== 'edit') return;
+      if (input.path === 'plain.txt') await holdSecond();
       if (input.path.startsWith('previous')) {
         await entered.promise;
         return { block: true, reason: 'old request denied' };
@@ -209,7 +223,8 @@ test('background Code Mode does not mix reads or retry approvals when Pi reuses 
     });
     pi.on('tool_result', async ({ toolName, input, content, structuredContent }) => {
       if (toolName !== 'read') return;
-      if (input.path === 'copy.txt') {
+      if (input.path === 'right.txt') await holdSecond();
+      if (['copy.txt', 'left.txt', 'held.txt'].includes(input.path)) {
         await entered.promise;
         return structuredClone({ content, structuredContent });
       }
@@ -218,13 +233,13 @@ test('background Code Mode does not mix reads or retry approvals when Pi reuses 
         return { isError: true, content: [{ type: 'text', text: 'denied' }] };
       }
     });
-  }, ['read', 'edit', 'codemode']);
+  }, ['read', 'edit', 'codemode', 'relay']);
   t.after(async () => {
     for (const gate of [detached, entered, release]) gate.resolve();
     await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
   });
-  for (const file of ['copy.txt', 'hidden.txt', 'stale.txt', 'valid.txt', 'gate.txt', 'release.txt']) {
-    await writeFile(join(cwd, file), original);
+  for (const file of [...pairs.flat(), 'gate.txt', 'release.txt']) {
+    await writeFile(join(cwd, file), file === 'right.txt' ? original.replace('middle', 'different') : original);
   }
   const retry = async path => {
     const fail = await ctx.executeTool('edit', { path, edits: [
@@ -237,13 +252,15 @@ test('background Code Mode does not mix reads or retry approvals when Pi reuses 
   await writeFile(join(cwd, 'stale.txt'), changed);
 
   // Keep the first group in hooks until the parent returns its background handle.
-  // Pi starts a new nested scope at /1 while the first group still owns /1, /2, /3.
+  // Pi restarts numbering at /1, including calls nested inside a plugin (/4/1, /5/1).
   const code = [
     '// @options: {"yield_time_ms": 1200}',
     'const old = path => tools.edit({ path, edits: [{ oldText: "first", newText: "x" }] });',
-    'const first = Promise.allSettled([tools.read({path:"copy.txt"}), old("previous1"), old("previous2")]);',
+    'const first = Promise.allSettled([tools.read({path:"copy.txt"}), old("previous1"), old("previous2"),',
+    '  tools.relay({path:"left.txt"}), tools.relay({path:"held.txt"})]);',
     'await tools.read({path:"gate.txt"});',
-    'const second = Promise.allSettled([tools.read({path:"hidden.txt"}), tools.edit(' + JSON.stringify(stale) + '), tools.edit(' + JSON.stringify(valid) + ')]);',
+    'const second = Promise.allSettled([tools.read({path:"hidden.txt"}), tools.edit(' + JSON.stringify(stale) + '), tools.edit(' + JSON.stringify(valid) + '),',
+    '  tools.relay({path:"right.txt"}), tools.relay({path:"plain.txt",edit:true})]);',
     'await first;',
     'await tools.read({path:"release.txt"});',
     'text((await second).map(item => item.status));',
@@ -255,14 +272,15 @@ test('background Code Mode does not mix reads or retry approvals when Pi reuses 
   await entered.promise;
   const result = await prompt('collect', 'codemode', { code: '// @options: {"job_id":"' + job + '","yield_time_ms":5000}\n// wait' });
   assert.equal(result.isError, false, JSON.stringify(result.content));
-  for (const [first, second] of [['copy.txt', 'hidden.txt'], ['previous1', 'stale.txt'], ['previous2', 'valid.txt']]) {
+  for (const [first, second] of pairs) {
     assert.ok(ids.has(first), first);
     assert.equal(ids.get(first), ids.get(second), second);
   }
   assert.equal(await readFile(join(cwd, 'stale.txt'), 'utf8'), changed);
   assert.equal(await readFile(join(cwd, 'valid.txt'), 'utf8'), 'before\nmiddle\nafter\n');
+  assert.equal(await readFile(join(cwd, 'plain.txt'), 'utf8'), 'first\nupdated\nlast\n');
   const replace = path => ctx.executeTool('edit', { path, edits: [{ oldText: 'first', through: 'last', newText: 'short' }] });
-  assert.equal((await replace('copy.txt')).isError, false);
+  for (const path of ['copy.txt', 'left.txt', 'right.txt', 'held.txt']) assert.equal((await replace(path)).isError, false, path);
   assert.equal((await replace('hidden.txt')).isError, true);
   assert.equal(await readFile(join(cwd, 'hidden.txt'), 'utf8'), original);
 });
