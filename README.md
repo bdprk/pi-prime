@@ -88,7 +88,7 @@ Measured on public GitHub Actions runners (`windows-latest`, `ubuntu-latest`, `m
 | **Persistent Terminal** | Native Rust ConPTY / PTY sessions survive `/reload`; common read-only search/list/disk commands and simple external CLIs transparently accelerate through Rust (plus Windows `$MFT` + USN), and polling redraws / passing test suites fold automatically while preserving failures and full logs. |
 | **Lossless File I/O** | Exact edits preserve mixed line endings and UTF-8 BOMs. Use `edits[].atLine` to match complete lines at a specific 1-based position, even when the text repeats. Includes duplicate and closest-match hints, `read` window footers, UTF-8 validation, UTF-16/NUL and Windows reserved-name checks, and image `autoResize`. |
 | **Adaptive Code Mode & Tool Search** | Drop-in replacement for built-in `codemode` & `tool-search`: routes GPT models to `codemode: only`, keeps native tools for other models, bounds foreground waits (12 s default) with resumable background `job_id` handles, and adds QuickJS line-mapped errors and nested-call recovery logs. |
-| **Lean Compaction & Constraint Memory** | Compact handoffs preserve goal, decisions, and next step; user instructions persist per branch and recall via `session_recall({constraints:true})`, `{entryId}`, or BM25 `{query}`. |
+| **Lean Compaction & Session Recall** | Handoffs preserve the goal, decisions and next step. `session_recall` can recover saved instructions, find original passages and filter tool results by name or outcome on the current branch. |
 | **Providers & Prompt Caching** | cgroup-aware CPU/memory hints, OpenRouter Claude inline-tool & transient `402` retry fixes, full coexistence with Pi's built-in `google-ai-ultra` sign-in, and API-key Gemini Interactions caching (`tools`/`system_instruction` frozen across `tool_search`, `system_input`, `/resume`, and dropped streams). |
 | **TUI & Live Secret Redaction** | Upgraded `/model` (`Ctrl+L`) with global search, Pi `rank`/`label` support, favorites, reordering, and per-model thinking persistence, live `≈ tok/s` footer, and display-only secret redaction (keys, JWTs, PEMs, credentials) without mutating model inputs or logs. |
 
@@ -149,7 +149,7 @@ One independent reviewer gets your request and a repository overview, without th
 
 - **Pi support** — We test and support only the latest stable Pi. This release targets `@earendil-works/pi-coding-agent` `1.10.0`. Run `pi update --self` to update Pi.
 - **Requirements** — Node.js `>=22.19.0` · PowerShell 7 (`pwsh`) on Windows or `bash` on Linux/macOS. Rust/Cargo is optional. Prebuilt binaries ship for all 6 platforms with `SHA256SUMS.txt` verification.
-- **Try once without editing settings** — `pi -e npm:pi-prime` · **Pin a release tag** — `pi install git:github.com/l1ngzi/pi-prime@v0.1.28`.
+- **Try once without editing settings** — `pi -e npm:pi-prime` · **Pin a release tag** — `pi install git:github.com/l1ngzi/pi-prime@v0.1.29`.
 - **Silence replaced built-in notice**: Disable `codemode` and `tool-search` under **Built-in** in `pi config` (or add `"-builtin:codemode", "-builtin:tool-search"` to `extensions` in `~/.pi/agent/settings.json`).
 
 <details>
@@ -171,7 +171,9 @@ After compaction, `session_recall({query: '"Phase 2" tests', role: "user"})` giv
 
 `session_recall({toolName: "edit", isError: true})` finds failed edits without relying on log wording. You can also filter by tool or outcome alone. Results count visible receipts on this branch. A single receipt can contain multiple matching nested calls. Pi records their status but may omit arguments or output. Use the returned offset to continue and `entryId` to open a receipt.
 
-On this branch, add `"experiment": "references"` to let the compactor cite original entries while writing the handoff. With `session_recall` available, `[@3]` opens on demand with `session_recall({ref: 3})`. Long Markdown requests can link directly to a section. Citations store locations in the session and keep their numbers on the current branch. If the source changes, search for the updated text with `session_recall({query: "parser", role: "user"})`. Omit `experiment` for the standard handoff.
+Use `session_recall({constraints: true})` to read saved user instructions. Search and tool filters work with the default handoff.
+
+**Optional citations.** Add `"experiment": "references"` to the compaction config to let the compactor cite original entries when `session_recall` is available. A citation like `[@3]` opens on demand with `session_recall({ref: 3})` and can point to a section of a long Markdown request. Citation numbers stay stable on the current branch. If the source changes, search for the updated text.
 
 </details>
 

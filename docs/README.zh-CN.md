@@ -88,7 +88,7 @@ pi install npm:pi-prime
 | **原生持久终端** | 轻量 Rust ConPTY / PTY 会话跨 `/reload` 存活；常见只读搜索/列举/体积统计与简单外部 CLI 无感走 Rust 快路径（Windows 含只读 `$MFT` + USN 服务），轮询状态刷屏与通过的测试明细自动折叠并完整保留失败栈与落盘日志。 |
 | **无损严格文件 I/O** | 精确编辑保留混合换行符与 UTF-8 BOM。遇到重复文本，可用 `edits[].atLine` 指定起始行号（从 1 开始），逐行核对完整内容。支持重复与近似匹配提示、`read` 窗口页脚、UTF-8 校验、UTF-16/NUL 拦截、Windows 保留名检查和图片 `autoResize`。 |
 | **自适应 Code Mode 与 Tool Search** | 无缝接管内置扩展：GPT 系自动走 `codemode: only`，其他模型保留直调工具，默认 12 秒前台等待超预算自动转后台并交回可续取 `job_id` 句柄，附带 QuickJS 源码行号诊断与嵌套调用恢复日志。 |
-| **精简压缩与约束记忆** | 精简交接摘要保留目标、决定与下一步；用户约束按分支持久化，压缩后可通过 `session_recall({constraints:true})`、`{entryId}` 或 BM25 `{query}` 召回。 |
+| **精简压缩与会话回查** | 交接摘要保留目标、决定和下一步。`session_recall` 可在当前分支找回已保存的用户约束和原文段落，也能按工具名或执行结果筛选回执。 |
 | **Provider 与 Prompt Cache 可靠性** | 注入 cgroup 感知的 CPU/内存提示；修复 OpenRouter Claude inline tools 与临时 `402` 重试；与 Pi 内置 `google-ai-ultra` 登录完全兼容；API Key 版 Gemini Interactions 跨 `tool_search`、对话中 `system_input`、`/resume` 与断流重连全程保前缀缓存。 |
 | **TUI 体验与实时视觉脱敏** | 升级 `/model`（`Ctrl+L`）支持全局搜索、Pi `rank`/`label` 排序展示、收藏、拖拽排序与按模型持久化 thinking level，底栏实时 `≈ tok/s`；渲染层自动遮蔽密钥/JWT/私钥/凭据，绝不改动模型输入与落盘日志。 |
 
@@ -149,7 +149,7 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 
 - **Pi 支持范围**　仅测试并支持最新稳定版 Pi。本次发布针对 `@earendil-works/pi-coding-agent` `1.10.0`，可用 `pi update --self` 更新 Pi。
 - **环境要求**　Node.js `>=22.19.0` · Windows 需 PowerShell 7（`pwsh`），Linux/macOS 需 `bash`。Rust/Cargo 可选，6 个平台的预编译产物自带 `SHA256SUMS.txt` 校验。
-- **不改配置临时试用**　`pi -e npm:pi-prime` · **固定版本标签**　`pi install git:github.com/l1ngzi/pi-prime@v0.1.28`。
+- **不改配置临时试用**　`pi -e npm:pi-prime` · **固定版本标签**　`pi install git:github.com/l1ngzi/pi-prime@v0.1.29`。
 - **消除内置扩展替换提示**：在 `pi config` 的 **Built-in** 中关闭 `codemode` 和 `tool-search`（或在 `~/.pi/agent/settings.json` 的 `extensions` 中加入 `"-builtin:codemode", "-builtin:tool-search"`）。
 
 <details>
@@ -171,7 +171,9 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 
 `session_recall({toolName: "edit", isError: true})` 可以按记录的状态找出失败的编辑，也可以只按工具名或执行结果筛选。结果按当前分支可见的回执计数。一条回执可能包含多次匹配的嵌套调用，Pi 会记录其状态，但参数和输出可能不完整。用返回的 offset 继续翻页，用 `entryId` 查看回执原文。
 
-在本分支上，添加 `"experiment": "references"` 可让模型在写摘要时引用原文。启用 `session_recall` 后，看到 `[@3]` 就能用 `session_recall({ref: 3})` 按需打开原文。较长的 Markdown 请求可以直接定位到章节。会话只额外保存位置，编号在当前分支内保持不变。原文被修改后，旧引用失效，可用 `session_recall({query: "解析器", role: "user"})` 搜索更新后的内容。省略 `experiment` 即沿用常规摘要。
+用 `session_recall({constraints: true})` 查看已保存的用户约束。默认摘要即可使用原文搜索和回执筛选。
+
+**可选的摘要引用**　在压缩配置中添加 `"experiment": "references"`，当 `session_recall` 可用时，模型就能在摘要中引用原文。看到 `[@3]` 时，用 `session_recall({ref: 3})` 按需打开原文，较长的 Markdown 请求可以直接定位到章节。引用编号在当前分支内保持不变。原文被修改后，旧引用失效，可用关键词查找更新后的内容。
 
 </details>
 

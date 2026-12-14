@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.29] - 2026-12-14
+
+- Improve `session_recall` after compaction. Search can show a requirement and its examples together, mark the skipped ranges and keep a matching heading beside a distant detail.
+- Filter tool results by `toolName` and `isError`, including recorded nested calls. Keep earlier lookup results and stale pagination hints from sending searches back through the same pages.
+- Add optional handoff citations. Set `"experiment": "references"` in the compaction config to let the model link to original messages and Markdown sections. Open a citation like `[@3]` with `session_recall({ref: 3})`.
+- Clarify when `edit` needs `atLine`. Keep the original line number for a whole `read(forEdit)` block and omit it for a unique excerpt.
+
 ## [0.1.28] - 2026-12-13
 
 - Make failed `/review` commands exit nonzero in print and JSON modes without replaying an old answer. Interactive reviews now accept `/review cancel` and Esc while running. The `review` tool honors `-review` in tool selections.
