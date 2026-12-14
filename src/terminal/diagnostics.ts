@@ -2,6 +2,8 @@ import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { lstat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readForDisplay } from "../edit-history.ts";
+import { MAX_OUTPUT_BYTES } from "./output.ts";
 import { DEFAULT_OUTPUT_TOKENS, getModelDisplay, type TerminalOutput } from "./runtime.ts";
 import { tokenizeForInspection, word } from "./shell-lexer.ts";
 import { classifyCommandIntent } from "./smart-fold.ts";
@@ -80,7 +82,9 @@ export async function addSourceContext(
   const display = getModelDisplay(output);
   if (display?.truncated) return;
   const text = display?.text ?? output.output;
-  const budget = Math.min(4096, maxTokens * 4 - Buffer.byteLength(text) - 1);
+  // Code Mode receives the raw text even when the direct tool shows folded output.
+  const used = Math.max(Buffer.byteLength(text), display ? Buffer.byteLength(output.output) : 0);
+  const budget = Math.min(4096, Math.min(MAX_OUTPUT_BYTES, maxTokens * 4) - used - 1);
   if (budget < 128) return;
   const covered = new Map<string, number[]>();
   const blocks: string[] = [];
@@ -96,7 +100,8 @@ export async function addSourceContext(
       reads++;
       const offset = Math.max(1, line - radius);
       // Going through Pi keeps read hooks, permissions and lossless text checks in effect.
-      const { isError, result } = await ctx.executeTool("read", { path: name, offset, limit: line + radius - offset + 1, forEdit: true }, { signal });
+      const args = { path: name, offset, limit: line + radius - offset + 1, forEdit: true };
+      const { isError, result } = await readForDisplay(() => ctx.executeTool("read", args, { signal }));
       const part = result.content[0];
       if (isError || signal?.aborted || part?.type !== "text") continue;
       const block = JSON.parse(part.text);

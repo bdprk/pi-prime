@@ -137,7 +137,7 @@ await tools.edit({ path: "config.ini", retry: { id, atLine: 4 } })
 
 构建、类型检查或测试失败时，`exec_command` 和最后一次 `write_stdin` 轮询可以附带最多 3 段源码，共计不超过 4 KiB。支持纯文本 TypeScript 诊断、JS 调用栈、Rust 测试 panic 和只显示一行源码的 Rust 编译错误。摘录取自当前文件，编译器打印的源码行必须仍与文件相符。展开终端卡片即可查看。
 
-每段摘录都通过 Pi 的嵌套 `read` 获取，沿用已有权限检查。只读取项目内的普通源码文件。交互式终端、中断的命令、已截断的输出和只请求状态时都会跳过。Code Mode 把摘录单独放在 `source_context` 中，命令的 `output`、退出码和日志保持原样。
+每段摘录都通过 Pi 的嵌套 `read` 获取，沿用已有权限检查。自动摘录不计入 `through` 编辑所需的读取范围。只读取项目内的普通源码文件。交互式终端、中断的命令、已截断的输出和只请求状态时都会跳过。Code Mode 把摘录单独放在 `source_context` 中，命令的 `output`、退出码和日志保持原样。
 
 </details>
 

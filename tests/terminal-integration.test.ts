@@ -11,6 +11,8 @@ import {
   type AgentToolResult,
 } from "@earendil-works/pi-coding-agent";
 import { artifactsRoot } from "../src/artifacts.ts";
+import edit from "../src/edit.ts";
+import { editSession } from "../src/edit-history.ts";
 import read from "../src/read.ts";
 import betterTerminal from "../src/terminal/index.ts";
 import type { TerminalOutput } from "../src/terminal/runtime.ts";
@@ -31,7 +33,10 @@ test("failed commands and their final poll attach project excerpts through Pi's 
   let block = false;
   const loader = new DefaultResourceLoader({
     cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-    extensionFactories: [read, betterTerminal, pi => {
+    extensionFactories: [betterTerminal, pi => {
+      const history = editSession(pi);
+      read(pi, history);
+      edit(pi, history);
       pi.on("tool_call", event => {
         if (event.toolName !== "read") return;
         calls.push(event.input);
@@ -42,7 +47,7 @@ test("failed commands and their final poll attach project excerpts through Pi's 
   await loader.reload();
   const { session } = await createAgentSession({
     cwd, agentDir, settingsManager, resourceLoader: loader, sessionManager: SessionManager.inMemory(cwd),
-    tools: ["read", "exec_command", "write_stdin"],
+    tools: ["read", "edit", "exec_command", "write_stdin"],
   });
   try {
     await session.bindExtensions({});
@@ -79,6 +84,18 @@ test("failed commands and their final poll attach project excerpts through Pi's 
     assert.equal(calls.length, 3);
     assert.equal((denied.structuredContent as TerminalOutput).source_context, undefined);
     assert.equal((denied.structuredContent as TerminalOutput).exit_code, 2);
+    block = false;
+    const path = join("sub", "demo.ts");
+    const original = "one\n" + "x".repeat(5000) + "\nthree\n";
+    await writeFile(join(cwd, path), original);
+    const omitted = await exec("large-line", 15_000);
+    assert.equal((omitted.structuredContent as TerminalOutput).source_context, undefined);
+    const change = () => tool("edit").execute("replace-span", { path, edits: [{ oldText: "one", through: "three", newText: "short" }] });
+    await assert.rejects(change(), /not fully read/);
+    assert.equal(await readFile(join(cwd, path), "utf8"), original);
+    await tool("read").execute("explicit-read", { path });
+    await change();
+    assert.equal(await readFile(join(cwd, path), "utf8"), "short\n");
   } finally {
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     session.dispose();

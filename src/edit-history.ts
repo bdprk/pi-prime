@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Edit } from "./edit.ts";
@@ -5,6 +6,13 @@ import { lruSet } from "./utils.ts";
 
 function digest(bytes: Uint8Array) {
 	return createHash("sha256").update(bytes).digest("hex");
+}
+
+// A diagnostic probe can be redacted or dropped for size. Only explicit reads
+// count toward a span. Keep concurrent model-initiated reads independent.
+const preview = new AsyncLocalStorage<true>();
+export function readForDisplay<T>(read: () => T): T {
+	return preview.run(true, read);
 }
 
 // Record only the bytes actually shown by read. A matching pair of delimiters
@@ -49,7 +57,7 @@ export class EditHistory {
 	}
 
 	remember(path: string, start: number, bytes: Uint8Array): void {
-		if (!bytes.length) return;
+		if (!bytes.length || preview.getStore()) return;
 		const end = start + bytes.length;
 		lruSet(this.windows, JSON.stringify([path, start, end]), { path, start, end, hash: digest(bytes) }, 512);
 	}
