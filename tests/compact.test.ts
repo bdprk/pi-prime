@@ -71,7 +71,7 @@ type Call = {
 	model: Model<Api>; system: string; source: string; options: ModelsSimpleStreamOptions;
 	payload(base?: Record<string, unknown>): Record<string, unknown>;
 };
-type Details = { constraints: string[]; readFiles: string[]; modifiedFiles: string[] };
+type Details = { constraints: string[]; readFiles: string[]; modifiedFiles: string[]; references?: { ref: number; entryId: string; offset: number; editId?: string }[] };
 type Checkpoint = CompactionResult<Details> & { details: Details; usage: Usage };
 function setup(options: {
 	model?: Model<Api> | null; catalog?: Model<Api>[]; registry?: ModelRegistry; session?: SessionManager;
@@ -1068,4 +1068,173 @@ test("bound AgentSession records unused compaction usage through pi.appendUsage 
 	warnMock.mock.restore();
 	assert.equal(fallbackOut, undefined);
 	assert.ok(warnings.some(w => w.includes("ledger write disk full")));
+});
+
+test("citations open the selected user section without copying it into later handoffs", async () => {
+	await configure({ experiment: "references" });
+	const session = SessionManager.inMemory();
+	const parent = session.appendMessage(user("Work locally."));
+	const plan = "😊".repeat(4600) + "\n### Revise the parser\nExact detail 🥳" + "more ".repeat(1800);
+	const id = session.appendMessage(user(plan, 1));
+	const second = session.appendMessage(user("Keep the logs.", 2));
+	const f = setup({ session, reply: ({ source }, i) => {
+		if (i === 1) {
+			const section = source.match(/(\[@\d+\]) ### Revise the parser/)![1];
+			const first = source.match(/(\[@\d+\])\n\[User\]: 😊/)![1];
+			return assistant(draft(`Plan ${section} again ${section} start ${first}.`));
+		}
+		if (i === 2) {
+			const log = source.match(/(\[@\d+\])\n\[User\]: Keep the logs/)![1];
+			return assistant(draft(`Original [@1], instruction ${log}.`, [`Keep the logs. ${log}`]));
+		}
+		return assistant(draft("Keep [@3] [0] and arr[1]. Obsolete [@1][@2][@999]."));
+	} });
+	const first = await f.success(prepare(session));
+	save(session, first);
+	assert.match(first.summary, /^Plan \[@1\] again \[@1\] start \[@2\]\./);
+	assert.match(first.summary, /session_recall\(\{ref:n\}\)/);
+	assert.doesNotMatch(JSON.stringify(first), /Exact detail|😊|🥳/);
+	const page = await f.recall({ ref: 1 });
+	assert.match(page.text, /### Revise the parser\nExact detail 🥳/);
+	assert.doesNotMatch(page.text, /[\uD800-\uDFFF]/u);
+	assert.equal((await f.recall({ ref: 1, offset: 0 })).text, (await f.recall({ ref: 2 })).text);
+	assert.equal((await f.recall({ ref: 1, offset: page.details.nextOffset })).text,
+		(await f.recall({ entryId: id, offset: page.details.nextOffset })).text);
+	for (const args of [{ entryId: id }, { query: "more" }, { constraints: true }, { role: "user" }]) {
+		await assert.rejects(f.recall({ ref: 1, ...args }), /Use \{ref/);
+	}
+
+	session.appendMessage(user("Continue.", 3));
+	const next = await f.success(prepare(session));
+	save(session, next);
+	assert.match(next.summary, /^Original \[@1\], instruction \[@3\]\./);
+	assert.deepEqual(next.details.references, [{ ref: 3, entryId: second, offset: 0, editId: undefined }]);
+	assert.match(f.calls[1].source, /\[@1\] ### Revise the parser/);
+	assert.doesNotMatch(f.calls[1].source, /Exact detail|😊|🥳/);
+	assert.equal((await f.recall({ ref: 1 })).text, page.text);
+	assert.match((await f.recall({ ref: 3 })).text, /Keep the logs/);
+	assert.deepEqual(next.details.constraints, ["Keep the logs."]);
+	const leaf = session.getLeafId()!;
+	session.branch(parent);
+	await assert.rejects(f.recall({ ref: 1 }), /Unknown citation/);
+	session.branch(leaf);
+	session.appendContextEdit(id, { content: "Visible replacement" });
+	await assert.rejects(f.recall({ ref: 1 }), /changed/);
+	assert.match((await f.recall({ entryId: id })).text, /Visible replacement/);
+	session.appendContextEdit(id, null);
+	await assert.rejects(f.recall({ ref: 1 }), /not visible/);
+	session.appendMessage(user("Finish.", 4));
+	const third = await f.success(prepare(session));
+	assert.doesNotMatch(f.calls[2].source, /Revise the parser|\[@1\]/);
+	assert.match(third.summary, /^Keep \[@3\] \[0\] and arr\[1\]\. Obsolete \./);
+	assert.equal(third.details.references, undefined);
+});
+
+test("only visible originals before the cut can earn citations, including edits made after the cut", async () => {
+	await configure({ experiment: "references" });
+	const session = SessionManager.inMemory();
+	const root = session.appendMessage(user("Initial."));
+	session.appendMessage(user("Other branch.", 1));
+	session.branch(root);
+	const old = session.appendMessage(user("Original.", 2));
+	session.appendCompaction("Historical", old, 8000, {}, true);
+	session.appendMessage(assistant("", { timestamp: 3, content: [
+		{ type: "toolCall", name: "session_recall", id: "4", arguments: { entryId: old } },
+	] }));
+	session.appendMessage({ ...receipt("Second-hand.", 4), toolName: "session_recall" });
+	const removed = session.appendMessage(user("Deleted.", 5));
+	const edited = session.appendMessage(receipt("Old data.", 6));
+	const kept = session.appendMessage(user("Newest.", 7));
+	session.appendContextEdit(removed, null);
+	session.appendContextEdit(edited, { content: "Visible only." });
+	const f = setup({ session, reply: ({ source }) => {
+		assert.deepEqual(source.match(/\[@\d+\]/g), ["[@1]", "[@2]"]);
+		assert.doesNotMatch(source, /Newest|Old data|Deleted|Other branch/);
+		return assistant(draft("Verified [@2, @1] [@999]"));
+	} });
+	const result = await f.success(prepare(session));
+	assert.equal(result.firstKeptEntryId, kept);
+	assert.equal(result.summary.split("\n")[0], "Verified [@1][@2]");
+	save(session, result);
+	assert.match((await f.recall({ ref: 1 })).text, /Visible only/);
+	assert.match((await f.recall({ ref: 2 })).text, /Original/);
+	await assert.rejects(f.recall({ ref: 3 }), /Unknown citation/);
+});
+
+test("a rewrite commits only its own tags and ranges keep just the cited endpoints", async () => {
+	await configure({ experiment: "references" });
+	const session = SessionManager.inMemory();
+	for (const [i, text] of ["First.", "Discard.", "Last.", "Retained."].entries()) session.appendMessage(user(text, i));
+	const f = setup({ session, reply: (_call, i) => assistant(i === 1
+		? draft("Read [@2]. " + "long ".repeat(1600)) : "Evidence [@1–@3] and again [@3].") });
+	const result = await f.success(prepare(session));
+	assert.equal(f.calls.length, 2);
+	assert.equal(result.usage.totalTokens, 2 * usage.totalTokens);
+	assert.equal(result.summary.split("\n")[0], "Evidence [@1][@2] and again [@2].");
+	save(session, result);
+	assert.match((await f.recall({ ref: 1 })).text, /First/);
+	assert.match((await f.recall({ ref: 2 })).text, /Last/);
+	await assert.rejects(f.recall({ ref: 3 }), /Unknown citation/);
+	session.appendMessage(user("Continue.", 4));
+	for (const exposure of ["hidden", "absent"] as const) {
+		const isolated = setup({ session, exposure });
+		const handoff = await isolated.success(prepare(session));
+		assert.equal(handoff.summary, "Summary");
+		assert.doesNotMatch(isolated.calls[0].system, /\[@number\]/);
+	}
+});
+
+test("a section citation stops before the next peer and ignores fenced code headings", async () => {
+	await configure({ experiment: "references" });
+	const session = SessionManager.inMemory();
+	const content = ["x".repeat(6200), "## First request", "Change A.", "~~~sh", "# a comment", "~~~",
+		"### Conditions", "Keep 🥳.", "## Second request", "Change B."].join("\r\n");
+	const id = session.appendMessage(user(content));
+	session.appendMessage(user("Continue.", 1));
+	const f = setup({ session, reply: ({ source }) => {
+		const outline = source.split("<source-sections>")[1].split("</source-sections>")[0];
+		assert.doesNotMatch(outline, /comment|Change A|Change B/);
+		const tag = outline.match(/(\[@\d+\]) ## First request/)![1];
+		return assistant(draft("Active " + tag));
+	} });
+	const first = await f.success(prepare(session));
+	assert.equal(f.calls.length, 1);
+	save(session, first);
+	const page = await f.recall({ ref: 1 });
+	assert.match(page.text, /## First request[\s\S]*# a comment[\s\S]*### Conditions\r\nKeep 🥳\./);
+	assert.doesNotMatch(page.text, /Second request|Change B/);
+	assert.match(page.text, /Next section:/);
+	const offset = page.details.nextOffset;
+	assert.equal(offset, "[user]\n".length + content.indexOf("## Second request"));
+	assert.match((await f.recall({ entryId: id, offset })).text, /## Second request\r\nChange B/);
+});
+
+test("the evidence budget leaves large user requests intact and preserves access to skipped content", async () => {
+	await configure({ experiment: "references" });
+	const f = setup();
+	const plan = "Start." + "x".repeat(66000) + "Middle." + "y".repeat(66000) + "End.";
+	const instruction = f.session.appendMessage(user(plan));
+	const logs: string[] = [];
+	for (let i = 1; i <= 20; i++) {
+		logs.push(f.session.appendMessage(receipt("head" + i + "a".repeat(7000) + "interior" + "b".repeat(7000) + "tail" + i, i)));
+	}
+	f.session.appendMessage(user("Keep this local.", 21));
+	f.session.appendMessage(user("Continue.", 22));
+	await f.success(prepare(f.session));
+	assertInputBudget(f.calls[0]);
+	assert.ok(f.calls[0].source.includes(plan));
+	assert.match(f.calls[0].source, /head1[\s\S]*tail20[\s\S]*Keep this local/);
+	assert.doesNotMatch(f.calls[0].source, /interior/);
+	assert.match((await f.recall({ entryId: logs[2], offset: 6900 })).text, /interior/);
+
+	f.session.appendContextEdit(instruction, { content: "Review the logs." });
+	await f.success(prepare(f.session));
+	const cited = Buffer.byteLength(f.calls[1].source);
+	assert.ok(cited >= 120 * 1024 && cited < 122 * 1024);
+	assert.match(f.calls[1].source, /Review the logs[\s\S]*head1[\s\S]*tail20/);
+
+	await configure({});
+	await f.success(prepare(f.session));
+	assert.ok(Buffer.byteLength(f.calls[2].source) > 230 * 1024);
+	assertInputBudget(f.calls[2]);
 });

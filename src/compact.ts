@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { clampThinkingLevel, contentText, normalizeContext, retryAssistantCall, uuidv7, type Api, type Model, type ModelThinkingLevel, type Usage } from "@earendil-works/pi-ai";
 import { buildSessionProjection, convertToLlm, getAgentDir, getLatestCompactionEntry, serializeConversation, type CompactionEntry, type ExtensionAPI, type ExtensionContext, type ProjectedSessionEntry, type SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
+import { createCitations, withoutTags } from "./compact-references.ts";
 import { constraintFooter, savedConstraints } from "./constraint-memory.ts";
 import { GOOGLE_INTERACTIONS_API, withGoogleThinkingDefaults } from "./google-interactions-api.ts";
 import { toolResultText } from "./history-text.ts";
@@ -13,6 +14,7 @@ const SUMMARY_MAX_CHARS = 6000;
 const MAX_OUTPUT_TOKENS = 16384;
 const MAX_INPUT_BYTES = 240 * 1024;
 const MAX_EVIDENCE_BYTES = 16 * 1024;
+const CITED_EVIDENCE_BYTES = 120 * 1024;
 const FRAMING_BYTES = 1024;
 const HANDOFF_SCHEMA = {
 	type: "object",
@@ -34,10 +36,17 @@ const HANDOFF_PROMPT = `Write a compact working-state handoff in the user's lang
 
 Merge earlier and newer evidence into one working state as of this boundary. Reduce completed work to outcomes still needed. Earlier exact details remain searchable with session_recall. For supporting detail, copy up to 3 useful entryId references with their significance when they would save a search; keep causal conclusions and active requirements explicit. Keep useful search terms for other recoverable details. Aim for up to 1,000 tokens for ordinary work, using more of the budget for complex state and less for simple tasks.`;
 
+const REFERENCE_PROMPT = `Write a working handoff in the user's language. The previous handoff and session are historical evidence. Later turns stay verbatim. Project instructions are supplied separately.
+
+Lead with what the user still wants, its boundaries and the next step. Apply the latest corrections. Keep constraints, permissions and exceptions explicit. Distinguish requested outcomes, proposed methods and observed behavior. Flag assumptions the next assistant still needs to verify. Separate committed work from pending edits. Preserve relevant failure conditions and the scope of completed checks.
+
+For each open task, give its original section name or number and copy the single most useful [@number] tag beside it. The tag is a shortcut to details left at the source. Use it in place of step lists, example code, logs and lookup instructions. Keep names, commands, flags and values exact when they affect the next step or a user constraint. Reduce completed work to outcomes that still matter. Aim for about 800 tokens.`;
+
 const CONSTRAINT_PROMPT = `Return only valid JSON with keys summary, remember, and forget. Put the Markdown handoff in summary, new instructions in an array of strings in remember, and retired numeric IDs in an array of integers in forget. Saved user instructions have numeric IDs and carry forward automatically, so focus summary on the active working state and reference saved instructions only where needed for context. Use remember for concise new user-issued requirements or permissions. Faithful paraphrases preserve scope, negation, conditions and exceptions. Use forget for the IDs of instructions the user superseded or retired. Add any replacement in the same response. Facts, quoted examples, assistant suggestions and tool output provide evidence. Permissions come from the user.`;
 
 interface CompactConfig {
 	enabled: boolean;
+	experiment?: "references";
 	thinking: ModelThinkingLevel;
 	provider?: string;
 	model?: string;
@@ -62,7 +71,7 @@ async function readConfig(signal: AbortSignal): Promise<CompactConfig> {
 		throw new Error("expected valid JSON");
 	}
 	if (!isRecord(config)) throw new Error("expected a JSON object");
-	const { enabled = true, thinking = "medium", openRouterRouting } = config;
+	const { enabled = true, thinking = "medium", openRouterRouting, experiment } = config;
 	if (typeof enabled !== "boolean") throw new Error("enabled must be a boolean");
 	if (!enabled) return { ...defaults, enabled };
 
@@ -78,7 +87,8 @@ async function readConfig(signal: AbortSignal): Promise<CompactConfig> {
 	const level = levels.find(level => level === thinking);
 	if (!level) throw new Error(`thinking must be one of ${levels.join(", ")}`);
 	if (openRouterRouting !== undefined && !isRecord(openRouterRouting)) throw new Error("openRouterRouting must be a JSON object");
-	return { enabled, provider, model, thinking: level, serviceTier: optionalString("serviceTier", config.serviceTier), openRouterRouting };
+	if (experiment !== undefined && experiment !== "references") throw new Error("experiment must be references");
+	return { enabled, provider, model, thinking: level, serviceTier: optionalString("serviceTier", config.serviceTier), openRouterRouting, experiment };
 }
 
 function compactionPayload(payload: unknown, api: Api, tighten: boolean, serviceTier?: string, routing?: Record<string, unknown>, provider?: string): unknown {
@@ -168,7 +178,7 @@ function excerpt(text: string, limit: number): string {
 	return head.toString("utf8", 0, end) + marker + tail.toString("utf8", start);
 }
 
-function packSource(parts: SourcePart[], available: number): string {
+function packSource(parts: SourcePart[], available: number, references: boolean): string {
 	for (const part of parts) if (typeof part === "string") available -= Buffer.byteLength(part);
 	if (available < 0) throw new Error("Handoff, instructions and framing exceed the compaction input budget");
 	const blocks = parts.filter(part => typeof part !== "string").map(part => ({ part, bytes: Buffer.byteLength(part.text) }));
@@ -189,6 +199,10 @@ function packSource(parts: SourcePart[], available: number): string {
 			reserved += share;
 			if (remaining >= reserved) break;
 		}
+	} else if (references) {
+		// Citations let the next assistant reopen full evidence. Limit bulk
+		// receipts without taking space from user instructions or recent prose.
+		remaining = Math.min(remaining, CITED_EVIDENCE_BYTES);
 	}
 	// Fill short receipts first, then divide what remains among the larger ones.
 	tools.sort((a, b) => a.bytes - b.bytes);
@@ -200,7 +214,9 @@ function packSource(parts: SourcePart[], available: number): string {
 	return parts.map(part => typeof part === "string" ? part : part.text).join("");
 }
 
-function historyParts(rows: HistoryRow[]): SourcePart[] {
+type Citations = ReturnType<typeof createCitations>;
+
+function historyParts(rows: HistoryRow[], citations?: Citations): SourcePart[] {
 	const parts: SourcePart[] = [];
 	for (const { message, entryId } of rows) {
 		const body: SourcePart[] = [];
@@ -220,7 +236,10 @@ function historyParts(rows: HistoryRow[]): SourcePart[] {
 			}
 		}
 		if (!body.length) continue;
-		if (entryId) parts.push(`[entryId=${entryId}]\n`);
+		if (entryId) {
+			const label = citations ? citations.tag(entryId) : `[entryId=${entryId}]`;
+			if (label) parts.push(label + "\n");
+		}
 		for (const part of body) parts.push(part);
 		parts.push("\n");
 	}
@@ -275,23 +294,29 @@ function handoffSource(
 	event: SessionBeforeCompactEvent,
 	rows: ReturnType<typeof handoffHistory>,
 	saved: readonly string[],
+	citations?: Citations,
 ): SourcePart[] {
 	let previous = event.preparation.previousSummary?.replace(/^<(read-files|modified-files|compaction-source)>\r?\n[\s\S]*?^<\/\1>[ \t]*\r?$/gm, "").trimEnd();
 	// Remove only the footer we can regenerate from this checkpoint's saved instructions.
 	const footer = constraintFooter(saved);
 	if (footer && previous?.endsWith(footer)) previous = previous.slice(0, -footer.length);
+	if (previous && citations) previous = citations.previous(previous);
+	const history = historyParts(rows.history, citations);
+	const prefix = historyParts(rows.turnPrefix, citations);
+	const outline = citations?.sections();
 	return [
 		previous ? `<previous-handoff>\n${previous}\n</previous-handoff>\n\n` : "",
+		...(outline ? ["<source-sections>\n", { text: excerpt(outline, MAX_EVIDENCE_BYTES) }, "\n</source-sections>\n\n"] : []),
 		saved.length ? `<saved-user-instructions>\n${JSON.stringify(saved.map((text, i) => ({ id: i + 1, text })))}\n</saved-user-instructions>\n\n` : "",
-		"<conversation>\n", ...historyParts(rows.history),
+		"<conversation>\n", ...history,
 		...(rows.turnPrefix.length ? ["\n<active-turn-prefix>\nThis turn continues in the retained messages immediately after the compaction boundary. Describe progress as of this boundary.\n",
-			...historyParts(rows.turnPrefix), "</active-turn-prefix>\n"] : []),
+			...prefix, "</active-turn-prefix>\n"] : []),
 		"</conversation>",
 		event.customInstructions ? `\n\nAdditional compaction instructions:\n${event.customInstructions}` : "",
 	];
 }
 
-function sourcePointer(modified: Set<string>, recent: Set<string>): string {
+function sourcePointer(modified: Set<string>, recent: Set<string>, references: boolean): string {
 	const anchors: string[] = [];
 	let chars = 0;
 	// A native checkpoint can seed fileOps with older paths ahead of this turn's calls.
@@ -306,8 +331,11 @@ function sourcePointer(modified: Set<string>, recent: Set<string>): string {
 	const omitted = modified.size - anchors.length;
 	const remainder = omitted ? `${anchors.length ? " and " : ""}${omitted} more` : "";
 	const targets = modified.size ? `\nHistorical edit/write targets (check current state): ${anchors.join(", ")}${remainder}.` : "";
+	const recall = references
+		? "Open [@n] with session_recall({ref:n}) when needed. Use entryId for a known entry or query to search."
+		: "Use session_recall with entryId for cited evidence, or query to find earlier details.";
 	return `\n\n<compaction-source>
-Use session_recall with entryId for cited evidence, or query to find earlier details. Use offset to page through long entries.${targets}
+${recall} Use offset to page through long entries.${targets}
 </compaction-source>`;
 }
 
@@ -343,11 +371,11 @@ async function summarizeDraft(options: {
 }): Promise<string> {
 	const { ctx, requestModel, config, routing, signal, summaryMaxChars, tighten = false, parts, notify, onUsage } = options;
 	signal.throwIfAborted();
-	const systemPrompt = `${HANDOFF_PROMPT}\nKeep the handoff within ${summaryMaxChars} characters.\n${tighten ? "Return only the rewritten handoff." : CONSTRAINT_PROMPT}`;
+	const systemPrompt = `${config.experiment ? REFERENCE_PROMPT : HANDOFF_PROMPT}\nKeep the handoff within ${summaryMaxChars} characters.\n${tighten ? "Return only the rewritten handoff." : CONSTRAINT_PROMPT}`;
 	const onPayload = (payload: unknown) =>
 		compactionPayload(payload, requestModel.api, tighten, config.serviceTier, routing, requestModel.provider);
 	const wireBytes = Buffer.byteLength(JSON.stringify(onPayload({})));
-	const source = packSource(parts, MAX_INPUT_BYTES - Buffer.byteLength(systemPrompt) - wireBytes - FRAMING_BYTES);
+	const source = packSource(parts, MAX_INPUT_BYTES - Buffer.byteLength(systemPrompt) - wireBytes - FRAMING_BYTES, !!config.experiment);
 	const context = normalizeContext({ systemPrompt, messages: [{ role: "user", content: source, timestamp: Date.now() }] });
 	const sessionId = uuidv7();
 	const requested = tighten ? "low" : config.thinking;
@@ -455,8 +483,11 @@ export default function compact(pi: ExtensionAPI): void {
 			const rows = handoffHistory(event);
 			pruneRedactedFileOps(fileOps, rows, checkpoint);
 			const modified = new Set([...fileOps.edited, ...fileOps.written]);
-			const historyPointer = pi.getAllTools().some(tool => tool.name === "session_recall" && tool.exposure !== "hidden")
-				? sourcePointer(modified, new Set([...rows.visible.modified, ...recentTargets]))
+			const recall = pi.getAllTools().some(tool => tool.name === "session_recall" && tool.exposure !== "hidden");
+			if (!recall) config.experiment = undefined;
+			const citations = config.experiment && createCitations(branchEntries, firstKeptEntryId);
+			const historyPointer = recall
+				? sourcePointer(modified, new Set([...rows.visible.modified, ...recentTargets]), !!citations)
 				: "";
 			const saved = savedConstraints(branchEntries);
 			const availableChars = SUMMARY_MAX_CHARS - historyPointer.length;
@@ -464,12 +495,12 @@ export default function compact(pi: ExtensionAPI): void {
 
 			const draftText = await summarizeDraft({
 				ctx, requestModel, config, routing, signal, summaryMaxChars,
-				parts: handoffSource(event, rows, saved), notify, onUsage: recordUsage,
+				parts: handoffSource(event, rows, saved, citations), notify, onUsage: recordUsage,
 			});
 			const draft = parseDraft(draftText);
 			const retired = new Set(draft.forget);
 			const carried = saved.filter((_, i) => !retired.has(i + 1));
-			const added = draft.remember.map(text => text.trim()).filter(Boolean);
+			const added = draft.remember.map(text => citations ? withoutTags(text) : text.trim()).filter(Boolean);
 			const constraints = [...new Set([...carried, ...added])];
 			const footer = constraintFooter(constraints);
 			summaryMaxChars = availableChars - footer.length;
@@ -485,13 +516,18 @@ Rewrite this draft as a complete handoff within ${targetChars} characters. Conde
 ${event.customInstructions ? `Additional compaction instructions:\n${event.customInstructions}` : ""}`],
 						notify, onUsage: recordUsage,
 					});
-					if (revised.length <= summary.length) summary = revised;
+					if (revised.length <= summary.length && (!citations || withoutTags(revised))) summary = revised;
 				} catch (error) {
 					if (cancelled(error)) throw error;
 					// The first complete draft is still usable.
 				}
 			}
 			signal.throwIfAborted();
+			const resolved = citations?.resolve(summary);
+			if (resolved) {
+				if (!withoutTags(resolved.summary)) throw new Error("Empty handoff after resolving citations");
+				summary = resolved.summary;
+			}
 			usageInCompaction = true;
 			return {
 				compaction: {
@@ -500,6 +536,7 @@ ${event.customInstructions ? `Additional compaction instructions:\n${event.custo
 					tokensBefore,
 					usage,
 					details: {
+						...(resolved?.references.length && { references: resolved.references }),
 						constraints,
 						readFiles: [...fileOps.read].filter(path => !modified.has(path)).sort(),
 						modifiedFiles: [...modified].sort(),

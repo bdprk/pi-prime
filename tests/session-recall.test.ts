@@ -166,3 +166,96 @@ test("constraint pages use branch checkpoints, enforce exclusive modes and prese
 	assert.match(textOf(await call({ constraints: true, offset: 6005 })), /End of Saved user instructions/);
 	assert.equal((await call({ query: "Continue", constraints: false })).content[0].type, "text");
 });
+
+test("search finds co-located clues deep in an original ahead of summaries and recall receipts", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const plan = "parser.ts ".repeat(320) + "directory\n" + " ".repeat(4800)
+		+ "reserved " + "Z".repeat(4100) + "parser.ts:82 — reserved syntax must remain unchanged.";
+	const original = session.appendMessage({ role: "user", content: plan, timestamp: 1 });
+	const correction = session.appendMessage({ role: "user", content: "Only change docs.", timestamp: 2 });
+	session.appendCompaction("Summary: parser.ts reserved", correction, 10000, undefined, true);
+	session.appendMessage({ role: "toolResult", toolName: "session_recall", toolCallId: "lookup", isError: false,
+		content: [{ type: "text", text: "parser.ts reserved" }], timestamp: 3 });
+	const result = await tool.execute("recall", { query: "parser.ts reserved" }, undefined, undefined, { sessionManager: session } as never);
+	assert.equal((result.details as { entries: string[] }).entries[0], original);
+	assert.match(textOf(result), /parser\.ts:82 — reserved syntax must remain unchanged/);
+	assert.match(textOf(result), /Next user turn .*Only change docs/s);
+	assert.doesNotMatch(textOf(result), /directory/);
+});
+
+test("adjacent query words distinguish similar headings and short later hits release space", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const call = (query: string) => tool.execute("recall", { query }, undefined, undefined, { sessionManager: session } as never);
+	session.appendMessage({ role: "user", timestamp: 1,
+		content: "Phase 1: verify 2 items. ".repeat(240) + "\n## Phase 2\nAudit the schema." });
+	assert.match(textOf(await call("phase 2")), /Audit the schema/);
+
+	const guide = session.appendMessage({ role: "user", timestamp: 2,
+		content: "Migration checklist\n" + "x".repeat(4000) + "\nDo not publish.\n" + "y".repeat(1200) });
+	for (let i = 0; i < 4; i++) {
+		session.appendMessage({ role: "toolResult", toolName: "read", toolCallId: String(i), isError: false,
+			content: [{ type: "text", text: "Migration " + i }], timestamp: 3 + i });
+	}
+	const result = await call("migration checklist");
+	assert.equal((result.details as { entries: string[] }).entries[0], guide);
+	assert.match(textOf(result), /Do not publish/);
+	for (let i = 0; i < 4; i++) assert.ok(textOf(result).includes("Migration " + i));
+});
+
+test("search snippets preserve code points and show the beginning of oversized phrases", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const call = (query: string) => tool.execute("recall", { query }, undefined, undefined, { sessionManager: session } as never);
+	session.appendMessage({ role: "user", content: "match " + "😀".repeat(2500), timestamp: 1 });
+	session.appendMessage({ role: "user", content: "🥳".repeat(300), timestamp: 2 });
+	const text = textOf(await call("match"));
+	assert.doesNotMatch(text, /[\uD800-\uDFFF]/u);
+	const phrase = "DistinctiveBeginning" + "a".repeat(3500);
+	session.appendMessage({ role: "user", content: "x".repeat(9000) + phrase + "z".repeat(5000), timestamp: 3 });
+	assert.match(textOf(await call(phrase)), /DistinctiveBeginning/);
+});
+
+test("live keyword search ignores its own call and spends a short question's spare space on the original", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const original = session.appendMessage({ role: "user", timestamp: 1,
+		content: "Parser migration\n" + "x".repeat(1200) + "Use the existing token stream." + "y".repeat(4000) });
+	const current = session.appendMessage({ role: "user", content: "Continue the parser migration.", timestamp: 2 });
+	session.appendCompaction("What about the parser migration proposal?", current, 8000, {}, true);
+	const query = "parser migration proposal";
+	const inflight = session.appendMessage({
+		role: "assistant", api: "openai-completions", provider: "offline", model: "test", stopReason: "toolUse",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		content: [{ type: "toolCall", name: "session_recall", arguments: { query }, id: "live" }], timestamp: 3,
+	});
+	const run = (args: Record<string, unknown>) => tool.execute("live", args, undefined, undefined, { sessionManager: session } as never);
+	const result = await run({ query });
+	const entries = (result.details as { entries: string[] }).entries;
+	assert.deepEqual(entries.slice(0, 2), [current, original]);
+	assert.ok(!entries.includes(inflight));
+	assert.match(textOf(result), /Use the existing token stream/);
+	assert.match(textOf(await run({ entryId: inflight })), /session_recall/);
+	assert.match(textOf(await run({ query, role: "compaction" })), /proposal/);
+});
+
+test("malformed checkpoints cannot retarget a number, cite a retained turn or revive a lookup copy", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const source = session.appendMessage({ role: "user", content: "Initial request.", timestamp: 1 });
+	const copy = session.appendMessage({ role: "toolResult", toolName: "session_recall", toolCallId: "lookup", isError: false,
+		content: [{ type: "text", text: "Old copy." }], timestamp: 2 });
+	const kept = session.appendMessage({ role: "user", content: "Continue.", timestamp: 3 });
+	session.appendCompaction("First [@1]", kept, 7500, { references: [
+		{ ref: 1, entryId: source, offset: 0 }, { ref: 2, entryId: kept, offset: 0 },
+		{ ref: 3, entryId: source, offset: -1 }, { ref: 4, entryId: copy, offset: 0 }, null,
+	] }, true);
+	const last = session.appendMessage({ role: "user", content: "Finish.", timestamp: 4 });
+	session.appendCompaction("Second", last, 8000, { references: [{ ref: 1, entryId: kept, offset: 0 }] }, true);
+	const open = (ref: number) => tool.execute("read", { ref }, undefined, undefined, { sessionManager: session } as never);
+	assert.match(textOf(await open(1)), /Initial request/);
+	await assert.rejects(open(2), /Unknown citation/);
+	await assert.rejects(open(3), /Unknown citation/);
+	await assert.rejects(open(4), /changed/);
+});

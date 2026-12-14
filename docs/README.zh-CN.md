@@ -167,6 +167,8 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 
 `provider` 与 `model` 需成对配置（`thinking` 支持 `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）；可选 `serviceTier`（如 `"ultrafast"`、`"flex"`）、`openRouterRouting`（如 `{"zdr":true}`），或设 `"enabled": false` 切回 Pi 原生压缩。
 
+在本分支上，添加 `"experiment": "references"` 可让模型在写摘要时引用原文。启用 `session_recall` 后，看到 `[@3]` 就能用 `session_recall({ref: 3})` 按需打开原文。较长的 Markdown 请求可以直接定位到章节。会话只额外保存位置，编号在当前分支内保持不变。原文被修改后，旧引用失效，可用 `session_recall({query: "解析器", role: "user"})` 搜索更新后的内容。省略 `experiment` 即沿用常规摘要。
+
 </details>
 
 <details>
