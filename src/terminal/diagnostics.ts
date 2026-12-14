@@ -49,18 +49,13 @@ function literalArgs(command: string) {
 }
 
 function changesPackageRoot(args: string[]) {
-  // npm accepts abbreviations and clusters with either dash style (-sw,
-  // --sC). Don't try to reproduce npm's parser. Only known local options
-  // before the script separator can establish a relative location.
-  const npm = /^npm$/i.test(args[0]);
-  let forwarded = false;
-  for (const token of args) {
-    if (token === "--") { forwarded = true; continue; }
-    if (npm && !forwarded && token.startsWith("-") &&
-        !/^(?:-s|--(?:silent|if-present|ignore-scripts|no-audit|no-fund|verbose))$/.test(token)) return true;
-    if (/^(?:-[wCF]|-r$|--(?:workspaces?|prefix|filter(?:-prod)?|dir|cwd|root|rootDir|chdir|recursive)(?:=|$))/.test(token)) return true;
+  // npm accepts abbreviations and clusters (-sw, --sC). Arguments after
+  // "--" can go to another npm invocation, so apply the same rule throughout.
+  if (/^npm$/i.test(args[0])) {
+    return args.some(t => t.startsWith("-") && t !== "--" &&
+      !/^(?:-s|--(?:silent|if-present|ignore-scripts|no-audit|no-fund|verbose|pretty|noEmit|skipLibCheck))$/.test(t));
   }
-  return false;
+  return args.some(t => /^(?:-[wCF]|-r$|--(?:workspaces?|prefix|filter(?:-prod)?|dir|cwd|root|rootDir|chdir|recursive)(?:=|$))/.test(t));
 }
 
 // Don't interpret search results, echoed logs, or pipelines as diagnostic requests.

@@ -71,6 +71,7 @@ test("only failed checks with budget to spare can request small, permitted sourc
     "npm run check --w client", "npm run check --ws", "npm run check --work client", "npm run check --pref pkg",
     "npm run check -sw client", "npm run check -sw=client", "npm run check --sw client",
     "npm run check -sC client", "npm run check --C client",
+    "npm run check -- --ws", "npm run check -- --w client", "npm run check -- --C client", "npm run check -- -sw client",
     "pnpm run check -C pkg", "pnpm run check -F pkg", "pnpm run check -r", "env -C pkg npm test", "yarn test --cwd pkg",
     'bun test "--cwd=client"', 'vitest run "--root" client']) {
     assert.equal(await nested(cmd), undefined, cmd);
