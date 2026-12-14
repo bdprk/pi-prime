@@ -11,6 +11,16 @@ import { createTerminalWorkspace, delay, node, shell, windows } from "./terminal
 
 const { cwd, start, terminalTools } = await createTerminalWorkspace();
 
+test("Windows terminal preserves columns separated by tabs", { skip: !windows }, async t => {
+  const runtime = new TerminalRuntime();
+  t.after(() => runtime.dispose());
+  for (const tty of [false, true]) {
+    const result = await runtime.exec({ cwd, tty, cmd: '[Console]::WriteLine("12`t34")', yield_time_ms: 10_000 });
+    assert.equal(result.exit_code, 0);
+    assert.equal(result.output, tty ? "12      34\n" : "12\t34\n");
+  }
+});
+
 test("zero-yield exit waits for a second poll to drain the final bytes", async t => {
   const runtime = new TerminalRuntime();
   t.after(() => runtime.dispose());

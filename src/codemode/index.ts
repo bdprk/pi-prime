@@ -22,6 +22,12 @@ import {
 } from "./receipt.ts";
 import { formatOutput, formatTerminalCall } from "./render.ts";
 
+// Pi displays the last eight calls in its collapsed view. Beyond that,
+// forwarding its cumulative snapshots at every start and finish makes the
+// host repeatedly serialize and render the entire history of a busy script.
+const CALL_PREVIEW_COUNT = 8;
+const PROGRESS_FRAME_MS = 50;
+
 function cloneJobDetails(job: BackgroundJob): CodemodeToolDetails {
 	return { calls: job.lastDetails.calls.map(call => ({ ...call })) };
 }
@@ -409,6 +415,7 @@ export default function codemode(pi: ExtensionAPI): void {
 		let job!: BackgroundJob;
 		let nested: ExtensionToolContext | undefined;
 		let liveUpdate!: AgentToolUpdateCallback<unknown>;
+		let progressTimer: ReturnType<typeof setTimeout> | undefined;
 		let onForegroundAbort: (() => void) | undefined;
 		let isolatedTool!: ToolDefinition;
 		let wrappedCode!: string;
@@ -447,12 +454,9 @@ export default function codemode(pi: ExtensionAPI): void {
 				done: undefined as unknown as Promise<AgentToolResult<unknown>>,
 			};
 			nested = ctx?.tools ? discoveryContext(ctx, receipt, job, recordOrphanUsage) : undefined;
-			liveUpdate = (partial) => {
-				if (partial.details && typeof partial.details === "object" && "calls" in partial.details && Array.isArray((partial.details as CodemodeToolDetails).calls)) {
-					job.lastDetails = partial.details as CodemodeToolDetails;
-				}
+			const publish = (partial: AgentToolResult<unknown>, deferred = false) => {
 				for (const waiter of [...job.waiters]) {
-					if (!job.detached) {
+					if (!job.detached && !deferred) {
 						waiter.onUpdate?.(partial);
 						continue;
 					}
@@ -469,6 +473,18 @@ export default function codemode(pi: ExtensionAPI): void {
 						waiter.onUpdate = undefined;
 					}
 				}
+			};
+			liveUpdate = partial => {
+				const details = partial.details as CodemodeToolDetails | undefined;
+				if (!Array.isArray(details?.calls)) return publish(partial);
+				job.lastDetails = details;
+				if (details.calls.length <= CALL_PREVIEW_COUNT || partial.content.length) return publish(partial);
+				if (progressTimer || !job.waiters.some(waiter => waiter.onUpdate)) return;
+				// Flush the newest snapshot even if the next operation blocks.
+				progressTimer = setTimeout(() => {
+					progressTimer = undefined;
+					if (!job.settled && !job.resetReason) publish({ content: [], details: job.lastDetails }, true);
+				}, PROGRESS_FRAME_MS);
 			};
 			onForegroundAbort = () => {
 				if (!job.detached) {
@@ -550,6 +566,7 @@ export default function codemode(pi: ExtensionAPI): void {
 				job.settled = true;
 				return failed;
 			} finally {
+				clearTimeout(progressTimer);
 				runningJobs.delete(job);
 				if (job.collected) {
 					recordOrphanUsage(addUsage(job.finalResult?.usage, job.unreportedUsage), job.epoch);

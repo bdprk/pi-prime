@@ -216,10 +216,19 @@ export function selectString(raw: string[], p: Platform, inPipe: boolean): Searc
   for (let i = 0; i < raw.length; i++) {
     const param = splitPsParam(raw[i]);
     const nextRaw = () => (param.value !== undefined ? param.value : raw[++i]);
+    const takePattern = (token: string) => {
+      // The matcher takes one expression. Do not collapse a PowerShell
+      // string[] into one regex, or split commas inside a quoted regex.
+      const col = collectCommaTokens(raw, i, p, token);
+      i = col.end;
+      const patterns = commaWords(col.tokens, p);
+      supported(patterns.length === 1);
+      return patterns[0];
+    };
     switch (param.name) {
       case "-pattern":
         supported(pattern === undefined);
-        pattern = word(nextRaw(), p);
+        pattern = takePattern(nextRaw());
         break;
       case "-path":
       case "-literalpath": {
@@ -265,13 +274,14 @@ export function selectString(raw: string[], p: Platform, inPipe: boolean): Searc
         options.ignore_errors = true;
         break;
       default: {
-        const t = word(raw[i], p, pattern !== undefined);
         supported(!raw[i].startsWith("-"));
-        if (pattern === undefined) pattern = t;
+        if (pattern === undefined) pattern = takePattern(raw[i]);
         else {
-          supported(!inPipe && pathMode !== "literal");
+          supported(!inPipe && !pathMode);
           pathMode = "path";
-          paths.push(t);
+          const col = collectCommaTokens(raw, i, p);
+          i = col.end;
+          paths.push(...commaWords(col.tokens, p, true));
         }
       }
     }

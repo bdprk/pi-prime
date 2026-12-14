@@ -288,6 +288,36 @@ test("codemode truncation retains long boundary lines when only whitespace would
   assert.ok(preview.includes(`[Full output: ${path}`));
 });
 
+test("bursts coalesce progress without losing calls or leaving a stale display", async () => {
+  let count = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const ctx = {
+    tools: [{ name: "read", description: "read", parameters: Type.Object({}), outputSchema: Type.Any() }],
+    sessionManager: { getBranch: () => [], getSessionId: () => "progress-test" },
+    async executeTool() {
+      const id = String(++count);
+      if (count === 128) await gate;
+      return { toolCall: { id }, result: { content: [], structuredContent: id }, isError: false };
+    },
+  };
+  const updates: number[] = [];
+  const result = await builtin.execute("progress", {
+    code: '// @options: {"timeout_ms":5000}\nawait Promise.all(Array.from({ length: 128 }, () => tools.read({})))',
+  }, undefined, partial => {
+    const calls = (partial.details as { calls: unknown[] }).calls;
+    updates.push(calls.length);
+    if (calls.length === 128) release();
+  }, ctx as never);
+  assert.ok(!result.isError);
+  assert.equal(updates[0], 0);
+  assert.equal(updates.at(-1), 128);
+  assert.ok(updates.length < 128);
+  const calls = (result.details as { calls: { status: string }[] }).calls;
+  assert.equal(calls.length, 128);
+  assert.ok(calls.every(call => call.status === "ok"));
+});
+
 test("terminal session snapshots clear running hints for exited and evicted sessions", async () => {
   const tools = ["exec_command", "terminal_sessions"].map(name => ({
     name, description: name, parameters: Type.Object({}), outputSchema: Type.Any(),

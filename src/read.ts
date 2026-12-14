@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { createReadToolDefinition, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { EditHistory } from "./edit-history.ts";
-import { decodeUtf8Text, hasUtf16Bom, openRegularForRead, resolveFilePath, validateDevicePath, validateWritePath } from "./file-contract.ts";
+import { beginFileRead, decodeUtf8Text, hasUtf16Bom, openRegularForRead, resolveFilePath, validateDevicePath, validateWritePath } from "./file-contract.ts";
 
 const resizeOmission = "[Image omitted: could not be resized below the inline image size limit.]";
 const decodeOmission = "[Image omitted: file could not be decoded or processed as a valid image.]";
@@ -212,9 +212,14 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				}
 				return openFile(path);
 			};
+			let lease: ReturnType<typeof beginFileRead> | undefined;
 			const tool = createReadToolDefinition(ctx.cwd, { autoResizeImages: pi.getSettings().images?.autoResize, operations: {
 				async access(path) {
 					validateDevicePath(path);
+					// Pi has now resolved pasted paths. Protect the same version
+					// from the first size/type probe through the last stream chunk.
+					lease = beginFileRead(path);
+					if (lease.ready) await lease.ready;
 					await access(path, constants.R_OK);
 				},
 				async detectImageMimeType(path) {
@@ -259,6 +264,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				const path = await readInputPath(args.path, ctx.cwd, args.forEdit);
 				result = await tool.execute(id, { ...args, path }, signal, onUpdate, ctx);
 			} finally {
+				lease?.release();
 				if (opened) {
 					const leftover = opened;
 					opened = undefined;

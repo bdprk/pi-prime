@@ -230,7 +230,7 @@ function readGci(raw: string[], p: Platform, cwd: string, silent: boolean) {
         const filterVal = arg(false);
         // Win32 FindFirstFile DOS wildcards (`*.*`, trailing `.`, `?`, `<>"`) differ from globset; fail closed to pwsh.
         if (p === "win32")
-          supported(!filterVal.includes("*.*") && !filterVal.endsWith(".") && !/[?<>"[\]{}]/.test(filterVal));
+          supported(!filterVal.includes("*.*") && !filterVal.endsWith(".*") && !filterVal.endsWith(".") && !/[?<>"[\]{}]/.test(filterVal));
         (o.all_name_globs ??= []).push(glob(filterVal, false));
         break;
       }
@@ -296,6 +296,20 @@ function readGci(raw: string[], p: Platform, cwd: string, silent: boolean) {
   const targets = (inputs.length ? inputs : ["."]).map((v) =>
     target(p === "win32" ? expandPsHome(v) : v, cwd, p, !literal, literal),
   );
+  if (p === "win32") {
+    // The provider can expand a path into several *roots* before applying
+    // the filters. A single walk with a leaf glob cannot represent that.
+    const exclude = o.all_name_globs?.some(g => g.negate);
+    const filter = o.all_name_globs?.some(g => !g.negate);
+    const recursive = recurse || depth !== undefined;
+    if (!recursive && names && literal) supported(!o.name_globs && !exclude);
+    if (!recursive && !names && !literal) supported(!exclude);
+    for (const t of targets) {
+      if (!t.wildcard) continue;
+      if (names) supported(!recursive && !filter);
+      else if (recursive) supported(!o.name_globs && !exclude && (file || t.wildcard === "*"));
+    }
+  }
   const source: Source = {
     op: "tree",
     style: "gci",

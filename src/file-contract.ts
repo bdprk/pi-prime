@@ -18,6 +18,7 @@ export function resolveFilePath(input: string, cwd: string): string {
 }
 
 const mutations = new Map<string, Promise<void>>();
+const readers = new Map<string, Set<Promise<void>>>();
 const foldCase = process.platform === "win32" || process.platform === "darwin";
 
 function normalizeKeySegment(text: string): string {
@@ -60,6 +61,32 @@ function resolveLockKeysSync(path: string): string[] {
 	return [...keys];
 }
 
+// Reserve a shared slot before waiting. Concurrent readers never wait for
+// one another, and a writer fences off later readers on every alias.
+export function beginFileRead(path: string) {
+	const keys = resolveLockKeysSync(path);
+	const previous = new Set<Promise<void>>();
+	let finish!: () => void;
+	const done = new Promise<void>(resolve => { finish = resolve; });
+	for (const key of keys) {
+		const writer = mutations.get(key);
+		if (writer) previous.add(writer);
+		let group = readers.get(key);
+		if (!group) readers.set(key, group = new Set());
+		group.add(done);
+	}
+	return {
+		ready: previous.size ? Promise.all(previous) : undefined,
+		release() {
+			for (const key of keys) {
+				const group = readers.get(key);
+				if (group?.delete(done) && !group.size) readers.delete(key);
+			}
+			finish();
+		},
+	};
+}
+
 export function mutateFile<T>(path: string, operation: () => Promise<T>): Promise<T> {
 	// Resolve all lock keys synchronously at invocation time and register on both `mutations`
 	// and Pi's `withFileMutationQueue`. Every wait edge goes strictly backward in call order,
@@ -70,13 +97,14 @@ export function mutateFile<T>(path: string, operation: () => Promise<T>): Promis
 	} catch (error) {
 		return Promise.reject(error);
 	}
-	const predecessors: Promise<void>[] = [];
+	const predecessors = new Set<Promise<void>>();
 	for (const key of keys) {
 		const prev = mutations.get(key);
-		if (prev) predecessors.push(prev);
+		if (prev) predecessors.add(prev);
+		for (const reader of readers.get(key) ?? []) predecessors.add(reader);
 	}
 	const result = withFileMutationQueue(path, async () => {
-		if (predecessors.length) await Promise.all(predecessors);
+		if (predecessors.size) await Promise.all(predecessors);
 		return operation();
 	});
 	const settled = result.then(() => {}, () => {});

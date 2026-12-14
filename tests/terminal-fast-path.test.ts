@@ -393,6 +393,40 @@ test("rg overrides apply before hidden and Git filters, except on explicit files
   ]) await compare(cmd, !cmd.includes("--sort"));
 });
 
+test("PowerShell path expansion, pattern arrays and two-ended selection agree with the shell", { skip: !win }, async t => {
+  const cwd = await fixture(t);
+  const compare = compareWalk(t, cwd);
+  await writeFile(join(cwd, "colors.txt"), "red\nblue\ngreen\nred,blue\nredblue\n");
+  await writeFile(join(cwd, "src", "README"), "plain");
+  await writeFile(join(cwd, "src", "README.md"), "markdown");
+  await compare("gci src -Include '*.ts' -Name -File");
+  await compare("sls -Path colors.txt -Pattern 'red,blue' | select -ExpandProperty Line");
+  await compare("sls red colors.txt,alpha.ts | select -ExpandProperty Line");
+  if (hasBinary("rg")) {
+    await compare("rg . colors.txt | select -First 1 -Last 1");
+    await compare("rg . colors.txt | select -Last 2 -Skip 1 -First 1");
+  }
+  // A multi-root lookup and a PS pattern array require the provider's own semantics.
+  const runtime = new TerminalRuntime();
+  t.after(() => runtime.dispose());
+  for (const cmd of [
+    "gci src/*.ts -Recurse -Name -File",
+    "gci s* -Recurse -Name",
+    "gci src -Filter 'README.*' -File | select -ExpandProperty Name",
+    "gci -LiteralPath src -Include *.ts -Name",
+    "gci src -File -Exclude *.ts | select -ExpandProperty Name",
+    "sls -Path colors.txt -Pattern 'red','blue' | select -ExpandProperty Line",
+    "sls red,blue colors.txt -SimpleMatch",
+    "gci colors.txt | sls 'blue', 'red' | select -ExpandProperty Line",
+  ]) {
+    process.env.PI_PRIME_FAST_PATH = "0";
+    const expected = await runtime.exec({ cmd, cwd });
+    delete process.env.PI_PRIME_FAST_PATH;
+    const actual = await runtime.exec({ cmd, cwd });
+    assert.deepEqual([actual.exit_code, actual.output], [expected.exit_code, expected.output], cmd);
+  }
+});
+
 test("PowerShell expands Hidden attributes only on explicit paths or forced input", { skip: !win }, async t => {
   const cwd = await fixture(t);
   await writeFile(join(cwd, "hidden.txt"), "needle\n");

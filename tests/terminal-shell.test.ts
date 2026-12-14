@@ -261,6 +261,15 @@ test("line redraws keep the latest update and preserve real newlines", () => {
   assert.equal(positioned.text, "before\nprogress 100%\ndone");
 });
 
+test("ConPTY horizontal cursor moves separate fields and preserve indented rows", () => {
+  const output = new OutputBuffer(512);
+  output.append(Buffer.from("\x1b[2J\x1b[1;9H12\x1b[6"));
+  output.append(Buffer.from("C34\x1b[3;9H界\x1b[6C23\r\n"));
+  assert.equal(output.text, "        12      34\n\n        界      23\n");
+  output.append(Buffer.from("a\x1b[9999999999Cb"));
+  assert.ok(output.text.length < 512);
+});
+
 test("progress redraws fit the output budget before head/tail truncation", () => {
   const raw = Buffer.from(Array.from({ length: 2000 }, (_, i) =>
     `\rDownloading ${i + 1}/2000 [${Math.floor((i + 1) / 20)}%]`).join("") + "\nDONE\n");

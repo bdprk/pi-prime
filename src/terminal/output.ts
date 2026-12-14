@@ -72,22 +72,37 @@ export function plainText(text: string): string {
   // ConPTY also redraws via column-1 moves. Fold same-row updates while
   // preserving moves to other rows as log boundaries.
   text = text.replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/g, "");
+  // ConPTY encodes tabs as cursor motion, including an absolute column
+  // for an indented new row. Never allocate padding from an arbitrary CSI.
+  let padding = MAX_OUTPUT_BYTES;
+  const gap = (width: number) => {
+    const n = Math.min(120, width, padding);
+    padding -= n;
+    return " ".repeat(n);
+  };
+  text = text.replace(/\x1b\[(\d{0,3})C/g, (_, n) => gap(Number(n) || 1));
   // On ConPTY's initially cleared screen, row positioning preserves real leading blank lines.
-  const initial = /^((?:\x1b\[[0-?]*[ -/]*[@-~])*)\x1b\[([1-9]\d?);1[Hf]/.exec(text);
+  const initial = /^((?:\x1b\[[0-?]*[ -/]*[@-~])*)\x1b\[([1-9]\d?);\d{1,3}[Hf]/.exec(text);
   let output = initial?.[1].includes("\x1b[2J") ? "\n".repeat(Number(initial[2]) - 1) : "";
   let row: number | undefined;
   let outputRow: number | undefined;
   let moved = false;
-  for (const [index, part] of text.split(/(\x1b\[(?:\d*(?:;1?)?[Hf]|1?G))/g).entries()) {
+  let indent = 0;
+  for (const [index, part] of text.split(/(\x1b\[(?:\d*(?:;\d{0,3})?[Hf]|1?G))/g).entries()) {
     if (index % 2) {
       if (!part.endsWith("G")) row = Number.parseInt(part.slice(2), 10) || 1;
-      moved = true;
+      indent = (Number(part.slice(2, -1).split(";")[1]) || 1) - 1;
+      moved = !indent || row !== outputRow;
       continue;
     }
     // Keep NUL record separators (rg -0, git -z) available to Code Mode.
     const plain = stripTerminalControls(part).replace(/\r\n/g, "\n").replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
     if (!plain) continue;
-    if (moved && output && !output.endsWith("\n") && !plain.startsWith("\n")) output += row === outputRow ? "\r" : "\n";
+    if (moved && output && !output.endsWith("\n") && !plain.startsWith("\n")) {
+      output += row === outputRow ? "\r" : "\n".repeat(Math.min(100, Math.max(1, (row ?? 1) - (outputRow ?? 1))));
+    }
+    if (indent) output += gap(indent);
+    indent = 0;
     output += plain;
     if (row !== undefined) row += plain.split("\n").length - 1;
     outputRow = row;

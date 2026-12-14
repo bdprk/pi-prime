@@ -440,6 +440,7 @@ export async function tree(
     }
     if (
       source.plainChildren &&
+      !source.names &&
       !t.wildcard &&
       !t.literal &&
       info.isDirectory() &&
@@ -452,7 +453,10 @@ export async function tree(
       if (windows && source.style === "gci" && options.max_depth !== 1 && t.wildcard !== "*")
         options.ps_recurse ??= "items";
     }
-    if (!info.isDirectory() && source.style !== "find") options.min_depth = 0;
+    if (!info.isDirectory() && source.style !== "find") {
+      if (windows && source.style === "gci" && source.names) supported(source.plainChildren);
+      options.min_depth = 0;
+    }
     if (fuse) {
       supported(options.entry_kind !== "ps_dirs");
       const result = await grepRows(

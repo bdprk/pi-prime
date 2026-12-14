@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { Check } from "typebox/value";
-import { mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createReadToolDefinition, type ExtensionAPI, type ExtensionToolContext, type ReadToolInput, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { validateDevicePath } from "../src/file-contract.ts";
-import read from "../src/read.ts";
+import { mutateFile, validateDevicePath } from "../src/file-contract.ts";
+import read, { readForDisplay } from "../src/read.ts";
 
 let tool!: ToolDefinition;
 const api = { getSettings: () => ({}), registerTool: definition => { tool = definition as ToolDefinition; } } as ExtensionAPI;
@@ -27,6 +27,47 @@ test("the registered read tool guides focused, broad, and independent reads", ()
 async function execute(args: ReadToolInput & { forEdit?: boolean }, ctx: ExtensionToolContext, signal?: AbortSignal) {
 	return tool.execute("read-test", args, signal, undefined, ctx);
 }
+
+test("parallel reads share one file version across aliases and queue behind mutations", { timeout: 10_000 }, async t => {
+	const cwd = await mkdtemp(join(tmpdir(), "pi-prime-snapshot-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	const ctx = { cwd } as ExtensionToolContext;
+	const path = join(cwd, "data"), alias = join(cwd, "alias");
+	await writeFile(path, "short");
+	await link(path, alias);
+	let releaseReaders!: () => void, releaseWriter!: () => void;
+	const readers = new Promise<void>(resolve => { releaseReaders = resolve; });
+	const writer = new Promise<void>(resolve => { releaseWriter = resolve; });
+	t.after(() => { releaseReaders(); releaseWriter(); });
+	let opened = 0, bothReady!: () => void, truncated!: () => void;
+	const ready = new Promise<void>(resolve => { bothReady = resolve; });
+	const empty = new Promise<void>(resolve => { truncated = resolve; });
+	const first = [path, alias].map(path => readForDisplay(async () => {
+		if (++opened === 2) bothReady();
+		await readers;
+		return true;
+	}, () => execute({ path }, ctx)));
+	await ready;
+	const after = "z".repeat(32768);
+	const write = mutateFile(alias, async () => {
+		await writeFile(alias, "");
+		truncated();
+		await writer;
+		await writeFile(alias, after);
+	});
+	await mutateFile(join(cwd, "independent"), async () => {});
+	releaseReaders();
+	assert.deepEqual((await Promise.all(first)).map(r => r.structuredContent), ["short", "short"]);
+	await empty;
+	const plain = execute({ path }, ctx);
+	const block = execute({ path: alias, forEdit: true }, ctx);
+	// Independent reads remain available during the destructive part of a write.
+	await execute({ path: import.meta.filename, limit: 1 }, ctx);
+	releaseWriter();
+	await write;
+	assert.equal((await plain).structuredContent, after);
+	assert.deepEqual((await block).structuredContent, { atLine: 1, oldText: after });
+});
 
 test("forEdit returns only the selected source bytes, including blank lines and literal footer text", async t => {
 	const cwd = await mkdtemp(join(tmpdir(), "pi-prime-read-"));

@@ -129,6 +129,7 @@ export async function grepRows(
     if (
       stages[0]?.op === "select" &&
       !stages[0].unique &&
+      stages[0].last === undefined &&
       stages[0].skipLast === undefined &&
       s.style !== "sls" &&
       !o.before_context &&
