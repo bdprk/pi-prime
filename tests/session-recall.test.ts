@@ -204,6 +204,214 @@ test("adjacent query words distinguish similar headings and short later hits rel
 	for (let i = 0; i < 4; i++) assert.ok(textOf(result).includes("Migration " + i));
 });
 
+test("a specific label beats a dense list of generic terms from another stage", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const gap = "Other migration work.\n".repeat(230);
+	const stage = "- **Stage 3 验收门槛**\n  npm run build && npx tsx --test tests/migration.test.ts";
+	session.appendMessage({ role: "user", timestamp: 1, content: [
+		"## Stage 3", gap, stage, gap, "## Stage 30", "Stage 30 验收门槛",
+		"TypeScript 测试 npm test\n".repeat(40), "## Stage 4", "Stage 4 验收门槛",
+	].join("\n") });
+	for (const prefix of ["Stage 3 验收", '"Stage 3" 验收', '"Stage 3 验收"']) {
+		const result = await tool.execute("lookup", { query: prefix + " TypeScript 测试 npm test" },
+			undefined, undefined, { sessionManager: session } as never);
+		assert.ok(textOf(result).includes(stage), prefix);
+		assert.doesNotMatch(textOf(result), /Stage 30/);
+	}
+});
+
+test("a quoted phrase is a stronger clue than unrelated keywords or a partial number", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	session.appendMessage({ role: "user", timestamp: 1, content:
+		"build 114: verify the docker image and publish the tag\n".repeat(100)
+		+ "build 11: skip this release.\n" + "detail\n".repeat(900) });
+	const find = async (query: string) => textOf(await tool.execute("lookup", { query },
+		undefined, undefined, { sessionManager: session } as never));
+	assert.match(await find('"build 11" docker image publish tag'), /skip this release/);
+	assert.match(await find("11"), /skip this release/);
+	assert.match(await find("114"), /verify the docker image/);
+	assert.match(await find("14"), /build 114/);
+});
+
+test("a search for a visible entry ID finds the source ahead of mentions and honors filters and edits", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const receipt = session.appendMessage({ role: "toolResult", toolName: "read", toolCallId: "a", timestamp: 1,
+		isError: false, content: [{ type: "text", text: "Original content" }] });
+	const question = session.appendMessage({ role: "user", content: "What was in " + receipt + "?", timestamp: 2 });
+	session.appendCompaction("See " + receipt, question, 5000, undefined, true);
+	const call = (args = {}) => tool.execute("lookup", { query: receipt, ...args }, undefined, undefined,
+		{ sessionManager: session } as never);
+	const result = await call();
+	assert.equal((result.details as { entries: string[] }).entries[0], receipt);
+	assert.match(textOf(result), /Original content/);
+	assert.doesNotMatch(textOf(await call({ role: "user" })), /Original content/);
+	assert.doesNotMatch(textOf(await call({ isError: true })), /Original content/);
+	session.appendContextEdit(receipt, { content: "Revised content" });
+	assert.match(textOf(await call({ toolName: "read" })), /Revised content/);
+	session.appendContextEdit(receipt, null);
+	assert.deepEqual((await call({ role: "toolResult" })).details, { matches: 0, entries: [], nextOffset: undefined });
+});
+
+test("a matching heading does not claim the preceding chapter's closing instructions", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	session.appendMessage({ role: "user", timestamp: 1, content: [
+		"~~~md", "## Wave 2", "~~~", "## Wave 1", "Preparation\n".repeat(500),
+		"Acceptance: run the old suite.", "## Wave 2", "Implementation.\n".repeat(360),
+		"Wave 2 acceptance: run the integration suite.", "## Wave 3", "Acceptance: publish now.",
+	].join("\n") });
+	const result = await tool.execute("lookup", { query: '"Wave 2" "acceptance"', role: "user" },
+		undefined, undefined, { sessionManager: session } as never);
+	assert.match(textOf(result), /Wave 2 acceptance: run the integration suite/);
+	assert.doesNotMatch(textOf(result), /old suite|publish now/);
+});
+
+test("separate requirements and examples keep their source offsets and count as one search hit", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const middle = "Unrelated material\n".repeat(350);
+	const request = [
+		"## Rules", "Preserve Alpha and Beta.", "## Other", middle,
+		"## Examples", "expect(combine(Alpha, Beta)).toEqual(42)", "## Closing", "Continue locally.",
+	].join("\n");
+	const entryId = session.appendMessage({ role: "user", content: request, timestamp: 1 });
+	const call = (args: Record<string, unknown>) => tool.execute("lookup", args, undefined, undefined, { sessionManager: session } as never);
+	const result = await call({ query: "Alpha Beta" });
+	const source = "[user]\n" + request;
+	const lo = source.indexOf("## Other"), hi = source.indexOf("## Examples");
+	assert.deepEqual(result.details, { matches: 1, entries: [entryId], nextOffset: undefined });
+	assert.ok(textOf(result).includes(`[… chars ${lo}–${hi} omitted …]`));
+	assert.match(textOf(result), /Preserve Alpha and Beta\..*omitted.*toEqual\(42\)/s);
+	assert.doesNotMatch(textOf(result), /Unrelated material/);
+	const single = await call({ query: "Alpha", role: "user" });
+	assert.equal(textOf(single), textOf(result));
+	assert.match(textOf(await call({ entryId, offset: lo })), /## Other\nUnrelated material/);
+	assert.match(textOf(await call({ entryId, offset: hi })), /## Examples\nexpect/);
+});
+
+test("a named section can show its own later checklist without other chapters' references", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const content = [
+		"## Wave 1", "Deferred until Wave 2.", "## Wave 2", "### Procedures", "Implement.\n".repeat(600),
+		"### Signoff", "Wave 2 requires an offline run.", "## Wave 3", "Revert the Wave 2 changes.",
+	].join("\n");
+	session.appendMessage({ role: "user", content, timestamp: 1 });
+	const result = await tool.execute("lookup", { query: '"Wave 2"', role: "user" },
+		undefined, undefined, { sessionManager: session } as never);
+	assert.match(textOf(result), /## Wave 2.*omitted.*Wave 2 requires an offline run/s);
+	assert.doesNotMatch(textOf(result), /Deferred|Revert/);
+});
+
+test("a numbered subsection keeps its heading with distant closing lines without discarding a middle clue", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const title = "### 3.7 Migrate the parser";
+	const content = [
+		"## Sprint 3", title, "Port the tokenizer.\n".repeat(285), "Keep the legacy delimiter.",
+		"Verify.\n".repeat(635), "Sprint sign-off: approve the parser.", "### 3.70", "Sprint sign-off: reject.",
+	].join("\n");
+	const entryId = session.appendMessage({ role: "user", content, timestamp: 0 });
+	const call = async (args: Record<string, unknown>) => textOf(await tool.execute("lookup", args,
+		undefined, undefined, { sessionManager: session } as never));
+	const result = await call({ query: "Sprint 3.7 sign-off" });
+	assert.match(result, /### 3\.7 Migrate the parser\n\[… chars .*omitted …\]\n.*approve the parser/s);
+	assert.doesNotMatch(result, /reject/);
+	const [, from, to] = result.match(/\[… chars (\d+)–(\d+) omitted/) ?? [];
+	assert.equal(Number(from), "[user]\n## Sprint 3\n".length + title.length);
+	const suffix = ("[user]\n" + content).slice(Number(to), Number(to) + 80);
+	assert.ok(result.includes("omitted …]\n" + suffix));
+	assert.ok((await call({ entryId, offset: Number(to) })).includes(suffix));
+	assert.match(await call({ query: "3.7 delimiter" }), /3\.7 Migrate the parser.*omitted.*legacy delimiter/s);
+});
+
+test("many tiny separated sections cannot overflow the page with gap markers", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	session.appendMessage({ role: "user", timestamp: 0, content: ("## a b\n## optional\n" + "x".repeat(80) + "\n").repeat(300) });
+	const result = await tool.execute("lookup", { query: "a b" }, undefined, undefined, { sessionManager: session } as never);
+	assert.match(textOf(result), /## a b/);
+	assert.ok(textOf(result).length < 5000);
+});
+
+test("a wider excerpt keeps the evidence already found with a full results page", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	session.appendMessage({ role: "user", timestamp: 1, content:
+		"x".repeat(600) + " cache " + "x".repeat(2400) + " entry draft " + "x".repeat(3800)
+		+ " cache " + "x".repeat(1400) + " entry verified " + "x".repeat(6000) });
+	const lookup = () => tool.execute("lookup", { query: "cache entry" },
+		undefined, undefined, { sessionManager: session } as never);
+	const wide = textOf(await lookup());
+	for (let i = 0; i < 4; i++) {
+		session.appendMessage({ role: "toolResult", toolName: "read", toolCallId: String(i), isError: false,
+			content: [{ type: "text", text: "cache " + "x".repeat(400) }], timestamp: 2 + i });
+	}
+	const narrow = textOf(await lookup());
+	assert.match(narrow, /entry verified/);
+	assert.match(wide, /entry verified/);
+});
+
+test("equally relevant original briefs can show both decisions without losing later corrections", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	for (const scope of ["initial", "amended"]) {
+		session.appendMessage({ role: "user", timestamp: 1, content: scope + " version\n" + "x".repeat(3000)
+			+ " snapshot order\n" + "context\n".repeat(85) + scope + " condition" + "y".repeat(2500) });
+	}
+	session.appendMessage({ role: "user", timestamp: 2, content: "Keep all changes local." });
+	const result = await tool.execute("lookup", { query: "snapshot", role: "user" },
+		undefined, undefined, { sessionManager: session } as never);
+	assert.match(textOf(result), /initial condition/);
+	assert.match(textOf(result), /amended condition/);
+	assert.match(textOf(result), /Next user turn .*Keep all changes local/s);
+	assert.ok(textOf(result).length < 6000);
+});
+
+test("targeted receipt search distinguishes standalone labels and recent runs from substring matches", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const log = (text: string, i: number) => session.appendMessage({ role: "toolResult", toolName: "exec_command",
+		toolCallId: String(i), isError: false, content: [{ type: "text", text }], timestamp: i });
+	for (let i = 0; i < 6; i++) log("first batch\n".repeat(50) + "skipped 0", i);
+	const latest = log("final checks\n".repeat(180) + "skipped 2", 7);
+	log("unskipped other checks", 8);
+	const result = await tool.execute("lookup", { query: "skipped", role: "toolResult" },
+		undefined, undefined, { sessionManager: session } as never);
+	assert.equal((result.details as { entries: string[] }).entries[0], latest);
+	assert.match(textOf(result), /skipped 2/);
+});
+
+test("a slightly longer final receipt outranks earlier runs that also fit in a snippet", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const add = (text: string, timestamp: number) => session.appendMessage({ role: "toolResult",
+		toolName: "exec_command", toolCallId: String(timestamp), isError: false, timestamp,
+		content: [{ type: "text", text }] });
+	const runs = Array.from({ length: 6 }, (_, i) => add("duration " + i, i));
+	const final = add("duration 123.45", 7);
+	const call = (offset: number) => tool.execute("lookup", { query: "duration", role: "toolResult", offset },
+		undefined, undefined, { sessionManager: session } as never);
+	const first = await call(0);
+	assert.deepEqual(first.details, { entries: [final, ...runs.slice(2).reverse()], matches: 7, nextOffset: 5 });
+	assert.match(textOf(first), /duration 123\.45.*More results: .*offset=5\.$/s);
+	assert.deepEqual((await call(5)).details, { entries: [runs[1], runs[0]], matches: 7, nextOffset: undefined });
+});
+
+test("a clipped longer number cannot masquerade as a full label at the edge of a search window", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const prefix = "x".repeat(3000 - "[user]\n build 11".length);
+	session.appendMessage({ role: "user", timestamp: 0, content: prefix + " build 114: wrong\n"
+		+ "y".repeat(5500) + " build 11: correct\n" + "z".repeat(4000) });
+	const result = await tool.execute("lookup", { query: '"build 11"' },
+		undefined, undefined, { sessionManager: session } as never);
+	assert.ok(textOf(result).includes("build 11: correct"));
+});
+
 test("search snippets preserve code points and show the beginning of oversized phrases", async () => {
 	const { tool } = setupRecall();
 	const session = SessionManager.inMemory();
@@ -212,9 +420,16 @@ test("search snippets preserve code points and show the beginning of oversized p
 	session.appendMessage({ role: "user", content: "🥳".repeat(300), timestamp: 2 });
 	const text = textOf(await call("match"));
 	assert.doesNotMatch(text, /[\uD800-\uDFFF]/u);
+	session.appendMessage({ role: "user", content: "😀" + "x".repeat(4495) + "tail", timestamp: 2 });
+	const ending = textOf(await call("tail"));
+	assert.match(ending, /chars 9–4508 \/ 4508/);
+	assert.ok(ending.endsWith("tail"));
 	const phrase = "DistinctiveBeginning" + "a".repeat(3500);
 	session.appendMessage({ role: "user", content: "x".repeat(9000) + phrase + "z".repeat(5000), timestamp: 3 });
 	assert.match(textOf(await call(phrase)), /DistinctiveBeginning/);
+	const fitting = "quoted start " + "b".repeat(4100) + " exact end";
+	session.appendMessage({ role: "user", content: "x".repeat(9000) + fitting + "z".repeat(5000), timestamp: 4 });
+	assert.ok(textOf(await call('"' + fitting + '"')).includes(fitting));
 });
 
 test("live keyword search ignores its own call and spends a short question's spare space on the original", async () => {
@@ -251,6 +466,7 @@ test("a search inside codemode cannot find itself or follow an earlier search's 
 	}
 	const query = { role: "toolResult", query: "[edit]" };
 	const first = textOf(await call(query));
+	assert.match(first, /No exact match/);
 	assert.match(first, /More results: .*offset=5/);
 	const copy = session.appendMessage({ role: "toolResult", toolName: "codemode", toolCallId: "previous", isError: false,
 		nestedCalls: { complete: true, calls: [{ id: "previous/1", name: "session_recall", arguments: query, status: "ok" }] },
@@ -265,8 +481,9 @@ test("a search inside codemode cannot find itself or follow an earlier search's 
 	});
 	assert.doesNotMatch(textOf(await call({ query: "Applied" })), /tools\.session_recall/);
 	const page = await call({ ...query, offset: 5 });
-	assert.deepEqual(page.details, { matches: 6, entries: [expected[5]], nextOffset: undefined });
-	assert.match(textOf(page), /No exact match/);
+	assert.deepEqual(page.details, { matches: 6, entries: [expected[0]], nextOffset: undefined });
+	assert.match(textOf(page), /Applied/);
+	assert.doesNotMatch(textOf(page), /No exact match/);
 	assert.doesNotMatch(textOf(page), /More results:/);
 	assert.match(textOf(await call({ entryId: copy })), /More results:/);
 	assert.match(textOf(await call({ entryId: live })), /tools\.session_recall/);

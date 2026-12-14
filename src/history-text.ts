@@ -20,7 +20,7 @@ export function toolResultText(message: ToolResultMessage): string {
 
 // Session entry IDs already provide durable provenance. Reuse the branch log instead
 // of creating another archive or rewriting old model context on every turn.
-type HistoryRow = { id: string; editId?: string; derived: boolean; timestamp: string; role: string; text: string };
+export type HistoryRow = { id: string; editId?: string; derived: boolean; timestamp: string; role: string; text: string };
 
 export function isRecallMessage(message: ReturnType<typeof sessionEntryToContextMessages>[number]): boolean {
 	if (message.role === "toolResult") {

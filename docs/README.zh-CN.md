@@ -167,7 +167,9 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 
 `provider` 与 `model` 需成对配置（`thinking` 支持 `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）；可选 `serviceTier`（如 `"ultrafast"`、`"flex"`）、`openRouterRouting`（如 `{"zdr":true}`），或设 `"enabled": false` 切回 Pi 原生压缩。
 
-压缩后，`session_recall({toolName: "edit", isError: true})` 可以按记录的状态找出失败的编辑，也可以只按工具名或执行结果筛选。结果按当前分支可见的回执计数。一条回执可能包含多次匹配的嵌套调用，Pi 会记录其状态，但参数和输出可能不完整。用返回的 offset 继续翻页，用 `entryId` 查看回执原文。
+压缩后，用 `session_recall({query: '"Phase 2" 测试', role: "user"})` 搜索用户原文。定位段落时会优先考虑引号里的短语，其他关键词也能命中。要求和示例分散在不同章节时，同一条结果可以同时显示两处原文，并标明中间省略的字符范围。想看省略的部分，用该条的 `entryId`，把省略范围的起点填入 `offset`。
+
+`session_recall({toolName: "edit", isError: true})` 可以按记录的状态找出失败的编辑，也可以只按工具名或执行结果筛选。结果按当前分支可见的回执计数。一条回执可能包含多次匹配的嵌套调用，Pi 会记录其状态，但参数和输出可能不完整。用返回的 offset 继续翻页，用 `entryId` 查看回执原文。
 
 在本分支上，添加 `"experiment": "references"` 可让模型在写摘要时引用原文。启用 `session_recall` 后，看到 `[@3]` 就能用 `session_recall({ref: 3})` 按需打开原文。较长的 Markdown 请求可以直接定位到章节。会话只额外保存位置，编号在当前分支内保持不变。原文被修改后，旧引用失效，可用 `session_recall({query: "解析器", role: "user"})` 搜索更新后的内容。省略 `experiment` 即沿用常规摘要。
 

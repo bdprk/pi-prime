@@ -39,7 +39,7 @@ export function withoutTags(text: string): string {
 
 // Offsets use the same visible text as session_recall, including its role label.
 // A heading inside a pasted script is not a section of the user's brief.
-function* headings(text: string) {
+export function* headings(text: string) {
 	let fence = "";
 	for (const match of text.matchAll(/^ {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t]))(.*)$/gm)) {
 		const marker = match[1];
