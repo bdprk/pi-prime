@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createEditToolDefinition, generateDiffString, generateUnifiedPatch, type EditToolDetails, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { scriptEdits, type EditHistory, type EditRequest } from "./edit-history.ts";
+import { retryFields, type EditHistory } from "./edit-history.ts";
 import { decodeUtf8Text, mutateFile, openRegularForRead, resolveFilePath, validateWritePath, validateWriteText, writeTextFile, type FileIdentity, type FileMutationOutcome } from "./file-contract.ts";
 
 const replacement = Type.Object({
@@ -471,33 +471,8 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 	return parts.join("");
 }
 
-const retryFields = (input: object) => Object.fromEntries(Object.entries(input).filter(([, value]) => value != null));
-
 export default function edit(pi: ExtensionAPI, history?: () => EditHistory): void {
 	const builtin = createEditToolDefinition(process.cwd());
-	// Pi validates a copy, then lets tool_call hooks modify it. Capture the
-	// original retry before a hook can turn it into an ordinary edit.
-	const direct = new Map<string, EditRequest>();
-	const requests = () => scriptEdits.getStore() ?? direct;
-	if (history) {
-		pi.on("tool_execution_start", ({ toolName, toolCallId, args }) => {
-			if (toolName !== "edit") return;
-			const pending = requests().get(toolCallId);
-			if (pending) {
-				// An unscoped caller reused an outstanding id. Neither approval
-				// can be associated reliably until both calls have ended.
-				pending.ambiguous = true;
-				pending.active++;
-			} else {
-				requests().set(toolCallId, { retry: args?.retry == null ? undefined : retryFields(args.retry), active: 1 });
-			}
-		});
-		pi.on("tool_execution_end", ({ toolName, toolCallId }) => {
-			if (toolName !== "edit") return;
-			const pending = requests().get(toolCallId);
-			if (pending && --pending.active === 0) requests().delete(toolCallId);
-		});
-	}
 	const parameters = Type.Object({
 		path: builtin.parameters.properties.path,
 		edits: Type.Optional(Type.Array(replacement, { description: "Non-overlapping replacements, all matched against the original file." })),
@@ -542,13 +517,7 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 			const retryId = args.retry?.id;
 			const absolute = resolveFilePath(path, ctx.cwd);
 			validateWritePath(absolute);
-			const request = requests().get(id);
-			// A bare definition can do a plain exact edit without Pi's events.
-			// Code Mode always goes through Pi and must have an approval record.
-			if (request?.ambiguous || (!request && scriptEdits.getStore())) {
-				throw new Error("Cannot identify the approved edit. Submit it again. This call made no changes.");
-			}
-			if (!isDeepStrictEqual(request?.retry, args.retry)) {
+			if (!isDeepStrictEqual(seen?.approval(id), args.retry)) {
 				throw new Error("Invalid retry. The request changed during approval. This call made no changes.");
 			}
 			if (args.retry) {

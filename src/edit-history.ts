@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { ExtensionAPI, ToolExecutionEndEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Edit } from "./edit.ts";
 import { lruSet } from "./utils.ts";
 
@@ -12,15 +12,31 @@ function digest(bytes: Uint8Array) {
 type Page = { path: string; start: number; end: number; hash: string };
 type ReadValue = string | { atLine: number; oldText: string };
 
+type PendingRead = { page: Page; text: string; value: ReadValue };
+type FileCall = { owner: EditHistory; retry?: unknown; read?: PendingRead; active: number; ambiguous?: boolean };
+export const retryFields = (input: object) => Object.fromEntries(Object.entries(input).filter(([, value]) => value != null));
+
 // Pi restarts nested call numbering when Code Mode returns a background
-// handle. Give each script edit its own approval scope across async hooks.
-export type EditRequest = { retry: unknown; active: number; ambiguous?: boolean };
-export const scriptEdits = new AsyncLocalStorage<Map<string, EditRequest>>();
+// handle. Keep each script call's identity independent of the hook payload.
+const scriptCalls = new AsyncLocalStorage<Map<string, FileCall>>();
+export function runScriptCall<T>(name: string, run: () => T): T {
+	return name === "read" || name === "edit" ? scriptCalls.run(new Map(), run) : run();
+}
 
 export class EditHistory {
-	private readonly pending = new WeakMap<object, { id: string; page: Page; text: string; value: ReadValue; direct?: boolean }>();
 	private readonly windows = new Map<string, Page>();
 	private readonly drafts = new Map<string, { path: string; hash: string; index: number; batch: string }>();
+
+	constructor(private readonly calls: () => Map<string, FileCall>) {}
+
+	approval(id: string) {
+		const request = this.calls().get(id);
+		// A bare definition can do a plain exact edit without Pi's events.
+		if (request?.ambiguous || (!request && scriptCalls.getStore())) {
+			throw new Error("Cannot identify the approved edit. Submit it again. This call made no changes.");
+		}
+		return request?.retry;
+	}
 
 	saveDraft(path: string, bytes: Buffer, edits: Edit[], index: number): string | undefined {
 		if (edits.length < 2) return;
@@ -57,41 +73,15 @@ export class EditHistory {
 		}
 	}
 
-	// A detached Code Mode job can reuse a nested call id while the previous
-	// result is still in a hook. Each read owns a distinct text block.
-	stage(id: string, path: string, start: number, bytes: Uint8Array, block: { text: string }, value: ReadValue): void {
-		if (!bytes.length) return;
+	stage(id: string, path: string, start: number, bytes: Uint8Array, text: string, value: ReadValue): void {
+		const request = this.calls().get(id);
+		if (!bytes.length || request?.owner !== this || request.ambiguous) return;
 		const page = { path, start, end: start + bytes.length, hash: digest(bytes) };
-		this.pending.set(block, { id, page, text: block.text, value: typeof value === "string" ? value : { ...value } });
+		request.read = { page, text, value: typeof value === "string" ? value : { ...value } };
 	}
 
-	private remember(page: Page): void {
+	remember(page: Page): void {
 		lruSet(this.windows, JSON.stringify([page.path, page.start, page.end]), page, 512);
-	}
-
-	deliver({ toolCallId, result, isError, parentToolCallId }: ToolExecutionEndEvent): void {
-		const block = result?.content?.[0];
-		const pending = this.pending.get(block);
-		if (!pending) return;
-		this.pending.delete(block);
-		if (isError || pending.id !== toolCallId || block.type !== "text" || block.text !== pending.text ||
-			!isDeepStrictEqual(result.structuredContent, pending.value)) return;
-		// Nested calls return here. Direct results still pass through message_end.
-		if (parentToolCallId !== undefined) this.remember(pending.page);
-		else this.pending.set(block, { ...pending, direct: true });
-	}
-
-	finish({ toolResults }: TurnEndEvent): void {
-		for (const result of toolResults) {
-			if (result.toolName !== "read") continue;
-			const block = result.content[0];
-			const pending = this.pending.get(block);
-			if (!pending?.direct) continue;
-			this.pending.delete(block);
-			if (!result.isError && result.toolCallId === pending.id && block?.type === "text" && block.text === pending.text) {
-				this.remember(pending.page);
-			}
-		}
 	}
 
 	// A span may cross several reads, including overlapping windows. A gap
@@ -115,13 +105,46 @@ export class EditHistory {
 }
 
 export function editSession(pi: ExtensionAPI) {
-	let history = new EditHistory();
-	pi.on("tool_execution_end", event => {
-		if (event.toolName === "read") history.deliver(event);
+	const shared = new Map<string, FileCall>();
+	const calls = () => scriptCalls.getStore() ?? shared;
+	const direct = new Map<string, Pick<PendingRead, "page" | "text">>();
+	let history = new EditHistory(calls);
+	// Capture retry intent before tool_call hooks can modify Pi's validated copy.
+	pi.on("tool_execution_start", ({ toolName, toolCallId, args, parentToolCallId }) => {
+		if (toolName !== "read" && toolName !== "edit") return;
+		const pending = calls().get(toolCallId);
+		if (pending) {
+			pending.ambiguous = true;
+			pending.active++;
+			return;
+		}
+		const retry = toolName === "edit" && args?.retry != null ? retryFields(args.retry) : undefined;
+		const ambiguous = parentToolCallId === undefined && direct.delete(toolCallId);
+		calls().set(toolCallId, { owner: history, retry, active: 1, ambiguous });
 	});
-	pi.on("turn_end", event => history.finish(event));
-	// In-flight reads retain their own instance across a branch switch.
-	const reset = () => { history = new EditHistory(); };
+	pi.on("tool_execution_end", ({ toolName, toolCallId, result, isError, parentToolCallId }) => {
+		if (toolName !== "read" && toolName !== "edit") return;
+		const pending = calls().get(toolCallId);
+		if (!pending) return;
+		if (--pending.active === 0) calls().delete(toolCallId);
+		if (pending.ambiguous || pending.owner !== history || !pending.read || isError) return;
+		const { page, text, value } = pending.read;
+		const block = result.content?.[0];
+		if (block?.type !== "text" || block.text !== text || !isDeepStrictEqual(result.structuredContent, value)) return;
+		// Nested calls return here. Direct messages can still be replaced by message_end.
+		if (parentToolCallId !== undefined) history.remember(page);
+		else direct.set(toolCallId, { page, text });
+	});
+	pi.on("turn_end", ({ toolResults }) => {
+		for (const result of toolResults) {
+			if (result.toolName !== "read" || result.isError) continue;
+			const read = direct.get(result.toolCallId);
+			const block = result.content[0];
+			if (read && block?.type === "text" && block.text === read.text) history.remember(read.page);
+		}
+		direct.clear();
+	});
+	const reset = () => { direct.clear(); history = new EditHistory(calls); };
 	pi.on("session_start", reset);
 	pi.on("session_tree", reset);
 	pi.on("session_compact", reset);

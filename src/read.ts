@@ -281,7 +281,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				if (truncation?.truncated || truncation?.firstLineExceedsLimit) throw editLimitError();
 				const block = editBlock(raw, line, args.path);
 				const part = { type: "text" as const, text: JSON.stringify(block) };
-				seen?.stage(id, sourcePath, sampleStart, raw, part, block);
+				seen?.stage(id, sourcePath, sampleStart, raw, part.text, block);
 				return { ...result, content: [part], structuredContent: block };
 			}
 			if (!bytes) return { ...result, content: [{ type: "text", text: "[Empty file: 0 bytes]" }], structuredContent: "" };
@@ -334,7 +334,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				displayText += notice;
 			}
 			const part = { type: "text" as const, text: displayText };
-			if (!truncation?.firstLineExceedsLimit && valid) seen?.stage(id, sourcePath, sampleStart, visible, part, structuredText);
+			if (!truncation?.firstLineExceedsLimit && valid) seen?.stage(id, sourcePath, sampleStart, visible, part.text, structuredText);
 			return { ...result, content: [part], structuredContent: structuredText };
 		},
 	});

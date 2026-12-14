@@ -1,6 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentToolResult, AgentToolUpdateCallback, CodemodeToolDetails, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
-import { scriptEdits } from "../edit-history.ts";
+import { runScriptCall } from "../edit-history.ts";
 import { compactArgumentError } from "../tool-diagnostics.ts";
 import { searchDescription } from "../tool-discovery.ts";
 import { addUsage } from "../utils.ts";
@@ -188,7 +188,7 @@ export function discoveryContext(
 					options?.onUpdate?.(partial);
 				},
 			});
-			const outcome = await (name === "edit" ? scriptEdits.run(new Map(), run) : run());
+			const outcome = await runScriptCall(name, run);
 			call.id = outcome.toolCall?.id;
 			const { result, isError } = outcome;
 			// If this nested call finished after its originating parent call detached (or started while detached),

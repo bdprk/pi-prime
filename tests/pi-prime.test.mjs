@@ -207,9 +207,12 @@ test('background Code Mode does not mix reads or retry approvals when Pi reuses 
         await holdSecond();
       }
     });
-    pi.on('tool_result', async ({ toolName, input }) => {
+    pi.on('tool_result', async ({ toolName, input, content, structuredContent }) => {
       if (toolName !== 'read') return;
-      if (input.path === 'copy.txt') await entered.promise;
+      if (input.path === 'copy.txt') {
+        await entered.promise;
+        return structuredClone({ content, structuredContent });
+      }
       if (input.path === 'hidden.txt') {
         await holdSecond();
         return { isError: true, content: [{ type: 'text', text: 'denied' }] };
@@ -262,6 +265,24 @@ test('background Code Mode does not mix reads or retry approvals when Pi reuses 
   assert.equal((await replace('copy.txt')).isError, false);
   assert.equal((await replace('hidden.txt')).isError, true);
   assert.equal(await readFile(join(cwd, 'hidden.txt'), 'utf8'), original);
+});
+
+test('lossless copies of direct and nested read results retain their coverage', async t => {
+  const { ctx, cwd, path, original } = await fileSession(t, pi => {
+    pi.on('tool_result', ({ toolName, content, structuredContent }) => {
+      if (toolName === 'read') return structuredClone({ content, structuredContent });
+    });
+    pi.on('message_end', ({ message }) => {
+      if (message.role === 'toolResult') return { message: structuredClone(message) };
+    });
+  });
+  await writeFile(join(cwd, 'nested.txt'), original);
+  assert.equal((await ctx.executeTool('read', { path: 'nested.txt', forEdit: true })).isError, false);
+  for (const file of [path, 'nested.txt']) {
+    const result = await ctx.executeTool('edit', { path: file, edits: [{ oldText: 'first', through: 'last', newText: 'short' }] });
+    assert.equal(result.isError, false, file);
+    assert.equal(await readFile(join(cwd, file), 'utf8'), 'short\n');
+  }
 });
 
 test('direct reads must survive message_end before authorizing a span', async t => {
