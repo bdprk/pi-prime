@@ -151,7 +151,7 @@ test("constraint pages use branch checkpoints, enforce exclusive modes and prese
 	assert.match(textOf(await call({ constraints: true })), /No separate user instructions were saved\.$/);
 	for (const args of [{ entryId: "id" }, { query: "term" }, { role: "user" }]) {
 		await assert.rejects(call({ ...args, constraints: true }), {
-			message: "Use {entryId, offset?}, {query, role?, offset?}, or {constraints:true, offset?}.",
+			message: "Use {entryId, offset?}, {query, role?, offset?}, {toolName, isError?, offset?}, or {constraints:true, offset?}.",
 		});
 	}
 	const kept = session.appendMessage({ role: "user", content: "Continue", timestamp: 0 });
@@ -238,6 +238,116 @@ test("live keyword search ignores its own call and spends a short question's spa
 	assert.match(textOf(result), /Use the existing token stream/);
 	assert.match(textOf(await run({ entryId: inflight })), /session_recall/);
 	assert.match(textOf(await run({ query, role: "compaction" })), /proposal/);
+});
+
+test("a search inside codemode cannot find itself or follow an earlier search's pagination", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const call = (args: Record<string, unknown>) => tool.execute("batch/2", args, undefined, undefined, { sessionManager: session } as never);
+	const expected = [];
+	for (let i = 0; i < 6; i++) {
+		expected.push(session.appendMessage({ role: "toolResult", toolName: "edit", toolCallId: `edit-${i}`, isError: i === 5,
+			content: [{ type: "text", text: i === 5 ? "No exact match." : "Applied." }], timestamp: i }));
+	}
+	const query = { role: "toolResult", query: "[edit]" };
+	const first = textOf(await call(query));
+	assert.match(first, /More results: .*offset=5/);
+	const copy = session.appendMessage({ role: "toolResult", toolName: "codemode", toolCallId: "previous", isError: false,
+		nestedCalls: { complete: true, calls: [{ id: "previous/1", name: "session_recall", arguments: query, status: "ok" }] },
+		content: [{ type: "text", text: first }], timestamp: 7 });
+	session.appendMessage({ role: "toolResult", toolName: "session_recall", toolCallId: "direct", isError: false,
+		content: [{ type: "text", text: first }], timestamp: 8 });
+	const live = session.appendMessage({
+		role: "assistant", api: "openai-completions", provider: "offline", model: "test", stopReason: "toolUse",
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+		content: [{ type: "toolCall", id: "batch", name: "codemode", arguments: { code: 'text(await tools.session_recall({ query: "Applied" }))' } }],
+		timestamp: 9,
+	});
+	assert.doesNotMatch(textOf(await call({ query: "Applied" })), /tools\.session_recall/);
+	const page = await call({ ...query, offset: 5 });
+	assert.deepEqual(page.details, { matches: 6, entries: [expected[5]], nextOffset: undefined });
+	assert.match(textOf(page), /No exact match/);
+	assert.doesNotMatch(textOf(page), /More results:/);
+	assert.match(textOf(await call({ entryId: copy })), /More results:/);
+	assert.match(textOf(await call({ entryId: live })), /tools\.session_recall/);
+});
+
+test("tool filters use the same call's recorded name and outcome, including visible nested calls", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const call = (args: Record<string, unknown>) => tool.execute("now", args, undefined, undefined, { sessionManager: session } as never);
+	session.appendMessage({ role: "user", content: "[edit] [error] copied into a question.", timestamp: 0 });
+	const failure = session.appendMessage({ role: "toolResult", toolName: "edit", toolCallId: "edit-1", isError: true,
+		content: [{ type: "text", text: "Ambiguous original." }], timestamp: 1 });
+	const mixed = session.appendMessage({ role: "toolResult", toolName: "codemode", toolCallId: "batch", isError: true,
+		content: [{ type: "text", text: "Includes [edit] [error] quoted by a lookup." }], timestamp: 2,
+		nestedCalls: { complete: true, calls: [
+			{ id: "batch/1", name: "session_recall", status: "ok" },
+			{ id: "batch/2", name: "edit", status: "ok" },
+			{ id: "batch/3", name: "read", status: "error", error: "Read failed" },
+		] } });
+	const nested = session.appendMessage({ role: "toolResult", toolName: "codemode", toolCallId: "other", isError: false,
+		content: [{ type: "text", text: "Caught and handled." }], timestamp: 3,
+		nestedCalls: { complete: false, calls: [
+			{ id: "other/1", name: "edit", status: "error", error: "Unavailable" },
+			{ id: "other/2", name: "edit", status: "unfinished" },
+		] } });
+	const entries = async (args: Record<string, unknown>) => (await call(args)).details as { entries: string[] };
+	const failures = { toolName: "edit", isError: true };
+	assert.deepEqual((await entries(failures)).entries, [failure, nested]);
+	assert.deepEqual((await entries({ ...failures, isError: false })).entries, [mixed]);
+	assert.deepEqual((await entries({ toolName: "read", isError: true })).entries, [mixed]);
+	assert.deepEqual((await entries({ ...failures, role: "toolResult", query: "Ambiguous" })).entries, [failure]);
+	assert.deepEqual((await entries({ isError: true })).entries, [failure, mixed, nested]);
+	assert.deepEqual((await entries({ toolName: "edit" })).entries, [failure, mixed, nested]);
+	await assert.rejects(call({ ...failures, role: "user" }), /toolResult/);
+	await assert.rejects(call({ toolName: " " }), /toolName/);
+	await assert.rejects(call({ ...failures, entryId: failure }), /entryId/);
+	await assert.rejects(call({ ...failures, ref: 1 }), /ref/);
+	await assert.rejects(call({ ...failures, constraints: true }), /constraints/);
+	session.appendContextEdit(nested, { content: "Redacted" });
+	session.appendContextEdit(failure, null);
+	assert.deepEqual((await entries(failures)).entries, []);
+	assert.doesNotMatch(textOf(await call({ isError: true })), /Unavailable|Ambiguous/);
+});
+
+test("filtered pages pack complete receipts, identify clipping and hide obsolete cursors only in search", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const call = (args: Record<string, unknown>) => tool.execute("now", args, undefined, undefined, { sessionManager: session } as never);
+	const ids: string[] = [];
+	for (let i = 0; i < 9; i++) {
+		ids.push(session.appendMessage({ role: "toolResult", toolName: "read", toolCallId: `read-${i}`, isError: true,
+			content: [{ type: "text", text: `File ${i} not found.` }], timestamp: i }));
+	}
+	const filter = { toolName: "read", isError: true };
+	const full = await call(filter);
+	assert.deepEqual(full.details, { matches: 9, entries: ids, nextOffset: undefined });
+	assert.match(textOf(full), /Full visible text shown/);
+	assert.doesNotMatch(textOf(full), /More results:|Read entryId/);
+
+	const long = session.appendMessage({ role: "toolResult", toolName: "read", toolCallId: "large", isError: true,
+		content: [{ type: "text", text: "x".repeat(6000) }], timestamp: 10 });
+	const page = await call(filter);
+	assert.deepEqual(page.details, { matches: 10, entries: ids, nextOffset: 9 });
+	assert.match(textOf(page), /More results: .*offset=9\.$/);
+	const last = await call({ ...filter, offset: 9 });
+	assert.deepEqual(last.details, { matches: 10, entries: [long], nextOffset: undefined });
+	assert.match(textOf(last), /Read entryId for the full visible text/);
+	assert.ok(textOf(last).length < 6000);
+
+	const mixed = session.appendMessage({ role: "toolResult", toolName: "codemode", toolCallId: "multi", isError: false,
+		content: [{ type: "text", text: "Original computation.\n" + textOf(page) }], timestamp: 11,
+		nestedCalls: { complete: true, calls: [
+			{ id: "multi/1", name: "session_recall", status: "ok" },
+			{ id: "multi/2", name: "edit", status: "error", error: "No match." },
+			{ id: "multi/3", name: "edit", status: "error", error: "Read again." },
+		] } });
+	const found = textOf(await call({ toolName: "edit", isError: true }));
+	assert.match(found, /matching nested calls: 2/);
+	assert.match(found, /Original computation/);
+	assert.doesNotMatch(found, /More results:|offset=9/);
+	assert.match(textOf(await call({ entryId: mixed })), /More results: .*offset=9\.$/);
 });
 
 test("malformed checkpoints cannot retarget a number, cite a retained turn or revive a lookup copy", async () => {

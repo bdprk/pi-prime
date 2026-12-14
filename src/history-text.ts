@@ -5,7 +5,7 @@ import { convertToLlm, sessionEntryToContextMessages, type ContextEditEntry, typ
 // Share this representation between compaction and exact history retrieval.
 export function toolResultText(message: ToolResultMessage): string {
 	const nested = message.nestedCalls;
-	const lines = [`[${message.toolName}${message.isError ? "; error" : ""}]`];
+	const lines = [`[${message.toolName}]${message.isError ? " [error]" : ""}`];
 	if (nested) {
 		lines.push(nested.complete ? "[nested calls]" : "[nested calls; partial record]");
 		nested.calls.forEach(call => {
@@ -23,8 +23,13 @@ export function toolResultText(message: ToolResultMessage): string {
 type HistoryRow = { id: string; editId?: string; derived: boolean; timestamp: string; role: string; text: string };
 
 export function isRecallMessage(message: ReturnType<typeof sessionEntryToContextMessages>[number]): boolean {
-	return message.role === "toolResult" && message.toolName === "session_recall"
-		|| message.role === "assistant" && message.content.some(block => block.type === "toolCall" && block.name === "session_recall");
+	if (message.role === "toolResult") {
+		const nested = message.nestedCalls;
+		// A batch that also did independent work can contain original evidence.
+		return message.toolName === "session_recall" || !!nested?.complete && nested.calls.length > 0
+			&& nested.calls.every(call => call.name === "session_recall");
+	}
+	return message.role === "assistant" && message.content.some(block => block.type === "toolCall" && block.name === "session_recall");
 }
 
 export function contextEdits(entries: SessionEntry[]) {

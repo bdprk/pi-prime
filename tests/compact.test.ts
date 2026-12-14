@@ -161,7 +161,7 @@ test("the active model combines split history in one lean handoff and carries fi
 	assert.ok(!("samplingParams" in call.options));
 	assert.deepEqual(call.payload(), {});
 	for (const text of ["Earlier goal", "Fix compaction", "<active-turn-prefix>", "This turn continues in the retained messages",
-		"Keep the current approach.", "COMMAND START", "COMMAND END", "exec_command; error", "Middle evidence", "FAIL: latest assertion", input.customInstructions!]) {
+		"Keep the current approach.", "COMMAND START", "COMMAND END", "[exec_command] [error]", "Middle evidence", "FAIL: latest assertion", input.customInstructions!]) {
 		assert.ok(call.source.includes(text), text);
 	}
 	assert.doesNotMatch(call.source, /archive\/read-|<read-files>|<modified-files>|<compaction-source>|old pointer/);

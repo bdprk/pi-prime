@@ -167,6 +167,8 @@ Pi's usual thresholds decide when compaction runs. By default `pi-prime` uses th
 
 Set `provider` and `model` together (`thinking`: `off` | `minimal` | `low` | `medium` | `high` | `xhigh` | `max`). Optional fields: `serviceTier` (e.g. `"ultrafast"`, `"flex"`), `openRouterRouting` (e.g. `{"zdr":true}`), or `"enabled": false` to revert to Pi's native compactor.
 
+After compaction, `session_recall({toolName: "edit", isError: true})` finds failed edits without relying on log wording. You can also filter by tool or outcome alone. Results count visible receipts on this branch. A single receipt can contain multiple matching nested calls. Pi records their status but may omit arguments or output. Use the returned offset to continue and `entryId` to open a receipt.
+
 On this branch, add `"experiment": "references"` to let the compactor cite original entries while writing the handoff. With `session_recall` available, `[@3]` opens on demand with `session_recall({ref: 3})`. Long Markdown requests can link directly to a section. Citations store locations in the session and keep their numbers on the current branch. If the source changes, search for the updated text with `session_recall({query: "parser", role: "user"})`. Omit `experiment` for the standard handoff.
 
 </details>
