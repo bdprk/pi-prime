@@ -34,6 +34,25 @@ test("long JSON stays parseable when the Windows terminal scrolls at a soft wrap
   assert.equal(result.output, content);
 });
 
+test("Windows terminal keeps split JSON intact across a pause and repeated polls", { skip: !windows }, async t => {
+  const runtime = new TerminalRuntime();
+  t.after(() => runtime.dispose());
+  const row = JSON.stringify({ id: "a".repeat(155) }) + "\n";
+  const logs = "log\n".repeat(35);
+  for (const cut of [119, 120]) {
+    const cmd = node("process.stdout.write(" + JSON.stringify(logs + row.slice(0, cut)) +
+      "); setTimeout(() => process.stdout.write(" + JSON.stringify(row.slice(cut)) + "), 150)");
+    let result = await runtime.exec({ cwd, tty: true, yield_time_ms: 0, cmd });
+    let text = result.output;
+    while (result.session_id !== undefined) {
+      result = await runtime.write({ session_id: result.session_id, chars: "", yield_time_ms: 50 });
+      text += result.output;
+    }
+    assert.equal(result.exit_code, 0);
+    assert.equal(text, logs + row);
+  }
+});
+
 test("zero-yield exit waits for a second poll to drain the final bytes", async t => {
   const runtime = new TerminalRuntime();
   t.after(() => runtime.dispose());

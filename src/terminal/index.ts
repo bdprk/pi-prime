@@ -148,7 +148,7 @@ export default function betterTerminal(pi: ExtensionAPI): void {
         "- File operations: quote paths and use -- before path arguments when supported.",
       ]).join("\n") }),
       workdir: Type.Optional(Type.String({ description: "Working directory; defaults to the current project directory. Relative workdir values resolve from that directory." })),
-      tty: Type.Optional(Type.Boolean({ description: "Set true for an interactive program that needs keystrokes or a terminal. The default runs with stdin closed." })),
+      tty: Type.Optional(Type.Boolean({ description: "Use a terminal for interactive programs. Its display can add spaces or wrap lines. For machine-readable output, keep the default pipe with stdin closed." })),
       yield_time_ms: waitTime("Default up to 10000 ms; with tty=true the default returns after a quiet output burst. Set a longer wait for long-running commands or to collect multiple output bursts. Use 0 to return promptly."),
       max_output_tokens: budget,
     }, { additionalProperties: false }),

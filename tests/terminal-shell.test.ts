@@ -286,6 +286,20 @@ test("ConPTY joins only verified right-edge replays at scroll, including wide ce
   assert.equal(cleared.text, "a".repeat(118) + "\n");
 });
 
+test("ConPTY removes end-of-line clearing and joins a soft wrap across separate polls", () => {
+  const first = new OutputBuffer(2048, true);
+  first.append(Buffer.from("a".repeat(114) + "      \x1b[30;115H\x1b[?25h"));
+  assert.equal(first.text, "a".repeat(114));
+  const second = new OutputBuffer(2048, true, first.text.slice(-2));
+  second.append(Buffer.from("12345X"));
+  const third = new OutputBuffer(2048, true, second.text.slice(-2));
+  third.append(Buffer.from("\r\n\x1b[29;120HXYZ\r\n"));
+  assert.equal(first.text + second.text + third.text, "a".repeat(114) + "12345XYZ\n");
+  const realSpaces = new OutputBuffer(2048, true);
+  realSpaces.append(Buffer.from("a".repeat(116) + "    \x1b[30;119Hmore"));
+  assert.equal(realSpaces.text, "a".repeat(116) + "  more");
+});
+
 test("progress redraws fit the output budget before head/tail truncation", () => {
   const raw = Buffer.from(Array.from({ length: 2000 }, (_, i) =>
     `\rDownloading ${i + 1}/2000 [${Math.floor((i + 1) / 20)}%]`).join("") + "\nDONE\n");

@@ -73,23 +73,31 @@ export function stripTerminalControls(text: string): string {
 const PTY_COLUMNS = 120;
 const PTY_ROWS = 30;
 
-function joinConPtyWraps(text: string): string {
+function normalizeConPty(text: string, previous: string): string {
+  text = text.replace(/\x1b\[(?:\?25[hl]|[\d;:]*m)/g, "");
+  // ConPTY clears the unused end of the bottom row with spaces and
+  // positions the cursor back where the next write will continue.
+  text = text.replace(/(?<! ) +\x1b\[(\d{1,2});(\d{1,3})[Hf]/g, (match, row, column) => {
+    const clear = PTY_COLUMNS + 1 - Number(column);
+    const blanks = match.indexOf("\x1b");
+    return Number(row) === PTY_ROWS && clear > 0 && clear <= blanks ? match.slice(0, blanks - clear) : match;
+  });
   // On scroll, ConPTY sends CRLF, returns to the right edge of the
   // penultimate row and repaints its final cell to force a soft wrap.
   // Only join a verified replay. A real newline followed by the same
   // character, or a cursor motion elsewhere, must keep both characters.
-  return text.replace(/\x1b\[(?:\?25[hl]|[\d;:]*m)/g, "").replace(
+  return (previous + text).replace(
     /([^\r\n])\r\n\x1b\[(\d{1,2});(\d{1,3})[Hf]\1/gu,
     (match, cell, row, column) =>
       Number(row) === PTY_ROWS - 1 && Number(column) + visibleWidth(cell) === PTY_COLUMNS + 1 ? cell : match,
-  );
+  ).slice(previous.length);
 }
 
-export function plainText(text: string, conPty = false): string {
+export function plainText(text: string, conPty = false, previous = ""): string {
   // ConPTY also redraws via column-1 moves. Fold same-row updates while
   // preserving moves to other rows as log boundaries.
   text = text.replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/g, "");
-  if (conPty) text = joinConPtyWraps(text);
+  if (conPty) text = normalizeConPty(text, previous);
   // ConPTY encodes tabs as cursor motion, including an absolute column
   // for an indented new row. Never allocate padding from an arbitrary CSI.
   let padding = MAX_OUTPUT_BYTES;
@@ -120,12 +128,6 @@ export function plainText(text: string, conPty = false): string {
       output += row === outputRow ? "\r" : "\n".repeat(Math.min(PTY_ROWS, Math.max(1, (row ?? 1) - (outputRow ?? 1))));
     }
     if (indent && !plain.startsWith("\n")) output += gap(indent);
-    else if (conPty && row === PTY_ROWS && indent && indent < PTY_COLUMNS - 1) {
-      // A short final row can be cleared with spaces, followed by a
-      // move back to the true end of the text before the line feed.
-      const clear = PTY_COLUMNS - indent;
-      if (output.endsWith(" ".repeat(clear))) output = output.slice(0, -clear);
-    }
     indent = 0;
     output += plain;
     if (row !== undefined) row += plain.split("\n").length - 1;
@@ -150,10 +152,12 @@ export class OutputBuffer {
 
   readonly maxBytes: number;
   private readonly conPty: boolean;
+  private readonly previous: string;
 
-  constructor(maxBytes: number, conPty = false) {
+  constructor(maxBytes: number, conPty = false, previous = "") {
     this.maxBytes = maxBytes;
     this.conPty = conPty;
+    this.previous = previous;
   }
 
   append(bytes: Buffer): void {
@@ -232,8 +236,8 @@ export class OutputBuffer {
 
   get text(): string {
     if (this.maxBytes === 0) return "";
-    if (!this.truncated) return plainText(Buffer.concat([this.head, this.tail]).toString("utf8"), this.conPty);
-    let head = plainText(utf8(this.head, false, true), this.conPty);
+    if (!this.truncated) return plainText(Buffer.concat([this.head, this.tail]).toString("utf8"), this.conPty, this.previous);
+    let head = plainText(utf8(this.head, false, true), this.conPty, this.previous);
     let tail = plainText(utf8(this.tail, true, false), this.conPty);
     const headBreak = head.lastIndexOf("\n");
     const tailBreak = tail.indexOf("\n");

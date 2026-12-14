@@ -117,6 +117,8 @@ interface Session {
   pendingInterrupts: number;
   lastUsed: number;
   deliveredBytes: number;
+  /** A soft wrap can replay the last code point returned by a previous poll. */
+  conPtyTail?: string;
   exitCode: number | null;
   exitDeadline?: number;
   terminationReason?: "ctrl_c";
@@ -485,9 +487,11 @@ export class TerminalRuntime {
     },
   ): Promise<TerminalOutput> {
     const { settleOutput, polling, interruptSent, update } = options;
+    const conPty = session.tty && process.platform === "win32";
     const output = new OutputBuffer(
       Math.min(MAX_OUTPUT_BYTES, (maxTokens ?? DEFAULT_OUTPUT_TOKENS) * 4),
-      session.tty && process.platform === "win32",
+      conPty,
+      session.conPtyTail,
     );
     const deadline = performance.now() + yieldMs;
     let quietDeadline: number | undefined;
@@ -554,6 +558,9 @@ export class TerminalRuntime {
         outputClosed,
       });
       const completed = result({ exitCode, cancelled, final: true });
+      if (conPty && completed.output) {
+        session.conPtyTail = completed.output.slice(-2);
+      }
       session.deliveredBytes += output.originalBytes;
       if (folded) modelDisplays.set(completed, folded);
       return completed;
