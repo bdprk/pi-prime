@@ -153,6 +153,16 @@ test("single edits, oversized batches and evicted drafts don't retain retry stat
 	assert.equal(await f.read(), "a\nb\n");
 });
 
+test("a misplaced through never degrades to replacing just the opening", async t => {
+	const file = "start\nbody\nend\n";
+	const f = await observedFile(t, file);
+	const item = { oldText: "start", newText: "short" };
+	for (const args of [{ ...item, through: "end" }, { edits: [item], through: "end" }]) {
+		await assert.rejects(f.run("edit", f.prepare(args)), /through inside.*made no changes/);
+		assert.equal(await f.read(), file);
+	}
+});
+
 test("through joins overlapping reads without showing markers or changing any other bytes", async t => {
 	const initial = "\uFEFF首😀\r\nstart()\r\none\nmiddle\r\ntwo\nfinish()\r\ntail";
 	const f = await observedFile(t, initial);

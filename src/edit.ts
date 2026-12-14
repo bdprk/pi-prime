@@ -509,7 +509,9 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 			return builtin.renderResult!(result, options, theme, { ...ctx, args });
 		},
 		async execute(_id, args, signal, _onUpdate, ctx) {
-			if ("atLine" in args) throw new Error("Put atLine inside the corresponding edits[] item. This call made no changes.");
+			for (const key of ["atLine", "through"]) {
+				if (key in args) throw new Error(`Put ${key} inside the corresponding edits[] item. This call made no changes.`);
+			}
 			let { path, edits } = args;
 			const seen = history?.();
 			const retryId = args.retry?.id;
