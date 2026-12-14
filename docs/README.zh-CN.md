@@ -101,7 +101,7 @@ pi install npm:pi-prime
 await tools.edit({ path: "config.ini", edits: [{ oldText: "[legacy]\n", through: "# end legacy\n", newText: "" }] })
 ```
 
-pi-prime 在内存中保留有限数量的近期读取指纹。漏读、原文有变化、切换会话分支或压缩后，按提示重读相应范围即可。短文本仍可直接精确替换，无需事先读取。
+pi-prime 在内存中保留有限数量的近期读取指纹。只有 Pi 在插件处理后成功交付原始文本和结构化结果，才会记录已读范围。漏读、原文有变化、切换会话分支或压缩后，按提示重读相应范围即可。短文本仍可直接精确替换，无需事先读取。
 
 开启 `forEdit: true` 后，`read` 返回 `{ atLine, oldText }`，不含分页提示。下面的代码只替换第 80 到 199 行里的 `legacyApi`，其他位置的同名文本保持不变。
 

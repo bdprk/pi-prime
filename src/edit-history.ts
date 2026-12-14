@@ -59,7 +59,7 @@ export class EditHistory {
 		lruSet(this.pending, id, { page, text, value: typeof value === "string" ? value : { ...value } }, 512);
 	}
 
-	deliver({ toolCallId, parentToolCallId, result, isError }: ToolExecutionEndEvent): void {
+	deliver({ toolCallId, result, isError }: ToolExecutionEndEvent): void {
 		const pending = this.pending.get(toolCallId);
 		this.pending.delete(toolCallId);
 		if (!pending || isError) return;
@@ -67,7 +67,7 @@ export class EditHistory {
 		const block = result.content?.[0];
 		if (block?.type !== "text" || block.text !== text) return;
 		// Nested callers such as Code Mode receive the structured value.
-		if (parentToolCallId !== undefined && !isDeepStrictEqual(result.structuredContent, value)) return;
+		if (!isDeepStrictEqual(result.structuredContent, value)) return;
 		lruSet(this.windows, JSON.stringify([page.path, page.start, page.end]), page, 512);
 	}
 

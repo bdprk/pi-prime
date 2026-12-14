@@ -101,7 +101,7 @@ Once `read` has covered a block, `edit` can replace it from the exact opening `o
 await tools.edit({ path: "config.ini", edits: [{ oldText: "[legacy]\n", through: "# end legacy\n", newText: "" }] })
 ```
 
-Pi-prime keeps a bounded set of fingerprints of recent reads in memory. If the reads have gaps, their bytes changed, or the session switched branches or compacted, read the indicated range again. Short literal edits need no previous read.
+Pi-prime keeps a bounded set of fingerprints of recent reads in memory. A read counts only when Pi delivers the original text and structured value after the extension hooks run. If the reads have gaps, their bytes changed, or the session switched branches or compacted, read the indicated range again. Short literal edits need no previous read.
 
 With `forEdit: true`, `read` returns `{ atLine, oldText }` without paging notices. This example changes only lines 80–199, even if the same text appears elsewhere.
 

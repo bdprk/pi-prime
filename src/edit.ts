@@ -562,24 +562,25 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 					await handle.close();
 				}
 				// A queued edit may outlive its session branch or a compaction.
+				const active = history?.() === seen ? seen : undefined;
 				const hasSpan = edits.some(e => e.through !== undefined);
-				if (hasSpan && history?.() !== seen) {
+				if (hasSpan && !active) {
 					throw new Error("The read history expired. Read the span again. This call made no changes.");
 				}
 				if (retryId !== undefined) {
-					if (!seen || history?.() !== seen) throw new Error("The retry expired. This call made no changes.");
-					seen.consume(retryId, bytes);
+					if (!active) throw new Error("The retry expired. This call made no changes.");
+					active.consume(retryId, bytes);
 				}
 				let before: string, after: string;
 				const bom = bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? "\uFEFF" : "";
 				try {
 					before = decodeUtf8Text(bytes, path).slice(bom.length);
-					const covered = hasSpan ? seen?.coverage(absolute, bytes) : undefined;
+					const covered = hasSpan ? active?.coverage(absolute, bytes) : undefined;
 					after = replaceExact(before, edits, path, !!bom, covered);
 				} catch (error) {
 					let hint = "";
-					if (error instanceof MatchError && history?.() === seen) {
-						const id = seen?.saveDraft(absolute, bytes, edits, error.index);
+					if (error instanceof MatchError) {
+						const id = active?.saveDraft(absolute, bytes, edits, error.index);
 						if (id) hint = `Retry edits[${error.index}] with the same path and retry:{"id":"${id}"} plus changed fields inside retry. Omit edits. All ${edits.length} replacements will be rechecked.\n`;
 					}
 					throw new Error(`${hint}${(error as Error).message} This call made no changes.`, { cause: error });

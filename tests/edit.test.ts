@@ -50,7 +50,8 @@ async function observedFile(t: { after(fn: () => Promise<void>): void }, content
 		hooks.get("tool_execution_start")!({ toolName: name, toolCallId, args: input });
 		let result;
 		try {
-			return result = await tools.get(name)!.execute(toolCallId, input, undefined, undefined, f.ctx);
+			result = await tools.get(name)!.execute(toolCallId, input, undefined, undefined, f.ctx);
+			return result;
 		} finally {
 			hooks.get("tool_execution_end")!({ toolName: name, toolCallId, result, isError: !result });
 		}
