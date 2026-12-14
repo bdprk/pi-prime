@@ -144,7 +144,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
   }
 });
 
-async function fileSession(t, configure) {
+async function fileSession(t, configure, tools = ['read', 'edit']) {
   const cwd = await mkdtemp(join(tmpdir(), 'pi-prime-delivery-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const path = 'source.txt', original = 'first\nmiddle\nlast\n';
@@ -159,24 +159,110 @@ async function fileSession(t, configure) {
     extensionFactories: [configure],
   });
   await loader.reload();
-  const { session } = await createAgentSession({ cwd, agentDir: cwd, model, modelRuntime, tools: ['read', 'edit'],
+  const { session } = await createAgentSession({ cwd, agentDir: cwd, model, modelRuntime, tools,
     resourceLoader: loader, settingsManager, sessionManager: SessionManager.inMemory(cwd) });
   t.after(() => session.dispose());
   await session.bindExtensions({});
-  let attempt = 0;
+  let nextCall;
   session.agent.streamFunction = () => {
-    const stream = createAssistantMessageEventStream(), first = attempt++ === 0;
-    const reason = first ? 'toolUse' : 'stop';
+    const stream = createAssistantMessageEventStream(), call = nextCall;
+    nextCall = undefined;
+    const reason = call ? 'toolUse' : 'stop';
     stream.push({ type: 'done', reason, message: {
       role: 'assistant', api: model.api, provider: model.provider, model: model.id, timestamp: 0, stopReason: reason,
-      content: first ? [{ type: 'toolCall', id: 'direct-read', name: 'read', arguments: { path } }] : [{ type: 'text', text: 'done' }],
+      content: call ? [call] : [{ type: 'text', text: 'done' }],
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
     } });
     return stream;
   };
-  await session.prompt('Read source.txt.');
-  return { session, ctx: session.extensionRunner.createToolContext('nested', undefined), cwd, path, original };
+  const prompt = async (id, name, args) => {
+    nextCall = { type: 'toolCall', id, name, arguments: args };
+    await session.prompt('Run ' + name);
+    return session.messages.find(m => m.role === 'toolResult' && m.toolCallId === id);
+  };
+  await prompt('direct-read', 'read', { path });
+  return { session, ctx: session.extensionRunner.createToolContext('nested', undefined), cwd, path, original, prompt };
 }
+
+test('background Code Mode does not mix reads or retry approvals when Pi reuses nested ids', { timeout: 20000 }, async t => {
+  const detached = Promise.withResolvers(), entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let pending = 0;
+  const holdSecond = () => {
+    if (++pending === 3) entered.resolve();
+    return release.promise;
+  };
+  const ids = new Map();
+  const { session, ctx, cwd, prompt, original } = await fileSession(t, pi => {
+    pi.on('tool_call', async ({ toolName, input, toolCallId }) => {
+      ids.set(input.path, toolCallId);
+      if (input.path === 'gate.txt') await detached.promise;
+      if (input.path === 'release.txt') release.resolve();
+      if (toolName !== 'edit') return;
+      if (input.path.startsWith('previous')) {
+        await entered.promise;
+        return { block: true, reason: 'old request denied' };
+      }
+      if (input.retry) {
+        if (input.path === 'stale.txt') delete input.retry;
+        await holdSecond();
+      }
+    });
+    pi.on('tool_result', async ({ toolName, input }) => {
+      if (toolName !== 'read') return;
+      if (input.path === 'copy.txt') await entered.promise;
+      if (input.path === 'hidden.txt') {
+        await holdSecond();
+        return { isError: true, content: [{ type: 'text', text: 'denied' }] };
+      }
+    });
+  }, ['read', 'edit', 'codemode']);
+  t.after(async () => {
+    for (const gate of [detached, entered, release]) gate.resolve();
+    await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+  });
+  for (const file of ['copy.txt', 'hidden.txt', 'stale.txt', 'valid.txt', 'gate.txt', 'release.txt']) {
+    await writeFile(join(cwd, file), original);
+  }
+  const retry = async path => {
+    const fail = await ctx.executeTool('edit', { path, edits: [
+      { oldText: 'first', newText: 'before' }, { oldText: 'missing', newText: 'after' },
+    ] });
+    return { path, retry: { id: /"id":"([a-f0-9]+)"/.exec(fail.result.content[0].text)[1], oldText: 'last' } };
+  };
+  const stale = await retry('stale.txt'), valid = await retry('valid.txt');
+  const changed = 'first\nchanged\nlast\n';
+  await writeFile(join(cwd, 'stale.txt'), changed);
+
+  // Keep the first group in hooks until the parent returns its background handle.
+  // Pi starts a new nested scope at /1 while the first group still owns /1, /2, /3.
+  const code = [
+    '// @options: {"yield_time_ms": 1200}',
+    'const old = path => tools.edit({ path, edits: [{ oldText: "first", newText: "x" }] });',
+    'const first = Promise.allSettled([tools.read({path:"copy.txt"}), old("previous1"), old("previous2")]);',
+    'await tools.read({path:"gate.txt"});',
+    'const second = Promise.allSettled([tools.read({path:"hidden.txt"}), tools.edit(' + JSON.stringify(stale) + '), tools.edit(' + JSON.stringify(valid) + ')]);',
+    'await first;',
+    'await tools.read({path:"release.txt"});',
+    'text((await second).map(item => item.status));',
+  ].join('\n');
+  const response = await prompt('caller', 'codemode', { code });
+  const job = /job_id=(cm_\d+)/.exec(response.content[0].text)?.[1];
+  assert.ok(job, response.content[0].text);
+  detached.resolve();
+  await entered.promise;
+  const result = await prompt('collect', 'codemode', { code: '// @options: {"job_id":"' + job + '","yield_time_ms":5000}\n// wait' });
+  assert.equal(result.isError, false, JSON.stringify(result.content));
+  for (const [first, second] of [['copy.txt', 'hidden.txt'], ['previous1', 'stale.txt'], ['previous2', 'valid.txt']]) {
+    assert.ok(ids.has(first), first);
+    assert.equal(ids.get(first), ids.get(second), second);
+  }
+  assert.equal(await readFile(join(cwd, 'stale.txt'), 'utf8'), changed);
+  assert.equal(await readFile(join(cwd, 'valid.txt'), 'utf8'), 'before\nmiddle\nafter\n');
+  const replace = path => ctx.executeTool('edit', { path, edits: [{ oldText: 'first', through: 'last', newText: 'short' }] });
+  assert.equal((await replace('copy.txt')).isError, false);
+  assert.equal((await replace('hidden.txt')).isError, true);
+  assert.equal(await readFile(join(cwd, 'hidden.txt'), 'utf8'), original);
+});
 
 test('direct reads must survive message_end before authorizing a span', async t => {
   for (const policy of ['redact', 'deny', 'allow']) {

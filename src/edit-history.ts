@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ToolExecutionEndEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
@@ -10,6 +11,11 @@ function digest(bytes: Uint8Array) {
 
 type Page = { path: string; start: number; end: number; hash: string };
 type ReadValue = string | { atLine: number; oldText: string };
+
+// Pi restarts nested call numbering when Code Mode returns a background
+// handle. Give each script edit its own approval scope across async hooks.
+export type EditRequest = { retry: unknown; active: number; ambiguous?: boolean };
+export const scriptEdits = new AsyncLocalStorage<Map<string, EditRequest>>();
 
 export class EditHistory {
 	private readonly pending = new WeakMap<object, { id: string; page: Page; text: string; value: ReadValue; direct?: boolean }>();

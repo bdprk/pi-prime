@@ -1,5 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentToolResult, AgentToolUpdateCallback, CodemodeToolDetails, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { scriptEdits } from "../edit-history.ts";
 import { compactArgumentError } from "../tool-diagnostics.ts";
 import { searchDescription } from "../tool-discovery.ts";
 import { addUsage } from "../utils.ts";
@@ -175,7 +176,7 @@ export function discoveryContext(
 		const trackedSessions = name === "terminal_sessions" ? receipt.calls.flatMap(call => call.sessionId ?? []) : undefined;
 		receipt.calls.push(call);
 		try {
-			const outcome = await runCtx.executeTool(name, args, {
+			const run = () => runCtx.executeTool(name, args, {
 				...options,
 				onUpdate(partial) {
 					const terminal = recordTerminalResult(receipt, call, partial);
@@ -187,6 +188,7 @@ export function discoveryContext(
 					options?.onUpdate?.(partial);
 				},
 			});
+			const outcome = await (name === "edit" ? scriptEdits.run(new Map(), run) : run());
 			call.id = outcome.toolCall?.id;
 			const { result, isError } = outcome;
 			// If this nested call finished after its originating parent call detached (or started while detached),
