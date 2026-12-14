@@ -471,8 +471,21 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 	return parts.join("");
 }
 
+const retryFields = (input: object) => Object.fromEntries(Object.entries(input).filter(([, value]) => value != null));
+
 export default function edit(pi: ExtensionAPI, history?: () => EditHistory): void {
 	const builtin = createEditToolDefinition(process.cwd());
+	// Pi validates a copy, then lets tool_call hooks modify it. Capture the
+	// original retry before a hook can turn it into an ordinary edit.
+	const requests = new Map<string, unknown>();
+	if (history) {
+		pi.on("tool_execution_start", ({ toolName, toolCallId, args }) => {
+			if (toolName === "edit" && args?.retry != null) requests.set(toolCallId, retryFields(args.retry));
+		});
+		pi.on("tool_execution_end", ({ toolName, toolCallId }) => {
+			if (toolName === "edit") requests.delete(toolCallId);
+		});
+	}
 	const parameters = Type.Object({
 		path: builtin.parameters.properties.path,
 		edits: Type.Optional(Type.Array(replacement, { description: "Non-overlapping replacements, all matched against the original file." })),
@@ -489,7 +502,7 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 			if (Object.keys(args).some(key => key !== "path" && key !== "retry" && args[key] != null)) {
 				throw new Error("Pass only path and retry. Put changed fields inside retry. This call made no changes.");
 			}
-			const retry = Object.fromEntries(Object.entries(input.retry).filter(([, value]) => value != null));
+			const retry = retryFields(input.retry);
 			if (typeof args.path !== "string" || !Check(retrySchema, retry) || !history) {
 				throw new Error("Invalid retry. Supply the same path, the returned id and only changed replacement fields. This call made no changes.");
 			}
@@ -508,7 +521,7 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 			const args = { ...ctx.args, edits: ctx.args.edits ?? [] };
 			return builtin.renderResult!(result, options, theme, { ...ctx, args });
 		},
-		async execute(_id, args, signal, _onUpdate, ctx) {
+		async execute(id, args, signal, _onUpdate, ctx) {
 			for (const key of ["atLine", "through"]) {
 				if (key in args) throw new Error(`Put ${key} inside the corresponding edits[] item. This call made no changes.`);
 			}
@@ -517,9 +530,12 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 			const retryId = args.retry?.id;
 			const absolute = resolveFilePath(path, ctx.cwd);
 			validateWritePath(absolute);
+			if (!isDeepStrictEqual(requests.get(id), args.retry)) {
+				throw new Error("Invalid retry. The request changed during approval. This call made no changes.");
+			}
 			if (args.retry) {
 				const revised = Check(retrySchema, args.retry) && seen?.revise(args.retry, absolute);
-				if (!revised || (edits && !isDeepStrictEqual(edits, revised))) throw new Error("Invalid retry batch. This call made no changes.");
+				if (!revised || !isDeepStrictEqual(edits, revised)) throw new Error("Invalid retry batch. This call made no changes.");
 				edits = revised;
 			}
 			if (!edits?.length) throw new Error("Supply edits or retry. This call made no changes.");
@@ -562,7 +578,7 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 					after = replaceExact(before, edits, path, !!bom, covered);
 				} catch (error) {
 					let hint = "";
-					if (error instanceof MatchError) {
+					if (error instanceof MatchError && history?.() === seen) {
 						const id = seen?.saveDraft(absolute, bytes, edits, error.index);
 						if (id) hint = `Retry edits[${error.index}] with the same path and retry:{"id":"${id}"} plus changed fields inside retry. Omit edits. All ${edits.length} replacements will be rechecked.\n`;
 					}

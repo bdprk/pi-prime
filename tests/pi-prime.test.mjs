@@ -144,7 +144,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
   }
 });
 
-test('only reads actually delivered by Pi authorize a span, including nested reads', async t => {
+async function fileSession(t, configure) {
   const cwd = await mkdtemp(join(tmpdir(), 'pi-prime-delivery-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const path = 'source.txt', original = 'first\nmiddle\nlast\n';
@@ -153,18 +153,10 @@ test('only reads actually delivered by Pi authorize a span, including nested rea
   const model = modelRuntime.getModel('openai', 'gpt-4.1');
   await modelRuntime.setRuntimeApiKey(model.provider, 'offline');
   const settingsManager = SettingsManager.inMemory({});
-  let policy = 'deny';
   const loader = new DefaultResourceLoader({
     cwd, agentDir: cwd, settingsManager, additionalExtensionPaths: [packageRoot],
     noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-    extensionFactories: [pi => {
-      pi.on('tool_result', event => {
-        if (event.toolName !== 'read') return;
-        if (policy === 'deny') return { isError: true };
-        if (policy === 'redact') return { content: [{ type: 'text', text: 'REDACTED' }] };
-        if (policy === 'structured') return { structuredContent: { atLine: 1, oldText: 'REDACTED' } };
-      });
-    }],
+    extensionFactories: [configure],
   });
   await loader.reload();
   const { session } = await createAgentSession({ cwd, agentDir: cwd, model, modelRuntime, tools: ['read', 'edit'],
@@ -183,8 +175,20 @@ test('only reads actually delivered by Pi authorize a span, including nested rea
     return stream;
   };
   await session.prompt('Read source.txt.');
+  return { session, ctx: session.extensionRunner.createToolContext('nested', undefined), cwd, path, original };
+}
+
+test('only reads actually delivered by Pi authorize a span, including nested reads', async t => {
+  let policy = 'deny';
+  const { session, ctx, cwd, path, original } = await fileSession(t, pi => {
+    pi.on('tool_result', event => {
+      if (event.toolName !== 'read') return;
+      if (policy === 'deny') return { isError: true };
+      if (policy === 'redact') return { content: [{ type: 'text', text: 'REDACTED' }] };
+      if (policy === 'structured') return { structuredContent: { atLine: 1, oldText: 'REDACTED' } };
+    });
+  });
   assert.equal(session.messages.find(m => m.role === 'toolResult').isError, true);
-  const ctx = session.extensionRunner.createToolContext('nested', undefined);
   const replace = () => ctx.executeTool('edit', { path, edits: [{ oldText: 'first', through: 'last', newText: 'short' }] });
   for (policy of ['deny', 'redact', 'structured']) {
     if (policy !== 'deny') assert.equal((await ctx.executeTool('read', { path, forEdit: true })).isError, false);
@@ -195,6 +199,27 @@ test('only reads actually delivered by Pi authorize a span, including nested rea
   assert.equal((await ctx.executeTool('read', { path })).isError, false);
   assert.equal((await replace()).isError, false);
   assert.equal(await readFile(join(cwd, path), 'utf8'), 'short\n');
+});
+
+test('retry must reach execution with its original id and the entire approved batch', async t => {
+  let omit;
+  const { ctx, cwd, path, original } = await fileSession(t, pi => {
+    pi.on('tool_call', event => {
+      if (event.toolName === 'edit' && event.input.retry && omit) delete event.input[omit];
+    });
+  });
+  const fail = await ctx.executeTool('edit', { path, edits: [
+    { oldText: 'first', newText: 'before' }, { oldText: 'missing', newText: 'after' },
+  ] });
+  const id = /"id":"([a-f0-9]+)"/.exec(fail.result.content[0].text)[1];
+  const retry = () => ctx.executeTool('edit', { path, retry: { id, oldText: 'last' } });
+  for (omit of ['edits', 'retry']) {
+    assert.equal((await retry()).isError, true, omit);
+    assert.equal(await readFile(join(cwd, path), 'utf8'), original);
+  }
+  omit = undefined;
+  assert.equal((await retry()).isError, false);
+  assert.equal(await readFile(join(cwd, path), 'utf8'), 'before\nmiddle\nafter\n');
 });
 
 test('pi-prime registers core tools, replaces built-in codemode/tool-search without extra config, and cleans up on reload', async t => {

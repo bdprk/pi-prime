@@ -35,7 +35,10 @@ async function observedFile(t: { after(fn: () => Promise<void>): void }, content
 	const api = {
 		getSettings: () => ({}),
 		registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
-		on: (name: string, handler: () => void) => hooks.set(name, handler),
+		on(name: string, handler: (event?: unknown) => void) {
+			const prior = hooks.get(name);
+			hooks.set(name, event => { prior?.(event); handler(event); });
+		},
 	} as unknown as ExtensionAPI;
 	const history = editSession(api);
 	read(api, history);
@@ -43,9 +46,14 @@ async function observedFile(t: { after(fn: () => Promise<void>): void }, content
 	let seq = 0;
 	const run = async (name: string, args: object) => {
 		const toolCallId = String(++seq);
-		const result = await tools.get(name)!.execute(toolCallId, { path: "sample.txt", ...args }, undefined, undefined, f.ctx);
-		hooks.get("tool_execution_end")!({ toolName: name, toolCallId, result, isError: false });
-		return result;
+		const input = { path: "sample.txt", ...args };
+		hooks.get("tool_execution_start")!({ toolName: name, toolCallId, args: input });
+		let result;
+		try {
+			return result = await tools.get(name)!.execute(toolCallId, input, undefined, undefined, f.ctx);
+		} finally {
+			hooks.get("tool_execution_end")!({ toolName: name, toolCallId, result, isError: !result });
+		}
 	};
 	return {
 		...f, hooks, run,
@@ -212,9 +220,14 @@ test("a queued span cannot use read coverage from before a session reset", async
 	const held = new Promise<void>(resolve => { release = resolve; });
 	const lock = mutateFile(f.path, () => held);
 	const queued = f.change({ oldText: "start", through: "end", newText: "short" });
+	const batch = f.change({ oldText: "start", newText: "first" }, { oldText: "missing", newText: "last" });
 	f.hooks.get("session_compact")!();
 	release();
-	await Promise.all([lock, assert.rejects(queued, /expired.*made no changes/)]);
+	await Promise.all([lock, assert.rejects(queued, /expired.*made no changes/), assert.rejects(batch, (error: Error) => {
+		assert.match(error.message, /No exact match/);
+		assert.doesNotMatch(error.message, /"id":/);
+		return true;
+	})]);
 	assert.equal(await f.read(), body);
 });
 
