@@ -280,9 +280,9 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 			if (args.forEdit) {
 				if (truncation?.truncated || truncation?.firstLineExceedsLimit) throw editLimitError();
 				const block = editBlock(raw, line, args.path);
-				const text = JSON.stringify(block);
-				seen?.stage(id, sourcePath, sampleStart, raw, text, block);
-				return { ...result, content: [{ type: "text", text }], structuredContent: block };
+				const part = { type: "text" as const, text: JSON.stringify(block) };
+				seen?.stage(id, sourcePath, sampleStart, raw, part, block);
+				return { ...result, content: [part], structuredContent: block };
 			}
 			if (!bytes) return { ...result, content: [{ type: "text", text: "[Empty file: 0 bytes]" }], structuredContent: "" };
 			const shownLines = truncation?.firstLineExceedsLimit ? 1 : truncation?.outputLines ?? Math.min(args.limit ?? Infinity, totalLines() - line + 1);
@@ -327,14 +327,15 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				const lastShown = line + shownLines - 1;
 				displayText = `${structuredText}\n\n[Showing lines ${line}-${lastShown} of ${totalLines()} (end of file).]`;
 			}
-			if (!truncation?.firstLineExceedsLimit && !isUtf8(visible)) {
+			const valid = isUtf8(visible);
+			if (!truncation?.firstLineExceedsLimit && !valid) {
 				const notice = "\n\n[Encoding notice: Invalid UTF-8 bytes in these lines are shown as \uFFFD. Use exec_command with the source encoding for exact text.]";
 				structuredText += notice;
 				displayText += notice;
-			} else if (!truncation?.firstLineExceedsLimit) {
-				seen?.stage(id, sourcePath, sampleStart, visible, displayText, structuredText);
 			}
-			return { ...result, content: [{ type: "text", text: displayText }], structuredContent: structuredText };
+			const part = { type: "text" as const, text: displayText };
+			if (!truncation?.firstLineExceedsLimit && valid) seen?.stage(id, sourcePath, sampleStart, visible, part, structuredText);
+			return { ...result, content: [part], structuredContent: structuredText };
 		},
 	});
 }

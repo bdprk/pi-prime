@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { ExtensionAPI, ToolExecutionEndEvent } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ToolExecutionEndEvent, TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import type { Edit } from "./edit.ts";
 import { lruSet } from "./utils.ts";
 
@@ -12,7 +12,7 @@ type Page = { path: string; start: number; end: number; hash: string };
 type ReadValue = string | { atLine: number; oldText: string };
 
 export class EditHistory {
-	private readonly pending = new Map<string, { page: Page; text: string; value: ReadValue }>();
+	private readonly pending = new WeakMap<object, { id: string; page: Page; text: string; value: ReadValue; direct?: boolean }>();
 	private readonly windows = new Map<string, Page>();
 	private readonly drafts = new Map<string, { path: string; hash: string; index: number; batch: string }>();
 
@@ -51,24 +51,41 @@ export class EditHistory {
 		}
 	}
 
-	// Result hooks may still reject or redact a read. Hold the original return
-	// values only until Pi delivers the final result, then retain just the page.
-	stage(id: string, path: string, start: number, bytes: Uint8Array, text: string, value: ReadValue): void {
+	// A detached Code Mode job can reuse a nested call id while the previous
+	// result is still in a hook. Each read owns a distinct text block.
+	stage(id: string, path: string, start: number, bytes: Uint8Array, block: { text: string }, value: ReadValue): void {
 		if (!bytes.length) return;
 		const page = { path, start, end: start + bytes.length, hash: digest(bytes) };
-		lruSet(this.pending, id, { page, text, value: typeof value === "string" ? value : { ...value } }, 512);
+		this.pending.set(block, { id, page, text: block.text, value: typeof value === "string" ? value : { ...value } });
 	}
 
-	deliver({ toolCallId, result, isError }: ToolExecutionEndEvent): void {
-		const pending = this.pending.get(toolCallId);
-		this.pending.delete(toolCallId);
-		if (!pending || isError) return;
-		const { page, text, value } = pending;
-		const block = result.content?.[0];
-		if (block?.type !== "text" || block.text !== text) return;
-		// Nested callers such as Code Mode receive the structured value.
-		if (!isDeepStrictEqual(result.structuredContent, value)) return;
+	private remember(page: Page): void {
 		lruSet(this.windows, JSON.stringify([page.path, page.start, page.end]), page, 512);
+	}
+
+	deliver({ toolCallId, result, isError, parentToolCallId }: ToolExecutionEndEvent): void {
+		const block = result?.content?.[0];
+		const pending = this.pending.get(block);
+		if (!pending) return;
+		this.pending.delete(block);
+		if (isError || pending.id !== toolCallId || block.type !== "text" || block.text !== pending.text ||
+			!isDeepStrictEqual(result.structuredContent, pending.value)) return;
+		// Nested calls return here. Direct results still pass through message_end.
+		if (parentToolCallId !== undefined) this.remember(pending.page);
+		else this.pending.set(block, { ...pending, direct: true });
+	}
+
+	finish({ toolResults }: TurnEndEvent): void {
+		for (const result of toolResults) {
+			if (result.toolName !== "read") continue;
+			const block = result.content[0];
+			const pending = this.pending.get(block);
+			if (!pending?.direct) continue;
+			this.pending.delete(block);
+			if (!result.isError && result.toolCallId === pending.id && block?.type === "text" && block.text === pending.text) {
+				this.remember(pending.page);
+			}
+		}
 	}
 
 	// A span may cross several reads, including overlapping windows. A gap
@@ -96,6 +113,7 @@ export function editSession(pi: ExtensionAPI) {
 	pi.on("tool_execution_end", event => {
 		if (event.toolName === "read") history.deliver(event);
 	});
+	pi.on("turn_end", event => history.finish(event));
 	// In-flight reads retain their own instance across a branch switch.
 	const reset = () => { history = new EditHistory(); };
 	pi.on("session_start", reset);

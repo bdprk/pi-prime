@@ -178,6 +178,23 @@ async function fileSession(t, configure) {
   return { session, ctx: session.extensionRunner.createToolContext('nested', undefined), cwd, path, original };
 }
 
+test('direct reads must survive message_end before authorizing a span', async t => {
+  for (const policy of ['redact', 'deny', 'allow']) {
+    const { session, ctx, cwd, path, original } = await fileSession(t, pi => {
+      pi.on('message_end', ({ message }) => {
+        if (message.role !== 'toolResult' || message.toolName !== 'read' || policy === 'allow') return;
+        return { message: { ...message, ...(policy === 'deny' ? { isError: true } : { content: [{ type: 'text', text: 'REDACTED' }] }) } };
+      });
+    });
+    const result = session.messages.find(m => m.role === 'toolResult');
+    if (policy === 'deny') assert.equal(result.isError, true);
+    if (policy === 'redact') assert.equal(result.content[0].text, 'REDACTED');
+    const edit = await ctx.executeTool('edit', { path, edits: [{ oldText: 'first', through: 'last', newText: 'short' }] });
+    assert.equal(edit.isError, policy !== 'allow', policy);
+    assert.equal(await readFile(join(cwd, path), 'utf8'), policy === 'allow' ? 'short\n' : original);
+  }
+});
+
 test('only reads actually delivered by Pi authorize a span, including nested reads', async t => {
   let policy = 'deny';
   const { session, ctx, cwd, path, original } = await fileSession(t, pi => {
