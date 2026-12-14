@@ -59,5 +59,17 @@ jobs:
       - name: Typecheck
         run: npm run check
 
+      - name: Install ripgrep for shell parity tests
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null; then
+            case "$RUNNER_OS" in
+              Linux) sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep ;;
+              macOS) brew install ripgrep ;;
+              Windows) choco install ripgrep -y --no-progress ;;
+            esac
+          fi
+          rg --version
+
       - name: Build native helper and run test suite
         run: npm test
