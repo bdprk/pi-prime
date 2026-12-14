@@ -17,7 +17,7 @@ const BINARY_NAME = WINDOWS ? "pi-prime-terminal.exe" : "pi-prime-terminal";
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const DEV_BINARY = join(MODULE_DIR, "native", "target", "release", BINARY_NAME);
 const INSTALLED_BINARY = join(MODULE_DIR, "..", "..", "bin", BINARY_NAME);
-const DEFAULT_OUTPUT_TOKENS = 8_000;
+export const DEFAULT_OUTPUT_TOKENS = 8_000;
 
 function isExecutable(path: string): boolean {
   try {
@@ -84,6 +84,7 @@ interface Poll {
 export type TerminalOutput = {
   wall_time_seconds: number;
   output: string;
+  source_context?: string;
   session_id?: number;
   stdin_pending_bytes?: number;
   exit_code?: number;

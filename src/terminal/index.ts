@@ -6,6 +6,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { resolveFilePath } from "../file-contract.ts";
+import { addSourceContext, type DiagnosticCommand } from "./diagnostics.ts";
 import { createMftServiceController } from "./mft-service.ts";
 import { terminalOutputSchema } from "./output.ts";
 import { execRenderers, writeRenderers } from "./render.ts";
@@ -61,6 +62,7 @@ function result(output: TerminalOutput) {
       : output.truncated ? `Output truncated (~${output.original_token_count} tokens).` : "",
     output.full_output_path ? `${output.log_truncated ? "Partial log" : "Full output"}: ${output.full_output_path}` : "",
     display ? display.text : output.output,
+    output.source_context,
   ].filter(Boolean).join("\n");
   return {
     content: [{ type: "text" as const, text }],
@@ -155,12 +157,13 @@ export default function betterTerminal(pi: ExtensionAPI): void {
     async execute(_id, params, signal, onUpdate, ctx) {
       assertInt(params.yield_time_ms, "yield_time_ms", 0);
       assertInt(params.max_output_tokens, "max_output_tokens", 0);
+      const command = { ...params, cwd: params.workdir === undefined ? ctx.cwd : resolveFilePath(params.workdir, ctx.cwd) };
       const output = await explainEarlyCancel(get(signal).then(active => active.exec({
-        ...params,
-        cwd: params.workdir === undefined ? ctx.cwd : resolveFilePath(params.workdir, ctx.cwd),
+        ...command,
         signal,
         update: onUpdate ? output => onUpdate(result(output)) : undefined,
       })), signal, "Cancelled before launch; the command did not start.");
+      await addSourceContext(output, command, ctx, params.max_output_tokens, signal);
       return result(output);
     },
     ...execRenderers,
@@ -190,12 +193,16 @@ export default function betterTerminal(pi: ExtensionAPI): void {
     }, { additionalProperties: false }),
     outputSchema: terminalOutputSchema,
     executionMode: "parallel",
-    async execute(_id, params, signal, onUpdate) {
+    async execute(_id, params, signal, onUpdate, ctx) {
       assertRequiredInt(params.session_id, "session_id", 1);
       assertInt(params.yield_time_ms, "yield_time_ms", 0);
       assertInt(params.max_output_tokens, "max_output_tokens", 0);
-      const output = await explainEarlyCancel(get(signal).then(active => active.write({ ...params, signal, update: onUpdate ? output => onUpdate(result(output)) : undefined })),
-        signal, `Cancelled before reaching session ${params.session_id}; no input was sent.`);
+      let command: DiagnosticCommand | undefined;
+      const output = await explainEarlyCancel(get(signal).then(active => {
+        command = active.sessions.get(params.session_id);
+        return active.write({ ...params, signal, update: onUpdate ? output => onUpdate(result(output)) : undefined });
+      }), signal, `Cancelled before reaching session ${params.session_id}; no input was sent.`);
+      await addSourceContext(output, command, ctx, params.max_output_tokens, signal);
       return result(output);
     },
     ...writeRenderers,

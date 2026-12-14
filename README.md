@@ -125,6 +125,15 @@ Choose the intended block and keep its heading in `newText`. If the sections swa
 </details>
 
 <details>
+<summary>Source excerpts for failed checks</summary>
+
+On a failed build, type check or test, `exec_command` and the final `write_stdin` poll can attach up to three nearby source excerpts (4 KiB total). Plain TypeScript diagnostics, JS stack frames and Rust test panics are recognized. The excerpts show the current files, which may have changed since the command ran.
+
+Pi handles each excerpt as a nested `read` with the usual permission checks. Only local project source files are eligible. Interactive sessions, interrupted commands, truncated results and status-only requests skip this step. Code Mode exposes the excerpts separately in `source_context`. The command’s `output`, exit status and logs stay intact.
+
+</details>
+
+<details>
 <summary>View 6-upgrade visual overview poster (shareable 4:5 print)</summary>
 
 <p align="center">

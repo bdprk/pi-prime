@@ -1,13 +1,78 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Check } from "typebox/value";
+import { addSourceContext } from "../src/terminal/diagnostics.ts";
 import { terminalOutputSchema } from "../src/terminal/output.ts";
+import type { TerminalOutput } from "../src/terminal/runtime.ts";
 import { classifyCommandIntent, foldTerminalOutput } from "../src/terminal/smart-fold.ts";
 import { createTerminalWorkspace } from "./terminal-helpers.ts";
 
 const { cwd, terminalTools } = await createTerminalWorkspace();
+
+test("only failed checks with budget to spare can request small, permitted source frames", async () => {
+  const project = join(cwd, "frames");
+  const dir = join(project, "lib");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "a test.ts");
+  await writeFile(file, "not for direct reading");
+  const calls: string[] = [];
+  const ctx = {
+    cwd: project, tools: [{ name: "read" }],
+    async executeTool(tool: string, args: { path: string; offset: number; limit: number; forEdit: boolean }) {
+      calls.push(tool + ":" + args.path);
+      const text = JSON.stringify({ atLine: args.offset, oldText: Array.from({ length: args.limit }, (_, i) => `permitted ${i + args.offset}`).join("\r\n") });
+      return { isError: !args.forEdit, result: { content: [{ type: "text", text }] } };
+    },
+  } as unknown as ExtensionToolContext;
+  const diag = "a test.ts(6,3): error TS1234: failed";
+  async function run(output = diag, cmd = "npm run check; exit $LASTEXITCODE", extra = {}, budget?: number, context = ctx) {
+    const result: TerminalOutput = { output, exit_code: 2, original_token_count: 12, wall_time_seconds: 1, ...extra };
+    await addSourceContext(result, { cwd: dir, cmd }, context, budget);
+    assert.equal(result.output, output);
+    assert.equal(Check(terminalOutputSchema, result), true);
+    return result.source_context;
+  }
+  for (const command of ["echo fail", "rg TS1234", "cat log", "npm test && cat log", "npm test | grep foo", "node -e 'x'"]) {
+    assert.equal(await run(diag, command), undefined);
+  }
+  for (const status of [{ exit_code: 0 }, { truncated: true }, { exit_code: undefined, session_id: 1 }, { interrupt_sent: true }, { termination_reason: "ctrl_c" }]) {
+    assert.equal(await run(diag, undefined, status), undefined);
+  }
+  assert.equal(await run(diag, undefined, {}, 0), undefined);
+  assert.equal(await run(diag, undefined, {}, 32), undefined);
+  assert.equal(await run(diag, undefined, {}, undefined, { ...ctx, tools: [] }), undefined);
+  assert.deepEqual(calls, []);
+  assert.equal(await run(diag, undefined, {}, 48), undefined);
+  calls.length = 0;
+  const frame = await run([diag, diag, "a test.ts(7,3): error TS1111: nearby"].join("\n"));
+  assert.match(frame!, /Source \(lib[\\/]a test.ts:6\)\n  2 \| permitted 2/);
+  assert.match(frame!, /\n> 6 \| permitted 6\n/);
+  assert.equal(calls.length, 1);
+  const stack = `    at run (${pathToFileURL(file).href}:1:2)`;
+  assert.match((await run(stack, "node --test test.js"))!, /> 1 \| permitted 1/);
+  await writeFile(join(dir, "main.rs"), "x");
+  assert.match((await run("thread 'x' panicked at main.rs:3:5:", "cargo test"))!, /> 3 \| permitted 3/);
+  assert.equal(await run("a test.ts:6:3 - error TS1234\n6 | existing frame", "tsc"), undefined);
+  assert.equal(await run(Array.from({ length: 8 }, (_, i) => diag.replace("(6", `(${i * 10 + 1}`)).join("\n")).then(s => s?.match(/Source \(/g)?.length), 3);
+  assert.equal(await run(diag, undefined, {}, undefined, { ...ctx, executeTool: async () => { throw Error("blocked"); } }), undefined);
+
+  const outside = join(cwd, "outside.ts");
+  await writeFile(outside, "other data");
+  await link(outside, join(dir, "hard.ts"));
+  await symlink(cwd, join(dir, "linked"), "junction");
+  await writeFile(join(dir, ".hidden.ts"), "private");
+  await mkdir(join(dir, "node_modules"));
+  await writeFile(join(dir, "node_modules", "dep.ts"), "dependency");
+  calls.length = 0;
+  for (const path of ["../../outside.ts", outside, "linked/outside.ts", "hard.ts", ".hidden.ts", "node_modules/dep.ts", "src.json", "missing.ts"]) {
+    assert.equal(await run(`${path}(1,1): error TS2345: no`), undefined, path);
+  }
+  assert.deepEqual(calls, []);
+});
 
 test("classifyCommandIntent gates strictly on test and polling producers while rejecting readers and inline scripts", () => {
   for (const cmd of [

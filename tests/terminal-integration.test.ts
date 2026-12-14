@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,10 +11,79 @@ import {
   type AgentToolResult,
 } from "@earendil-works/pi-coding-agent";
 import { artifactsRoot } from "../src/artifacts.ts";
+import read from "../src/read.ts";
+import betterTerminal from "../src/terminal/index.ts";
 import type { TerminalOutput } from "../src/terminal/runtime.ts";
 import { alive, createTerminalWorkspace, node, shell, windows } from "./terminal-helpers.ts";
 
 const { cwd } = await createTerminalWorkspace();
+
+test("failed commands and their final poll attach project excerpts through Pi's read hooks", async () => {
+  const agentDir = join(cwd, "agent-check");
+  const dir = join(cwd, "sub");
+  await mkdir(dir);
+  await writeFile(join(dir, "demo.ts"), "one\r\ntwo\r\nthree\r\n");
+  const diagnostic = "demo.ts(2,3): error TS1234: expected number";
+  await writeFile(join(dir, "package.json"), JSON.stringify({ scripts: { check: "node check.cjs" } }));
+  await writeFile(join(dir, "check.cjs"), `console.error(${JSON.stringify(diagnostic)}); process.exitCode = 2;`);
+  const settingsManager = SettingsManager.inMemory({ defaultTools: ["read"] });
+  const calls: unknown[] = [];
+  let block = false;
+  const loader = new DefaultResourceLoader({
+    cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    extensionFactories: [read, betterTerminal, pi => {
+      pi.on("tool_call", event => {
+        if (event.toolName !== "read") return;
+        calls.push(event.input);
+        if (block) return { block: true, reason: "private" };
+      });
+    }],
+  });
+  await loader.reload();
+  const { session } = await createAgentSession({
+    cwd, agentDir, settingsManager, resourceLoader: loader, sessionManager: SessionManager.inMemory(cwd),
+    tools: ["read", "exec_command", "write_stdin"],
+  });
+  try {
+    await session.bindExtensions({});
+    session.agent.state.messages.push({
+      role: "assistant", content: [], api: "openai-responses", provider: "test", model: "test",
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "toolUse", timestamp: Date.now(),
+    });
+    const tool = (name: string) => session.agent.state.tools.find(tool => tool.name === name)!;
+    const cmd = shell("npm run check; exit $LASTEXITCODE", "npm run check");
+    const exec = (id: string, yield_time_ms: number) => tool("exec_command").execute(id, { cmd, workdir: "sub", yield_time_ms });
+    for (const background of [false, true]) {
+      let response = await exec(`check-${background}`, background ? 0 : 15_000);
+      if (background) {
+        const { session_id, source_context } = response.structuredContent as TerminalOutput;
+        assert.ok(session_id);
+        assert.equal(source_context, undefined);
+        response = await tool("write_stdin").execute("collect", { session_id, yield_time_ms: 15_000 });
+      }
+      const result = response.structuredContent as TerminalOutput;
+      assert.equal(response.isError, true);
+      assert.equal(result.exit_code, 2);
+      assert.ok(result.output.includes(diagnostic));
+      assert.ok(!result.output.includes("two"));
+      assert.ok(result.source_context, JSON.stringify({ result, calls }));
+      assert.match(result.source_context, /Source \(sub[\\/]demo.ts:2\)\n  1 \| one\n> 2 \| two\n  3 \| three$/);
+      assert.ok(response.content.some(part => part.type === "text" && part.text.endsWith(result.source_context!)));
+    }
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], { path: join("sub", "demo.ts"), offset: 1, limit: 6, forEdit: true });
+    block = true;
+    const denied = await exec("blocked", 15_000);
+    assert.equal(calls.length, 3);
+    assert.equal((denied.structuredContent as TerminalOutput).source_context, undefined);
+    assert.equal((denied.structuredContent as TerminalOutput).exit_code, 2);
+  } finally {
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    session.dispose();
+  }
+});
 
 test("pi-prime integration preserves running terminals and referenced logs across reload", async t => {
   const agentDir = join(cwd, "agent");

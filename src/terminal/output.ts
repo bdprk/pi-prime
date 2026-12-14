@@ -6,6 +6,7 @@ import { Type } from "typebox";
 export const terminalOutputSchema = Type.Object({
   wall_time_seconds: Type.Number({ minimum: 0 }),
   output: Type.String(),
+  source_context: Type.Optional(Type.String()),
   session_id: Type.Optional(Type.Integer({ minimum: 1 })),
   stdin_pending_bytes: Type.Optional(Type.Integer({ minimum: 1 })),
   exit_code: Type.Optional(Type.Integer()),
