@@ -1,6 +1,6 @@
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { lstat } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readForDisplay } from "../edit-history.ts";
 import { MAX_OUTPUT_BYTES } from "./output.ts";
@@ -11,8 +11,33 @@ import { classifyCommandIntent } from "./smart-fold.ts";
 export type DiagnosticCommand = { cmd: string; cwd: string; tty?: boolean };
 const radius = 4;
 
+// Check every project directory before following it, including junctions.
+async function projectDirectories(root: string, cwd: string) {
+  const name = relative(root, cwd);
+  if (!name) return [root];
+  if (isAbsolute(name)) return [];
+  const dirs = [root];
+  for (const part of name.split(sep)) {
+    if (part.startsWith(".") || part.toLowerCase() === "node_modules") return [];
+    const dir = join(dirs.at(-1)!, part);
+    if (!(await lstat(dir)).isDirectory()) return [];
+    dirs.push(dir);
+  }
+  return dirs;
+}
+
+// Package scripts and Cargo can run from a parent of the requested workdir.
+async function manifestDirectory(root: string, cwd: string, manifest: string) {
+  for (const dir of (await projectDirectories(root, cwd)).reverse()) {
+    try { return (await lstat(join(dir, manifest))).isFile() ? dir : null; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null; }
+  }
+  return null;
+}
+
 // Don't interpret search results, echoed logs, or pipelines as diagnostic requests.
-function checkDirectory({ cmd, cwd }: DiagnosticCommand) {
+// A supported check with no reliable base (null) can still report absolute paths.
+async function checkDirectory({ cmd, cwd }: DiagnosticCommand, root: string) {
   const single = cmd.trim().replace(/;\s*exit\s+\$LASTEXITCODE\s*$/i, "");
   if (/[;&|<>\n\r]/.test(single)) return;
   if (/^cargo\s+(?:\+\S+\s+)?(?:build|check|clippy|test)\b/i.test(single)) {
@@ -20,13 +45,17 @@ function checkDirectory({ cmd, cwd }: DiagnosticCommand) {
     const tokens = tokenizeForInspection(single, process.platform);
     if (!tokens) return;
     const index = tokens.findIndex(t => /^--manifest-path(?:=|$)/.test(t));
-    if (index < 0) return cwd;
+    if (index < 0) return manifestDirectory(root, cwd, "Cargo.toml");
     const raw = tokens[index] === "--manifest-path" ? tokens[index + 1] : tokens[index].slice("--manifest-path=".length);
     if (!raw) return;
     try { return dirname(resolve(cwd, word(raw, process.platform, true))); } catch { return; }
   }
-  if (/^(?:(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:build|check|typecheck)(?=[:\s]|$)|(?:npx\s+)?tsc(?:\s|$))/i.test(single)
-      || classifyCommandIntent(single) === "test") return cwd;
+  if (/^(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:build|check|typecheck|test)(?=[:\s]|$)/i.test(single)
+      && !/^bun\s+test\b/i.test(single)) {
+    if (/\s(?:-w|--(?:workspaces?|prefix|filter|dir|cwd))(?=[=\s]|$)/i.test(single)) return null;
+    return manifestDirectory(root, cwd, "package.json");
+  }
+  if (/^(?:npx\s+)?tsc(?:\s|$)/i.test(single) || classifyCommandIntent(single) === "test") return cwd;
 }
 
 function* locations(text: string) {
@@ -50,23 +79,17 @@ function* locations(text: string) {
   }
 }
 
-// Only ordinary project sources. Check each component before following it, including
-// junctions. A process printing a path must not select a different file via a link.
-async function localFile(root: string, cwd: string, path: string) {
+// Only ordinary project sources. A process printing a path must not select a different file via a link.
+async function localFile(root: string, cwd: string | null, path: string) {
   if (path.startsWith("file:")) path = fileURLToPath(path);
   if (!/\.(?:[cm]?[jt]sx?|rs)$/i.test(path) || /^(?:[\\/]{2}|[a-z]:(?![\\/]))/i.test(path)) return;
-  const name = relative(root, resolve(cwd, path));
-  if (isAbsolute(name) || /^[@~]|[:\x00-\x1f]/.test(name)) return;
-  let current = root;
-  const parts = name.split(sep);
-  for (const [i, part] of parts.entries()) {
-    if (part.startsWith(".") || part.toLowerCase() === "node_modules") return;
-    current = join(current, part);
-    const info = await lstat(current);
-    if (i < parts.length - 1) {
-      if (!info.isDirectory()) return;
-    } else if (!info.isFile() || info.nlink !== 1 || info.size > 2 * 1024 * 1024) return;
-  }
+  if (cwd === null && !isAbsolute(path)) return;
+  const file = resolve(cwd ?? root, path);
+  const name = relative(root, file);
+  if (!name || isAbsolute(name) || /^[@~]|[:\x00-\x1f]/.test(name) || basename(file).startsWith(".")) return;
+  if (!(await projectDirectories(root, dirname(file))).length) return;
+  const info = await lstat(file);
+  if (!info.isFile() || info.nlink !== 1 || info.size > 2 * 1024 * 1024) return;
   return name;
 }
 
@@ -77,8 +100,6 @@ export async function addSourceContext(
   if (!command || command.tty || !output.exit_code || output.interrupt_sent || output.termination_reason ||
       output.cancelled || output.truncated || !output.output ||
       !ctx.tools?.some(tool => tool.name === "read")) return;
-  const cwd = checkDirectory(command);
-  if (!cwd) return;
   const display = getModelDisplay(output);
   if (display?.truncated) return;
   const text = display?.text ?? output.output;
@@ -86,6 +107,8 @@ export async function addSourceContext(
   const used = Math.max(Buffer.byteLength(text), display ? Buffer.byteLength(output.output) : 0);
   const budget = Math.min(4096, Math.min(MAX_OUTPUT_BYTES, maxTokens * 4) - used - 1);
   if (budget < 128) return;
+  const cwd = await checkDirectory(command, ctx.cwd).catch(() => undefined);
+  if (cwd === undefined) return;
   const covered = new Map<string, number[]>();
   const blocks: string[] = [];
   let attempts = 0;

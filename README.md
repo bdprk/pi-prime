@@ -137,6 +137,8 @@ Omitted fields keep their original values. The whole batch goes through permissi
 
 On a failed build, type check or test, `exec_command` and the final `write_stdin` poll can attach up to three nearby source excerpts (4 KiB total). This covers plain TypeScript diagnostics, JS stack frames, Rust test panics and single-line Rust compiler diagnostics. Excerpts show the current files. When the compiler printed a line, the text must still match. Expand a terminal card to see the excerpts.
 
+Package scripts and Cargo can report paths relative to a parent directory. Pi-prime looks for the nearest project manifest and skips relative paths when the package is ambiguous, such as with `npm run check --workspace=client`. Absolute paths inside the project can still provide excerpts.
+
 Pi handles each excerpt as a nested `read` with the usual permission checks. These automatic reads do not count toward `through` edits. Only local project source files are eligible. Interactive sessions, interrupted commands, truncated results and status-only requests skip this step. Code Mode exposes the excerpts separately in `source_context`. The command’s `output`, exit status and logs stay intact.
 
 </details>

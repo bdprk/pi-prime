@@ -17,6 +17,8 @@ test("only failed checks with budget to spare can request small, permitted sourc
   const project = join(cwd, "frames");
   const dir = join(project, "lib");
   await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "package.json"), "{}");
+  await writeFile(join(dir, "Cargo.toml"), "[package]");
   const file = join(dir, "a test.ts");
   await writeFile(file, "not for direct reading");
   const calls: string[] = [];
@@ -29,9 +31,9 @@ test("only failed checks with budget to spare can request small, permitted sourc
     },
   } as unknown as ExtensionToolContext;
   const diag = "a test.ts(6,3): error TS1234: failed";
-  async function run(output = diag, cmd = "npm run check; exit $LASTEXITCODE", extra = {}, budget?: number, context = ctx) {
+  async function run(output = diag, cmd = "npm run check; exit $LASTEXITCODE", extra = {}, budget?: number, context = ctx, workdir = dir) {
     const result: TerminalOutput = { output, exit_code: 2, original_token_count: 12, wall_time_seconds: 1, ...extra };
-    await addSourceContext(result, { cwd: dir, cmd }, context, budget);
+    await addSourceContext(result, { cwd: workdir, cmd }, context, budget);
     assert.equal(result.output, output);
     assert.equal(Check(terminalOutputSchema, result), true);
     return result.source_context;
@@ -56,6 +58,19 @@ test("only failed checks with budget to spare can request small, permitted sourc
   assert.match((await run(stack, "node --test test.js"))!, /> 1 \| permitted 1/);
   await writeFile(join(dir, "main.rs"), "x");
   assert.match((await run("thread 'x' panicked at main.rs:3:5:", "cargo test"))!, /> 3 \| permitted 3/);
+  // Package scripts and Cargo run relative to the manifest even when invoked deeper.
+  const sub = join(dir, "src");
+  await mkdir(sub);
+  for (const name of ["a test.ts", "main.rs"]) await writeFile(join(sub, name), "unrelated");
+  const nested = (cmd: string, text = diag) => run(text, cmd, {}, undefined, ctx, sub);
+  assert.match((await nested("npm run check"))!, /Source \(lib[\\/]a test.ts:6\)/);
+  assert.match((await nested("cargo test", "thread 'x' panicked at main.rs:3:5:"))!, /Source \(lib[\\/]main.rs:3\)/);
+  assert.match((await nested("tsc"))!, /Source \(lib[\\/]src[\\/]a test.ts:6\)/);
+  assert.equal(await nested("npm run check --workspace=client"), undefined);
+  assert.match((await nested("npm run check --workspace=client", stack))!, /Source \(lib[\\/]a test.ts:1\)/);
+  assert.equal(await run(diag, "npm run check", {}, undefined, { ...ctx, cwd: sub }, sub), undefined);
+  await writeFile(join(sub, "package.json"), "{}");
+  assert.match((await nested("npm run check"))!, /Source \(lib[\\/]src[\\/]a test.ts:6\)/);
   const cargo = 'cargo clippy --manifest-path "native crate/Cargo.toml" -- -D warnings';
   const rust = "error: unused import\n --> src/lib.rs:3:5\n  |\n3 | permitted 3\n  | ^^^^^^^^^^^";
   await mkdir(join(dir, "native crate", "src"), { recursive: true });
