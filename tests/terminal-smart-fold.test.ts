@@ -66,7 +66,10 @@ test("only failed checks with budget to spare can request small, permitted sourc
   assert.match((await nested("npm run check"))!, /Source \(lib[\\/]a test.ts:6\)/);
   assert.match((await nested("cargo test", "thread 'x' panicked at main.rs:3:5:"))!, /Source \(lib[\\/]main.rs:3\)/);
   assert.match((await nested("tsc"))!, /Source \(lib[\\/]src[\\/]a test.ts:6\)/);
-  assert.equal(await nested("npm run check --workspace=client"), undefined);
+  for (const cmd of ['npm run check "--workspace=client"', "npm run check -w client", "npm run check --prefix pkg",
+    "pnpm run check -C pkg", "pnpm run check -r", "env -C pkg npm test", "yarn test --cwd pkg"]) {
+    assert.equal(await nested(cmd), undefined, cmd);
+  }
   assert.match((await nested("npm run check --workspace=client", stack))!, /Source \(lib[\\/]a test.ts:1\)/);
   assert.equal(await run(diag, "npm run check", {}, undefined, { ...ctx, cwd: sub }, sub), undefined);
   await writeFile(join(sub, "package.json"), "{}");
@@ -74,6 +77,7 @@ test("only failed checks with budget to spare can request small, permitted sourc
   const cargo = 'cargo clippy --manifest-path "native crate/Cargo.toml" -- -D warnings';
   const rust = "error: unused import\n --> src/lib.rs:3:5\n  |\n3 | permitted 3\n  | ^^^^^^^^^^^";
   await mkdir(join(dir, "native crate", "src"), { recursive: true });
+  await writeFile(join(dir, "native crate", "Cargo.toml"), "[package]");
   await writeFile(join(dir, "native crate", "src", "lib.rs"), "x");
   const excerpt = await run(rust, cargo);
   assert.match(excerpt!, /Source \(lib[\\/]native crate[\\/]src[\\/]lib.rs:3\)/);
@@ -83,6 +87,20 @@ test("only failed checks with budget to spare can request small, permitted sourc
   assert.equal(await run(rust.replace("  | ^", "4 | ^"), cargo), undefined);
   assert.equal(await run(rust, "cargo check --manifest-path $MANIFEST"), undefined);
   assert.deepEqual(calls, []);
+  const panic = "thread 'x' panicked at native crate/src/lib.rs:21:5:";
+  const warnings = [1, 7, 13].map(n =>
+    "warning: unused function\n --> src/lib.rs:" + n + ":5\n  |\n" + n + " | permitted " + n + "\n  | ^^^^^");
+  const testCmd = 'cargo test --manifest-path "native crate/Cargo.toml"';
+  const failure = await run([...warnings, panic].join("\n"), testCmd);
+  assert.match(failure!, /Source \(lib[\\/]native crate[\\/]src[\\/]lib.rs:21\)/);
+  assert.equal(calls.length, 1);
+  assert.equal(await run(panic, testCmd.replace("test", "nextest run")), failure);
+  assert.equal(await run(panic, "cargo test", {}, undefined, ctx, join(dir, "native crate")), failure);
+  assert.match((await run([...warnings, rust].join("\n"), cargo))!, /lib.rs:3\)/);
+  await mkdir(join(dir, "native crate", "native crate", "src"), { recursive: true });
+  await writeFile(join(dir, "native crate", "native crate", "src", "lib.rs"), "unrelated");
+  assert.equal(await run(panic, testCmd), undefined);
+  calls.length = 0;
   assert.equal(await run("a test.ts:6:3 - error TS1234\n6 | existing frame", "tsc"), undefined);
   assert.equal(await run(Array.from({ length: 8 }, (_, i) => diag.replace("(6", `(${i * 10 + 1}`)).join("\n")).then(s => s?.match(/Source \(/g)?.length), 3);
   assert.equal(await run(diag, undefined, {}, undefined, { ...ctx, executeTool: async () => { throw Error("blocked"); } }), undefined);

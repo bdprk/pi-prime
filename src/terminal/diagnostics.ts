@@ -26,36 +26,50 @@ async function projectDirectories(root: string, cwd: string) {
   return dirs;
 }
 
-// Package scripts and Cargo can run from a parent of the requested workdir.
-async function manifestDirectory(root: string, cwd: string, manifest: string) {
+// Package scripts use the nearest package. Cargo can report paths relative
+// to either the selected crate or a containing workspace.
+async function manifestDirectories(root: string, cwd: string, manifest: string) {
+  const bases: string[] = [];
   for (const dir of (await projectDirectories(root, cwd)).reverse()) {
-    try { return (await lstat(join(dir, manifest))).isFile() ? dir : null; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null; }
+    try {
+      if (!(await lstat(join(dir, manifest))).isFile()) return [];
+      bases.push(dir);
+      if (manifest === "package.json") break;
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
-  return null;
+  return bases;
 }
 
 // Don't interpret search results, echoed logs, or pipelines as diagnostic requests.
-// A supported check with no reliable base (null) can still report absolute paths.
-async function checkDirectory({ cmd, cwd }: DiagnosticCommand, root: string) {
+// An empty list still permits absolute paths from a supported check.
+async function checkDirectories({ cmd, cwd }: DiagnosticCommand, root: string) {
   const single = cmd.trim().replace(/;\s*exit\s+\$LASTEXITCODE\s*$/i, "");
   if (/[;&|<>\n\r]/.test(single)) return;
-  if (/^cargo\s+(?:\+\S+\s+)?(?:build|check|clippy|test)\b/i.test(single)) {
-    // rustc reports paths relative to the crate, including from a nested manifest.
+  if (/^cargo\s+(?:\+\S+\s+)?(?:build|check|clippy|test|nextest\s+run)\b/i.test(single)) {
     const tokens = tokenizeForInspection(single, process.platform);
     if (!tokens) return;
+    if (tokens.some(token => /^(?:-C|--config|--workspace-root)(?:=|$)/.test(token))) return [];
     const index = tokens.findIndex(t => /^--manifest-path(?:=|$)/.test(t));
-    if (index < 0) return manifestDirectory(root, cwd, "Cargo.toml");
-    const raw = tokens[index] === "--manifest-path" ? tokens[index + 1] : tokens[index].slice("--manifest-path=".length);
-    if (!raw) return;
-    try { return dirname(resolve(cwd, word(raw, process.platform, true))); } catch { return; }
+    if (index >= 0) {
+      const raw = tokens[index] === "--manifest-path" ? tokens[index + 1] : tokens[index].slice("--manifest-path=".length);
+      if (!raw) return;
+      cwd = dirname(resolve(cwd, word(raw, process.platform, true)));
+    }
+    return manifestDirectories(root, cwd, "Cargo.toml");
   }
   if (/^(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:build|check|typecheck|test)(?=[:\s]|$)/i.test(single)
       && !/^bun\s+test\b/i.test(single)) {
-    if (/\s(?:-w|--(?:workspaces?|prefix|filter|dir|cwd))(?=[=\s]|$)/i.test(single)) return null;
-    return manifestDirectory(root, cwd, "package.json");
+    const tokens = tokenizeForInspection(single, process.platform);
+    if (!tokens || tokens.some(token =>
+      /^(?:-[wC]|-r$|--(?:workspaces?|prefix|filter|dir|cwd|recursive)(?:=|$))/.test(word(token, process.platform)))) return [];
+    return manifestDirectories(root, cwd, "package.json");
   }
-  if (/^(?:npx\s+)?tsc(?:\s|$)/i.test(single) || classifyCommandIntent(single) === "test") return cwd;
+  if (/^(?:npx\s+)?tsc(?:\s|$)/i.test(single)) return [cwd];
+  if (classifyCommandIntent(single) === "test") {
+    // A wrapper or runner can change directories before invoking the test.
+    return /^(?:node|tsx|jest|vitest|mocha|ava|bun)\s/i.test(single) &&
+      !/\s(?:-C|--(?:cwd|dir|root|chdir))(?=[=\s]|$)/.test(single) ? [cwd] : [];
+  }
 }
 
 function* locations(text: string) {
@@ -64,7 +78,8 @@ function* locations(text: string) {
     if (line.length > 1024) continue;
     const rust = /^\s*-->\s+(.+\.rs):(\d+):\d+\s*$/.exec(line);
     if (rust) {
-      // Only supplement a single isolated line. Leave multiline compiler frames alone.
+      // Warnings often precede the actual failure. Reserve the reads for errors.
+      if (!/^\s*error(?:\[[^\]]+\])?:/.test(lines[i - 1] ?? "")) continue;
       const row = /^\s*(\d+) \| (.+)$/.exec(lines[i + 2] ?? "");
       if (row && row[1] === rust[2] && Number.isSafeInteger(+rust[2]) && +rust[2] > 0 && !/^\s*\d+ \|/.test(lines[i + 3] ?? "")) {
         yield { path: rust[1], line: +rust[2], expected: row[2] };
@@ -80,17 +95,28 @@ function* locations(text: string) {
 }
 
 // Only ordinary project sources. A process printing a path must not select a different file via a link.
-async function localFile(root: string, cwd: string | null, path: string) {
-  if (path.startsWith("file:")) path = fileURLToPath(path);
-  if (!/\.(?:[cm]?[jt]sx?|rs)$/i.test(path) || /^(?:[\\/]{2}|[a-z]:(?![\\/]))/i.test(path)) return;
-  if (cwd === null && !isAbsolute(path)) return;
-  const file = resolve(cwd ?? root, path);
+async function localFile(root: string, file: string) {
   const name = relative(root, file);
   if (!name || isAbsolute(name) || /^[@~]|[:\x00-\x1f]/.test(name) || basename(file).startsWith(".")) return;
   if (!(await projectDirectories(root, dirname(file))).length) return;
   const info = await lstat(file, { bigint: true });
   if (!info.isFile() || !info.ino || info.nlink !== 1n || info.size > 2n * 1024n * 1024n) return;
   return { name, file, info };
+}
+
+async function sourceFile(root: string, bases: string[], path: string) {
+  if (path.startsWith("file:")) path = fileURLToPath(path);
+  if (!/\.(?:[cm]?[jt]sx?|rs)$/i.test(path) || /^(?:[\\/]{2}|[a-z]:(?![\\/]))/i.test(path)) return;
+  if (isAbsolute(path)) return localFile(root, resolve(root, path));
+  let found;
+  for (const base of bases) {
+    try {
+      const candidate = await localFile(root, resolve(base, path));
+      if (!candidate || found) return; // Unsafe or ambiguous relative location.
+      found = candidate;
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  return found;
 }
 
 export async function addSourceContext(
@@ -107,8 +133,8 @@ export async function addSourceContext(
   const used = Math.max(Buffer.byteLength(text), display ? Buffer.byteLength(output.output) : 0);
   const budget = Math.min(4096, Math.min(MAX_OUTPUT_BYTES, maxTokens * 4) - used - 1);
   if (budget < 128) return;
-  const cwd = await checkDirectory(command, ctx.cwd).catch(() => undefined);
-  if (cwd === undefined) return;
+  const bases = await checkDirectories(command, ctx.cwd).catch(() => undefined);
+  if (!bases) return;
   const covered = new Map<string, number[]>();
   const blocks: string[] = [];
   let attempts = 0;
@@ -117,7 +143,7 @@ export async function addSourceContext(
   for (const { path, line, expected } of locations(text)) {
     if (signal?.aborted || ++attempts > 12 || reads >= 3 || remaining < 128) break;
     try {
-      const source = await localFile(ctx.cwd, cwd, path);
+      const source = await sourceFile(ctx.cwd, bases, path);
       if (!source || covered.get(source.name)?.some(n => Math.abs(n - line) <= radius)) continue;
       const { name, file, info } = source;
       covered.set(name, [...(covered.get(name) ?? []), line]);
@@ -131,7 +157,7 @@ export async function addSourceContext(
         s.nlink === 1n && s.size === info.size && s.mtimeNs === info.mtimeNs && s.ctimeNs === info.ctimeNs;
       const { isError, result } = await readForDisplay(async (opened, handle) => {
         if (opened !== file || !matches(await handle.stat({ bigint: true }))) return false;
-        const current = await localFile(ctx.cwd, ctx.cwd, name);
+        const current = await sourceFile(ctx.cwd, bases, path);
         return !!current && matches(current.info);
       }, () => ctx.executeTool("read", args, { signal }));
       const part = result.content[0];
