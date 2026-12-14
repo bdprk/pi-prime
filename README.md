@@ -85,8 +85,8 @@ Measured on public GitHub Actions runners (`windows-latest`, `ubuntu-latest`, `m
 | Layer | What changes in real tasks |
 |---|---|
 | **[Independent review](#independent-review)** | Run `/review` to check pending changes, or name a commit or range. A reviewer can test in a disposable Git copy and report findings with file and line references. |
-| **Persistent Terminal** | Native Rust ConPTY / PTY sessions survive `/reload`; common read-only search/list/disk commands and simple external CLIs transparently accelerate through Rust (plus Windows `$MFT` + USN), and polling redraws / passing test suites fold automatically while preserving failures and full logs. |
-| **Lossless File I/O** | Exact edits preserve mixed line endings and UTF-8 BOMs. Use `edits[].atLine` to match complete lines at a specific 1-based position, even when the text repeats. Includes duplicate and closest-match hints, `read` window footers, UTF-8 validation, UTF-16/NUL and Windows reserved-name checks, and image `autoResize`. |
+| **Persistent Terminal** | Rust ConPTY / PTY sessions survive `/reload`. Searches, directory listings and simple commands use native fast paths, including Windows `$MFT` and USN indexing. The terminal folds repetitive output, keeps full logs and can show nearby source lines when checks fail. |
+| **Lossless File I/O** | Exact edits preserve mixed line endings and UTF-8 BOMs. Use `atLine` to distinguish repeated text, `through` to replace a block you have read and `retry` to correct one failed item in a batch. |
 | **Adaptive Code Mode & Tool Search** | Drop-in replacement for built-in `codemode` & `tool-search`: routes GPT models to `codemode: only`, keeps native tools for other models, bounds foreground waits (12 s default) with resumable background `job_id` handles, and adds QuickJS line-mapped errors and nested-call recovery logs. |
 | **Lean Compaction & Session Recall** | Handoffs preserve the goal, decisions and next step. `session_recall` can recover saved instructions, find original passages and filter tool results by name or outcome on the current branch. |
 | **Providers & Prompt Caching** | cgroup-aware CPU/memory hints, OpenRouter Claude inline-tool & transient `402` retry fixes, full coexistence with Pi's built-in `google-ai-ultra` sign-in, and API-key Gemini Interactions caching (`tools`/`system_instruction` frozen across `tool_search`, `system_input`, `/resume`, and dropped streams). |
@@ -129,6 +129,8 @@ await tools.edit({ path: "config.ini", retry: { id, atLine: 4 } })
 ```
 
 Omitted fields keep their original values. The whole batch goes through permission checks and exact matching again. A different file or changed contents invalidate the retry. IDs are single-use and local to the current session branch. Pi-prime keeps up to eight failed batches (256 KiB each) in memory and clears them on compaction. Without an ID, resubmit the complete batch.
+
+File tools validate UTF-8, check for UTF-16, NUL bytes and reserved Windows names, and support image `autoResize`. Paged reads show where to continue. Failed edits can suggest duplicate or near matches.
 
 </details>
 
@@ -176,7 +178,7 @@ One independent reviewer gets your request and a repository overview, without th
 
 - **Pi support** — We test and support only the latest stable Pi. This release targets `@earendil-works/pi-coding-agent` `1.10.0`. Run `pi update --self` to update Pi.
 - **Requirements** — Node.js `>=22.19.0` · PowerShell 7 (`pwsh`) on Windows or `bash` on Linux/macOS. Rust/Cargo is optional. Prebuilt binaries ship for all 6 platforms with `SHA256SUMS.txt` verification.
-- **Try once without editing settings** — `pi -e npm:pi-prime` · **Pin a release tag** — `pi install git:github.com/l1ngzi/pi-prime@v0.1.29`.
+- **Try once without editing settings** — `pi -e npm:pi-prime` · **Pin a release tag** — `pi install git:github.com/l1ngzi/pi-prime@v0.1.30`.
 - **Silence replaced built-in notice**: Disable `codemode` and `tool-search` under **Built-in** in `pi config` (or add `"-builtin:codemode", "-builtin:tool-search"` to `extensions` in `~/.pi/agent/settings.json`).
 
 <details>

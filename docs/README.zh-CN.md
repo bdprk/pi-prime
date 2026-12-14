@@ -85,8 +85,8 @@ pi install npm:pi-prime
 | 层级 | 真实任务里的直接收益 |
 |---|---|
 | **[独立审核](#独立审核)** | 用 `/review` 检查待提交的改动，也可指定提交或版本范围。审核官可以在临时 Git 副本中实测，返回附带文件和行号的报告。 |
-| **原生持久终端** | 轻量 Rust ConPTY / PTY 会话跨 `/reload` 存活；常见只读搜索/列举/体积统计与简单外部 CLI 无感走 Rust 快路径（Windows 含只读 `$MFT` + USN 服务），轮询状态刷屏与通过的测试明细自动折叠并完整保留失败栈与落盘日志。 |
-| **无损严格文件 I/O** | 精确编辑保留混合换行符与 UTF-8 BOM。遇到重复文本，可用 `edits[].atLine` 指定起始行号（从 1 开始），逐行核对完整内容。支持重复与近似匹配提示、`read` 窗口页脚、UTF-8 校验、UTF-16/NUL 拦截、Windows 保留名检查和图片 `autoResize`。 |
+| **原生持久终端** | Rust ConPTY / PTY 会话跨 `/reload` 保留。常用搜索、目录查询和简单命令走原生快路径，Windows 还可利用 `$MFT` 和 USN 索引。终端自动折叠重复输出，保留完整日志，检查失败时可附带报错附近的源码。 |
+| **无损严格文件 I/O** | 精确编辑保留混合换行符与 UTF-8 BOM。用 `atLine` 区分重复文本，用 `through` 替换读过的整段内容，批量编辑失败时用 `retry` 单独补正出错的那一项。 |
 | **自适应 Code Mode 与 Tool Search** | 无缝接管内置扩展：GPT 系自动走 `codemode: only`，其他模型保留直调工具，默认 12 秒前台等待超预算自动转后台并交回可续取 `job_id` 句柄，附带 QuickJS 源码行号诊断与嵌套调用恢复日志。 |
 | **精简压缩与会话回查** | 交接摘要保留目标、决定和下一步。`session_recall` 可在当前分支找回已保存的用户约束和原文段落，也能按工具名或执行结果筛选回执。 |
 | **Provider 与 Prompt Cache 可靠性** | 注入 cgroup 感知的 CPU/内存提示；修复 OpenRouter Claude inline tools 与临时 `402` 重试；与 Pi 内置 `google-ai-ultra` 登录完全兼容；API Key 版 Gemini Interactions 跨 `tool_search`、对话中 `system_input`、`/resume` 与断流重连全程保前缀缓存。 |
@@ -129,6 +129,8 @@ await tools.edit({ path: "config.ini", retry: { id, atLine: 4 } })
 ```
 
 省略的字段保留原值。工具会把整批编辑重新交给权限插件检查，再逐项精确匹配。路径不同或文件内容有变化时拒绝重试。ID 仅在当前会话分支内有效，用一次就失效。内存中最多保留 8 批，每批最多 256 KiB，压缩上下文时清空。没有 ID 时请重新提交整批编辑。
+
+文件工具校验 UTF-8，检查 UTF-16、NUL 字节和 Windows 保留名，支持图片 `autoResize`。分页读取会提示续读位置，编辑失败时可提示重复或近似匹配。
 
 </details>
 
@@ -176,7 +178,7 @@ await tools.edit({ path: "config.ini", retry: { id, atLine: 4 } })
 
 - **Pi 支持范围**　仅测试并支持最新稳定版 Pi。本次发布针对 `@earendil-works/pi-coding-agent` `1.10.0`，可用 `pi update --self` 更新 Pi。
 - **环境要求**　Node.js `>=22.19.0` · Windows 需 PowerShell 7（`pwsh`），Linux/macOS 需 `bash`。Rust/Cargo 可选，6 个平台的预编译产物自带 `SHA256SUMS.txt` 校验。
-- **不改配置临时试用**　`pi -e npm:pi-prime` · **固定版本标签**　`pi install git:github.com/l1ngzi/pi-prime@v0.1.29`。
+- **不改配置临时试用**　`pi -e npm:pi-prime` · **固定版本标签**　`pi install git:github.com/l1ngzi/pi-prime@v0.1.30`。
 - **消除内置扩展替换提示**：在 `pi config` 的 **Built-in** 中关闭 `codemode` 和 `tool-search`（或在 `~/.pi/agent/settings.json` 的 `extensions` 中加入 `"-builtin:codemode", "-builtin:tool-search"`）。
 
 <details>

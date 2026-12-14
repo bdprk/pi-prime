@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.30] - 2026-12-15
+
+- Replace a long block with `edit` by giving its exact opening in `oldText` and its closing in `through`. Both are included. The whole block must have been read and still match the file.
+- Correct a failed batch with `edit.retry`. Send the retry ID and the corrected fields for the failed item. Pi checks the entire batch again before writing.
+- Show nearby source lines when a build, type check or test fails. Terminal results can include up to three excerpts totaling 4 KiB. Code Mode exposes them in `source_context` and keeps the original output and exit code intact.
+
 ## [0.1.29] - 2026-12-14
 
 - Improve `session_recall` after compaction. Search can show a requirement and its examples together, mark the skipped ranges and keep a matching heading beside a distant detail.
