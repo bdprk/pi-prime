@@ -18,6 +18,7 @@ use super::types::*;
 pub(in crate::fs) struct Query {
     pub(super) opts: TreeQueryOptions,
     pub(super) root: PathBuf,
+    rg_globs: RgGlobs,
     pub(super) predicate: Option<Expr>,
     pub(super) names: Vec<Filter>,
     pub(super) all: Vec<Filter>,
@@ -161,6 +162,7 @@ impl Query {
             || predicate.as_ref().is_some_and(Expr::needs_metadata);
         Ok(Self {
             root: root.to_path_buf(),
+            rg_globs: RgGlobs::new(&opts.rg_globs, opts.path_prefix.as_deref())?,
             opts: opts.clone(),
             cap,
             tail_only,
@@ -218,7 +220,12 @@ impl Query {
         service_probed: &mut bool,
         cancel: &AtomicBool,
     ) -> Result<Option<TreeQueryResult>> {
-        if *service_probed || self.opts.respect_gitignore || self.opts.spill.is_some() {
+        if *service_probed
+            || self.opts.respect_gitignore
+            || self.opts.ps_recurse.is_some()
+            || !self.opts.rg_globs.is_empty()
+            || self.opts.spill.is_some()
+        {
             return Ok(None);
         }
         *service_probed = true;
@@ -229,10 +236,23 @@ impl Query {
         let warm_only = kind != platform::StorageKind::Hdd;
         crate::fs::win_service::query_tree(&self.root, &self.opts, warm_only, true, cancel)
     }
+    pub(super) fn prune_walk(
+        &self,
+        rel: &Path,
+        info: &DirEntryInfo,
+        rules: Option<&Rules>,
+    ) -> Result<bool> {
+        if let Some(skip) = self.rg_globs.skip(rel, info.traversable()) {
+            return Ok(skip);
+        }
+        Ok(self.prune(rel, info)?
+            || rules.is_some_and(|r| {
+                info.name == ".git" || r.ignored(&self.root.join(rel), info.traversable())
+            }))
+    }
     pub fn prune(&self, rel: &Path, info: &DirEntryInfo) -> Result<bool> {
-        let apply_hidden = !self.opts.glob_overrides_hidden_files || info.traversable();
-        if apply_hidden && self.opts.skip_dotfiles && info.name.as_encoded_bytes().starts_with(b".")
-            || apply_hidden && self.opts.skip_win_hidden && info.is_hidden
+        if self.opts.skip_dotfiles && info.name.as_encoded_bytes().starts_with(b".")
+            || self.opts.skip_win_hidden && info.is_hidden
             || self.opts.skip_win_system && info.is_system()
         {
             return Ok(true);
@@ -286,9 +306,8 @@ impl Query {
         scratch_rel: &mut PathBuf,
         raw: &RawEntryView<'_>,
     ) -> bool {
-        let apply_hidden = !self.opts.glob_overrides_hidden_files || raw.traversable();
-        if apply_hidden && self.opts.skip_dotfiles && raw.name_utf16.first() == Some(&46)
-            || apply_hidden && self.opts.skip_win_hidden && raw.is_hidden
+        if self.opts.skip_dotfiles && raw.name_utf16.first() == Some(&46)
+            || self.opts.skip_win_hidden && raw.is_hidden
             || self.opts.skip_win_system && raw.is_system()
         {
             return true;
@@ -1038,7 +1057,14 @@ pub fn tree_query(
     pool: &rayon::ThreadPool,
 ) -> Result<TreeQueryResult> {
     check_cancel(cancel)?;
-    let root = platform::long_path(&std::path::absolute(path)?);
+    let root = std::path::absolute(path)?;
+    // A named PowerShell item keeps the caller's spelling, including the
+    // basename used by projections, predicates and streaming output.
+    let root = if opts.powershell_order && opts.min_depth == 0 {
+        root
+    } else {
+        platform::long_path(&root)
+    };
     let info = platform::entry_info(&root)?;
     let query = Query::new(&root, opts)?;
     if opts.min_depth == 0 {

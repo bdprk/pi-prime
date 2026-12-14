@@ -91,6 +91,24 @@ impl TraversalFrame {
 }
 
 impl Query {
+    #[cfg(windows)]
+    fn follow_ps_link(&self, rel: &std::path::Path, info: &DirEntryInfo) -> bool {
+        if self.opts.ps_recurse.is_none() || !info.is_dir || !info.is_symlink {
+            return false;
+        }
+        // Only check identities on links. Compare against this branch, not a
+        // global visited set: two distinct aliases must both produce results.
+        let Ok(target) = self.root.join(rel).canonicalize() else {
+            return false;
+        };
+        rel.ancestors().skip(1).all(|ancestor| {
+            self.root
+                .join(ancestor)
+                .canonicalize()
+                .is_ok_and(|path| path != target)
+        })
+    }
+
     #[cfg(not(windows))]
     fn visit_directory_unix_early_stop(
         &self,
@@ -140,11 +158,7 @@ impl Query {
                 scratch.push(rel);
             }
             scratch.push(&info.name);
-            if self.prune(&scratch, &info)?
-                || rules.as_ref().is_some_and(|r| {
-                    info.name == ".git" || r.ignored(&self.root.join(&scratch), info.traversable())
-                })
-            {
+            if self.prune_walk(&scratch, &info, rules.as_ref())? {
                 continue;
             }
             let empty_check = || -> Result<bool> {
@@ -198,7 +212,7 @@ impl Query {
         }
         #[cfg(windows)]
         let (dir_handle, items) = {
-            let open_res = if depth == 0 {
+            let open_res = if depth == 0 || self.opts.ps_recurse.is_some() {
                 platform::open_dir_root(&dir)
             } else {
                 platform::open_dir_exact(&dir)
@@ -219,7 +233,11 @@ impl Query {
             result => result?,
         };
         let ordered = self.ordered;
-        let per_dir = ordered && (self.opts.powershell_order || self.opts.directory_order);
+        // Recursive Include/Exclude descends immediately after each directory.
+        // -Name emits the current level first and descends in display order.
+        let per_dir = ordered
+            && (self.opts.powershell_order || self.opts.directory_order)
+            && self.opts.ps_recurse != Some(PsRecurse::Items);
         let display_order = (ordered
             && (self.opts.powershell_order || self.opts.sort_directory_names))
             .then(|| {
@@ -275,11 +293,7 @@ impl Query {
                 scratch.push(&rel);
             }
             scratch.push(&info.name);
-            if self.prune(&scratch, info)?
-                || rules.as_ref().is_some_and(|r| {
-                    info.name == ".git" || r.ignored(&self.root.join(&scratch), info.traversable())
-                })
-            {
+            if self.prune_walk(&scratch, info, rules.as_ref())? {
                 continue;
             }
             position.truncate(parent_len);
@@ -305,11 +319,17 @@ impl Query {
             if self.streaming_spill && acc.spill_buf.len() >= STREAMING_SPILL_FLUSH_BYTES {
                 self.flush_streaming_spill(acc)?;
             }
-            if info.traversable() && self.opts.max_depth.is_none_or(|d| depth + 1 < d) {
+            if self.opts.max_depth.is_some_and(|d| depth + 1 >= d) {
+                continue;
+            }
+            let descend = info.traversable();
+            #[cfg(windows)]
+            let descend = descend || self.follow_ps_link(&scratch, info);
+            if descend {
                 if per_dir {
                     position[parent_len] = 1;
                     // GCI sorts what it emits here, then recurses in filesystem enumeration order.
-                    if self.opts.powershell_order {
+                    if self.opts.powershell_order && self.opts.ps_recurse.is_none() {
                         position[parent_len + 1] = raw_index;
                     }
                 }
@@ -487,11 +507,7 @@ impl Query {
             scratch.push(&frame.rel);
         }
         scratch.push(&info.name);
-        if self.prune(scratch, info)?
-            || frame.rules.as_ref().is_some_and(|r| {
-                info.name == ".git" || r.ignored(&self.root.join(&*scratch), info.traversable())
-            })
-        {
+        if self.prune_walk(scratch, info, frame.rules.as_ref())? {
             return Ok(false);
         }
         position.clear();
@@ -708,12 +724,17 @@ impl Query {
             return self.walk_traversal_early_stop(target_k, rules, cancel, pool);
         }
         #[cfg(windows)]
-        if !self.ordered && !self.opts.respect_gitignore && !self.opts.require_git {
+        if !self.ordered
+            && !self.opts.respect_gitignore
+            && !self.opts.require_git
+            && self.opts.ps_recurse.is_none()
+        {
             return self.walk_windows_fast(cancel, pool);
         }
         #[cfg(windows)]
         if self.ordered
             && self.opts.powershell_order
+            && self.opts.ps_recurse.is_none()
             && !self.opts.respect_gitignore
             && !self.opts.require_git
             && !self.needs_empty

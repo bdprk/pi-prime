@@ -25,6 +25,9 @@ async function git(cwd: string, args: string[], input?: string) {
 		return stdout;
 	} catch (error) {
 		if ((args.includes("--get-regexp") || args[0] === "check-ignore") && (error as { code?: number }).code === 1) return "";
+		if ((error as { code?: number }).code === 128 && /^fatal: not a git repository\b/im.test((error as { stderr?: string }).stderr ?? "")) {
+			throw new Error("Review requires a Git working tree. Run /review from inside the repository.", { cause: error });
+		}
 		throw error;
 	}
 }

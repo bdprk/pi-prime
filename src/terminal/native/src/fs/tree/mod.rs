@@ -22,5 +22,5 @@ pub use query::tree_query;
 pub(super) use types::Predicate;
 #[cfg(windows)]
 pub use types::TreeQueryResult;
-pub(super) use types::{DiskWalkGuard, Excludes, INLINE_DIRS};
+pub(super) use types::{DiskWalkGuard, Excludes, INLINE_DIRS, RgGlobs};
 pub use types::{GlobFilter, TreeQueryOptions};

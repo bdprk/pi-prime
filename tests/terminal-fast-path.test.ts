@@ -350,11 +350,104 @@ test("runtime compares native output and exit codes to a clean real shell on the
       assert.deepEqual([actual.output, actual.exit_code], [baseline.output, baseline.exit_code]);
     });
 });
+// Exercise the accelerated entry point separately: two successful shell
+// fallbacks would otherwise pass a comparison without testing the walker.
+function compareWalk(t: test.TestContext, cwd: string) {
+  toggle(t, "RIPGREP_CONFIG_PATH", undefined);
+  toggle(t, "PI_PRIME_FAST_PATH", "0");
+  const runtime = new TerminalRuntime();
+  const fs = new FsRuntime();
+  t.after(() => runtime.dispose());
+  t.after(() => fs.dispose());
+  const ctx = { fs: () => fs, outputDirectory: cwd, allocLogId: () => 1, retainLog: () => {} };
+  return async (cmd: string, unordered = false) => {
+    const actual = await tryExecuteFastPath(cmd, cwd, ctx);
+    assert.ok(actual, cmd);
+    const shell = await runtime.exec({ cmd, cwd });
+    const normalize = (s: string) => unordered ? s.split("\n").sort() : s;
+    assert.deepEqual([actual.exit_code, normalize(actual.output)], [shell.exit_code, normalize(shell.output)], cmd);
+  };
+}
+
+test("rg overrides apply before hidden and Git filters, except on explicit files", async t => {
+  if (!hasBinary("rg")) return t.skip("rg not installed");
+  const cwd = await fixture(t);
+  await mkdir(join(cwd, ".git"));
+  await writeFile(join(cwd, ".gitignore"), "ignored.ts\nnode_modules/\n");
+  await mkdir(join(cwd, ".nested"));
+  for (const file of ["ignored.ts", "src/ignored.ts", ".nested/a.ts", "src/.dot.ts", ".hidden.ts"])
+    await writeFile(join(cwd, file), "needle\n");
+  if (win) execFileSync("attrib.exe", ["+H", join(cwd, "src/nested.ts")]);
+  const compare = compareWalk(t, cwd);
+  for (const cmd of [
+    "rg -g '*.ts' needle",
+    "rg --glob '*.ts' --no-ignore needle",
+    "rg --iglob '*.TS' -l needle",
+    "rg -c -g '*.ts' needle src",
+    "rg -g 'src/*.ts' needle src",
+    "rg -g '!*.ts' needle alpha.ts",
+    "rg -g '*.txt' needle alpha.ts",
+    "rg --files -g '*.txt' alpha.ts",
+    "rg --files -g '*.ts' --sort path",
+    "rg --files -g 'src/*.ts' src --sort path",
+  ]) await compare(cmd, !cmd.includes("--sort"));
+});
+
+test("PowerShell expands Hidden attributes only on explicit paths or forced input", { skip: !win }, async t => {
+  const cwd = await fixture(t);
+  await writeFile(join(cwd, "hidden.txt"), "needle\n");
+  await writeFile(join(cwd, ".visible.txt"), "needle\n");
+  execFileSync("attrib.exe", ["+H", join(cwd, "hidden.txt")]);
+  const compare = compareWalk(t, cwd);
+  for (const cmd of [
+    "Select-String -Path *.txt -Pattern needle",
+    "sls -Path 'h*.txt' -Pattern needle -List",
+    "sls -Path hidden.txt -Pattern needle",
+    "gci -Force -File *.txt | sls -Pattern needle",
+    "gci alpha.ts,BETA.txt -Name",
+    "gci -LiteralPath BETA.txt | select -ExpandProperty FullName",
+  ]) await compare(cmd);
+});
+
+test("PowerShell item and name recursion preserve order, aliases and pipeline selection", { skip: !win }, async t => {
+  const cwd = await fixture(t);
+  await mkdir(join(cwd, "src", "deep"));
+  await writeFile(join(cwd, "src", "deep", "last.txt"), "needle\n");
+  for (const name of ["sub.a", "sub_a"]) await symlink(join(cwd, "src"), join(cwd, name), "junction");
+  const compare = compareWalk(t, cwd);
+  for (const cmd of [
+    "gci -Recurse -File | select -ExpandProperty FullName",
+    "gci -Recurse -File -Name",
+    "gci -Recurse -Filter *.txt -Name",
+    "gci -Recurse -Include *.txt -Name",
+    "gci -Recurse -Include *.txt | select -ExpandProperty FullName",
+    "gci -Recurse -Exclude *.ts | select -ExpandProperty Name",
+    "gci -Recurse -Include *.txt | select -First 1 -ExpandProperty FullName",
+    "gci -Recurse -Include *.txt | select -Last 1 -ExpandProperty FullName",
+    "gci -Recurse -Include *.txt | measure",
+  ]) await compare(cmd);
+
+  // Do not run the native shell on a cycle. List the link but not another
+  // copy of its ancestors, even if the branch reached it through an alias.
+  await symlink(cwd, join(cwd, "src", "back"), "junction");
+  const fs = new FsRuntime();
+  t.after(() => fs.dispose());
+  const ctx = { fs: () => fs, outputDirectory: cwd, allocLogId: () => 1, retainLog: () => {} };
+  for (const cmd of ["gci -Recurse -Name", "gci -Recurse -Include * | select -ExpandProperty FullName"]) {
+    const out = await tryExecuteFastPath(cmd, cwd, ctx);
+    assert.ok(out, cmd);
+    assert.equal(out.output.match(/\\back\n/g)?.length, 3);
+    assert.doesNotMatch(out.output, /\\back\\/);
+  }
+});
+
 test("rg matches the installed binary for CRLF and explicit gitignored roots", async t => {
   if (!hasBinary("rg")) return t.skip("rg not installed");
   const cwd = await fixture(t);
   await mkdir(join(cwd, ".git"));
   await writeFile(join(cwd, "mixed.txt"), "needle\r\nother\r\nneedle\n");
+  await writeFile(join(cwd, "binary.bin"), "head needle tail\0binary");
+  await writeFile(join(cwd, "late.bin"), "x".repeat(9000) + "\0needle");
   await mkdir(join(cwd, "node_modules", "lib"));
   await writeFile(join(cwd, "node_modules", "lib", "sample.js"), "unique_marker\n");
   toggle(t, "RIPGREP_CONFIG_PATH", undefined);
@@ -362,6 +455,12 @@ test("rg matches the installed binary for CRLF and explicit gitignored roots", a
   const runtime = new TerminalRuntime();
   t.after(() => runtime.dispose());
   for (const cmd of [
+    "rg needle binary.bin",
+    "rg -c needle binary.bin",
+    "rg --count needle binary.bin",
+    "rg -l needle binary.bin",
+    "rg needle late.bin",
+    "rg -g '*.missing' needle",
     "rg -n unique_marker node_modules",
     "rg -n unique_marker node_modules/lib",
     "rg --files node_modules/lib",
@@ -2410,6 +2509,7 @@ test("ensureMftService restarts same-version service when configured_strict_acl 
   const outcome = await ensureMftService(
     { hasUI: true, mode: "tui", ui: { notify: (m) => notices.push(m) } },
     {
+      env: {},
       platform: "win32",
       isTty: true,
       readConfig: async () => ({ mftService: true }),

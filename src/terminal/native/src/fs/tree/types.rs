@@ -1,6 +1,7 @@
 use super::super::spill::{SpillOptions, SpillResult};
 use anyhow::Result;
 use globset::{GlobBuilder, GlobMatcher};
+use ignore::overrides::{Override, OverrideBuilder};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -32,6 +33,44 @@ pub struct GlobFilter {
 }
 pub type RegexFilter = GlobFilter;
 
+/// rg's command-line globs decide individual entries before hidden/ignore
+/// filtering. A positive file match doesn't automatically open its parents.
+pub(in crate::fs) struct RgGlobs {
+    matcher: Override,
+    prefix: Option<std::path::PathBuf>,
+}
+
+impl RgGlobs {
+    pub fn new(globs: &[GlobFilter], prefix: Option<&str>) -> Result<Self> {
+        if globs.is_empty() {
+            return Ok(Self {
+                matcher: Override::empty(),
+                prefix: None,
+            });
+        }
+        let mut builder = OverrideBuilder::new("");
+        for g in globs {
+            builder
+                .case_insensitive(!g.case_sensitive)?
+                .add(&g.pattern)?;
+        }
+        let prefix = prefix.filter(|p| *p != "." && globs.iter().any(|g| g.pattern.contains('/')));
+        Ok(Self {
+            matcher: builder.build()?,
+            prefix: prefix.map(Into::into),
+        })
+    }
+
+    pub fn skip(&self, rel: &Path, dir: bool) -> Option<bool> {
+        if self.matcher.is_empty() {
+            return None;
+        }
+        let full = self.prefix.as_ref().map(|prefix| prefix.join(rel));
+        let decision = self.matcher.matched(full.as_deref().unwrap_or(rel), dir);
+        (!decision.is_none()).then(|| decision.is_ignore())
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Predicate {
@@ -62,6 +101,13 @@ pub enum Predicate {
     Empty,
 }
 
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PsRecurse {
+    Names,
+    Items,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct TreeQueryOptions {
@@ -72,8 +118,8 @@ pub struct TreeQueryOptions {
     pub skip_win_hidden: bool,
     #[serde(default)]
     pub skip_win_system: bool,
-    #[serde(default)]
-    pub glob_overrides_hidden_files: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rg_globs: Vec<GlobFilter>,
     pub respect_gitignore: bool,
     pub require_git: bool,
     pub name_globs: Vec<GlobFilter>,
@@ -100,6 +146,8 @@ pub struct TreeQueryOptions {
     // Compound shell predicates retain their boolean structure through pushdown.
     pub predicate: Option<Predicate>,
     pub powershell_order: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ps_recurse: Option<PsRecurse>,
     pub directory_order: bool,
     pub sort_directory_names: bool,
     pub ignore_errors: bool,
@@ -121,7 +169,7 @@ impl Default for TreeQueryOptions {
             skip_dotfiles: false,
             skip_win_hidden: false,
             skip_win_system: false,
-            glob_overrides_hidden_files: false,
+            rg_globs: vec![],
             respect_gitignore: false,
             require_git: false,
             name_globs: vec![],
@@ -147,6 +195,7 @@ impl Default for TreeQueryOptions {
             max_collect: Some(2_000_000),
             predicate: None,
             powershell_order: false,
+            ps_recurse: None,
             directory_order: false,
             sort_directory_names: false,
             ignore_errors: false,

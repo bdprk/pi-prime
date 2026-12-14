@@ -287,6 +287,12 @@ function readGci(raw: string[], p: Platform, cwd: string, silent: boolean) {
   }
   if (attrFilter) supported(p === "win32");
   o.max_depth = depth ?? (recurse ? undefined : 1);
+  // PowerShell's provider handles ordinary recursion. The engine walks
+  // children itself for -Name and recursive Include/Exclude queries.
+  if (p === "win32" && o.max_depth !== 1) {
+    if (names) o.ps_recurse = "names";
+    else if (o.name_globs || o.all_name_globs?.some((g) => g.negate)) o.ps_recurse = "items";
+  }
   const targets = (inputs.length ? inputs : ["."]).map((v) =>
     target(p === "win32" ? expandPsHome(v) : v, cwd, p, !literal, literal),
   );

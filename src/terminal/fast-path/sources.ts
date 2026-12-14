@@ -110,10 +110,16 @@ export async function grepRows(
   for (const t of targets) {
     const info = await stat(t.path);
     const o: ShellGrepOptions = { ...s.options };
+    if (s.style === "rg") {
+      // Explicit files bypass the walk filters. Let rg report binary hits itself.
+      if (!info.isDirectory()) o.binary_fallback = true;
+      if (o.rg_globs) o.path_prefix = t.display;
+    }
     if (t.wildcard) {
       if (s.style === "sls")
         o.candidates = {
           powershell_order: true,
+          skip_win_hidden: true,
           ...o.candidates,
           max_depth: o.candidates?.max_depth ?? 1,
           all_name_globs: [...(o.candidates?.all_name_globs ?? []), glob(t.wildcard, false)],

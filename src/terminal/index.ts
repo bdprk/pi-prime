@@ -61,7 +61,7 @@ function result(output: TerminalOutput) {
       ? `${display.summary}${display.truncated ? " (output truncated)." : "."}`
       : output.truncated ? `Output truncated (~${output.original_token_count} tokens).` : "",
     output.full_output_path ? `${output.log_truncated ? "Partial log" : "Full output"}: ${output.full_output_path}` : "",
-    display ? display.text : output.output,
+    (display ? display.text : output.output).replaceAll("\0", "␀"),
     output.source_context,
   ].filter(Boolean).join("\n");
   return {

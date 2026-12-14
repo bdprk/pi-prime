@@ -265,7 +265,11 @@ fn warmed_shell_search_uses_index_and_honors_hidden_and_ignore() {
     t.write("src/x", "trigram hit");
     t.write("ignored/x", "trigram hit");
     t.write(".hidden/x", "trigram hit");
-    t.write(".gitignore", "ignored/\n");
+    t.write(".hidden.ts", "trigram hit");
+    t.write("src/ignored.ts", "trigram hit");
+    t.write("ignored/sub.ts", "trigram hit");
+    t.write(".hidden/sub.ts", "trigram hit");
+    t.write(".gitignore", "ignored/\nignored.ts\n");
     let manager = WorkspaceManager::new().unwrap();
     let o = ShellGrepOptions {
         respect_gitignore: true,
@@ -293,6 +297,22 @@ fn warmed_shell_search_uses_index_and_honors_hidden_and_ignore() {
         std::thread::yield_now();
     }
     assert!(shell_grep(&manager, &ignored, "trigram", &o, &run).is_err());
+    let overrides = ShellGrepOptions {
+        rg_globs: vec![GlobFilter {
+            pattern: "*.ts".into(),
+            case_sensitive: true,
+            negate: false,
+        }],
+        ..o
+    };
+    let r = shell_grep(&manager, &t.0, "trigram", &overrides, &run).unwrap();
+    assert_eq!(
+        r.rows
+            .iter()
+            .map(|row| row.path.as_str())
+            .collect::<Vec<_>>(),
+        [".hidden.ts", "src/ignored.ts"]
+    );
 }
 
 #[test]

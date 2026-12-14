@@ -38,7 +38,7 @@ export interface TreeQueryOptions {
   skip_dotfiles?: boolean;
   skip_win_hidden?: boolean;
   skip_win_system?: boolean;
-  glob_overrides_hidden_files?: boolean;
+  rg_globs?: GlobFilter[];
   respect_gitignore?: boolean;
   require_git?: boolean;
   name_globs?: GlobFilter[];
@@ -64,6 +64,7 @@ export interface TreeQueryOptions {
   max_collect?: number | null;
   predicate?: Predicate;
   powershell_order?: boolean;
+  ps_recurse?: "names" | "items";
   directory_order?: boolean;
   sort_directory_names?: boolean;
   ignore_errors?: boolean;
@@ -119,6 +120,8 @@ export interface TreeQueryResult {
   spill?: SpillResult;
 }
 export interface ShellGrepOptions {
+  rg_globs?: GlobFilter[];
+  path_prefix?: string;
   include_globs?: string[];
   exclude_globs?: string[];
   exclude_dirs?: string[];

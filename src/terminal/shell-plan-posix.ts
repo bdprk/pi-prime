@@ -138,24 +138,6 @@ function externalIgnore(o: TreeQueryOptions | ShellGrepOptions, flag: string): v
   if (flag !== "--hidden") o.respect_gitignore = false;
 }
 
-function rgGlob(o: TreeQueryOptions | ShellGrepOptions, v: string, cs: boolean, tree: boolean): void {
-  const negative = v.startsWith("!");
-  const pattern = negative ? v.slice(1) : v;
-  if (tree) {
-    const q = o as TreeQueryOptions;
-    if (negative && pattern.endsWith("/**")) (q.exclude_dir_globs ??= []).push(glob(pattern.slice(0, -3), cs));
-    else if (pattern.includes("/")) (q.path_globs ??= []).push(glob(pattern, cs, negative));
-    else if (negative) (q.all_name_globs ??= []).push(glob(pattern, cs, true));
-    else (q.name_globs ??= []).push(glob(pattern, cs));
-  } else {
-    const q = o as ShellGrepOptions;
-    const g = cs ? pattern : pattern.replace(/[A-Za-z]/g, (c) => "[" + c.toLowerCase() + c.toUpperCase() + "]");
-    if (negative && g.endsWith("/**")) (q.exclude_dirs ??= []).push(g.slice(0, -3));
-    else if (negative) (q.exclude_globs ??= []).push(g);
-    else (q.include_globs ??= []).push(g);
-  }
-}
-
 export function parseGrep(
   cmd: string,
   a: string[],
@@ -200,12 +182,12 @@ export function parseGrep(
       posGlobCount++;
       if (pat.includes("/")) hasPosPathGlob = true;
     }
-    // rg evaluates positive/negative globs in command-line order and ORs positive globs;
-    // tree.rs ANDs path_globs and ANDs name_globs with path_globs, so only allow order-free subsets.
+    // Keep mixed or overlapping path overrides on the CLI. For supported subsets
+    // the native walker applies rg's overrides before hidden and ignore rules.
     supported(!(posGlobCount > 0 && hasNegGlob));
     supported(!(hasPosPathGlob && posGlobCount > 1));
-    rgGlob(files ? q : o, pat, cs, files);
-    if (files && posGlobCount > 0) q.glob_overrides_hidden_files = true;
+    const options = files ? q : o;
+    (options.rg_globs ??= []).push({ pattern: pat, case_sensitive: cs });
   };
   const targets: Target[] = [];
   for (let i = 0; i < a.length; i++) {

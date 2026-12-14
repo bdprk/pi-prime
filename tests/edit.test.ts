@@ -600,6 +600,7 @@ test("invalid edits fail before any write, including overlapping exact occurrenc
 		["abc", [{ oldText: "abc", newText: "x" }, { oldText: "bc", newText: "y" }], /overlap/],
 		["abc", [{ oldText: "a", newText: "x" }, { oldText: "missing", newText: "y" }], /No exact match/],
 		["abc", [{ oldText: "", newText: "x" }], /empty/],
+		["\uFEFF", [{ oldText: "\uFEFF", newText: "x" }], /empty file.*Use write instead/],
 		["\uFEFFfirst\nsecond\n\uFEFFsecond", [{ oldText: "\uFEFFsecond", newText: "x" }], /No exact match/],
 		["\uFEFFfirst", [{ oldText: "\uFEFF", newText: "x" }], /empty/],
 	] as const) {

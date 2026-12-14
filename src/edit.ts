@@ -369,6 +369,7 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 			oldText = oldText.slice(1);
 			newText = newText.replace(/^\uFEFF/, "");
 		}
+		if (!oldText && !original) throw new Error("Cannot edit an empty file with oldText. Use write instead.");
 		if (!oldText) throw new Error(`edits[${i}].oldText is empty.`);
 		if (through !== undefined) {
 			if (!through) throw new Error(`edits[${i}].through is empty. Supply the exact closing text.`);

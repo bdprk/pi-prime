@@ -157,6 +157,12 @@ test("parses natural intent without treating it as a file list", () => {
 	assert.throws(() => parseReview("--model= 需要审核"));
 });
 
+test("review explains the working tree requirement outside a repository", async t => {
+	const outside = mkdtempSync(join(tmpdir(), "pi-review-no-repo-"));
+	t.after(() => rmSync(outside, { recursive: true, force: true }));
+	await assert.rejects(workspace(outside), /^Error: Review requires a Git working tree\. Run \/review from inside the repository\.$/);
+});
+
 test("copy preserves history, both sides of staging, pending files and raw bytes", async t => {
 	const { save, cwd, root, git, read } = await setup(t);
 	assert.equal((await workspace(cwd)).dirty, false);

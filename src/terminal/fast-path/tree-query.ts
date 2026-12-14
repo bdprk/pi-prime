@@ -447,7 +447,11 @@ export async function tree(
       !options.name_globs.some((g) => matchesGlob(basename(t.path).toLowerCase(), g.pattern.toLowerCase()))
     )
       continue;
-    if (t.wildcard) options.all_name_globs = [...(options.all_name_globs ?? []), glob(t.wildcard, false)];
+    if (t.wildcard) {
+      options.all_name_globs = [...(options.all_name_globs ?? []), glob(t.wildcard, false)];
+      if (windows && source.style === "gci" && options.max_depth !== 1 && t.wildcard !== "*")
+        options.ps_recurse ??= "items";
+    }
     if (!info.isDirectory() && source.style !== "find") options.min_depth = 0;
     if (fuse) {
       supported(options.entry_kind !== "ps_dirs");

@@ -121,7 +121,7 @@ export function statusLine(output: TerminalOutput, theme: Theme, options?: { liv
 }
 
 export function styleOutput(output: TerminalOutput, theme: Theme, expanded = true): string {
-  let text = output.output.replace(/\r?\n$/, "");
+  let text = output.output.replace(/\r?\n$/, "").replaceAll("\0", "␀");
   if (expanded && output.source_context) text += (text ? "\n" : "") + output.source_context;
   if (!text.trim()) return "";
   return text.split("\n").map(raw => {

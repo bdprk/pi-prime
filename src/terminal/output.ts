@@ -84,7 +84,8 @@ export function plainText(text: string): string {
       moved = true;
       continue;
     }
-    const plain = stripTerminalControls(part).replace(/\r\n/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+    // Keep NUL record separators (rg -0, git -z) available to Code Mode.
+    const plain = stripTerminalControls(part).replace(/\r\n/g, "\n").replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
     if (!plain) continue;
     if (moved && output && !output.endsWith("\n") && !plain.startsWith("\n")) output += row === outputRow ? "\r" : "\n";
     output += plain;

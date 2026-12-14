@@ -1,4 +1,4 @@
-use super::super::tree::{Excludes, GlobFilter, INLINE_DIRS, normalized, tree_query};
+use super::super::tree::{Excludes, GlobFilter, INLINE_DIRS, RgGlobs, normalized, tree_query};
 use super::super::workspace::{Rules, WorkspaceManager};
 use super::super::{check_cancel, display_path, platform, trigram};
 use super::*;
@@ -238,6 +238,9 @@ pub(super) fn scan(
                 bail!("Long line requires shell streaming");
             }
             let chunk = &work[..split];
+            if o.binary_fallback && memchr::memchr(0, chunk).is_some() {
+                bail!("Binary file requires shell handling");
+            }
 
             if !o.invert_match && !o.line_regexp && state.trailing == 0 {
                 match m.fast_check(chunk, list) {
@@ -314,6 +317,8 @@ pub(super) struct WalkDir {
 }
 
 pub(super) struct FusedGrep<'a> {
+    rg_globs: RgGlobs,
+    saw_candidate: AtomicBool,
     pub(super) root: &'a Path,
     pub(super) opts: &'a ShellGrepOptions,
     pub(super) matcher: &'a Matcher<'a>,
@@ -477,18 +482,22 @@ impl<'a> FusedGrep<'a> {
             if self.overflow.load(Relaxed) {
                 break;
             }
-            if !self.opts.include_hidden
-                && (info.name.as_encoded_bytes().starts_with(b".") || info.is_hidden)
-            {
-                continue;
-            }
             let child = rel.join(&info.name);
             if info.traversable() && self.dir_excludes.matches(&child) {
                 continue;
             }
-            if rules.as_ref().is_some_and(|r| {
-                info.name == ".git" || r.ignored(&self.root.join(&child), info.traversable())
-            }) {
+            if self
+                .rg_globs
+                .skip(&child, info.traversable())
+                .unwrap_or_else(|| {
+                    (!self.opts.include_hidden
+                        && (info.name.as_encoded_bytes().starts_with(b".") || info.is_hidden))
+                        || rules.as_ref().is_some_and(|r| {
+                            info.name == ".git"
+                                || r.ignored(&self.root.join(&child), info.traversable())
+                        })
+                })
+            {
                 continue;
             }
             ensure!(
@@ -513,6 +522,9 @@ impl<'a> FusedGrep<'a> {
                     ));
                 }
             }
+        }
+        if !files.is_empty() && !self.opts.rg_globs.is_empty() {
+            self.saw_candidate.store(true, Relaxed);
         }
         Ok((files, subdirs))
     }
@@ -577,6 +589,12 @@ impl<'a> FusedGrep<'a> {
             });
         }
         self.run_walk_pipeline(initial_rules, cancel)?;
+        // Let the installed rg decide whether an empty search needs its
+        // "No files were searched" diagnostic (implicit vs explicit roots).
+        ensure!(
+            self.opts.rg_globs.is_empty() || self.saw_candidate.load(Relaxed),
+            "Empty glob search requires rg"
+        );
         let mut matched = self.matched.into_inner().unwrap();
         matched.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut out = assemble_result(
@@ -698,6 +716,7 @@ pub fn shell_grep(
     let dir = root.is_dir();
     let includes = Excludes::new(&o.include_globs)?;
     let excludes = Excludes::new(&o.exclude_globs)?;
+    let rg_globs = RgGlobs::new(&o.rg_globs, o.path_prefix.as_deref())?;
     let accepts = |rel: &Path| {
         (o.include_globs.is_empty() || includes.matches(rel)) && !excludes.matches(rel)
     };
@@ -724,7 +743,9 @@ pub fn shell_grep(
     // Indexed single-workspace path (trigram-pruned candidates)
     let workspace = super::super::workspace::workspace_root(&root);
     let root_in_git = workspace.join(".git").exists();
-    let trigram_eligible = o.respect_gitignore
+    // The normal index omits ignored files that explicit rg globs may restore.
+    let trigram_eligible = o.rg_globs.is_empty()
+        && o.respect_gitignore
         && !o.invert_match
         && o.max_depth.is_none()
         && o.exclude_dirs.is_empty()
@@ -788,6 +809,8 @@ pub fn shell_grep(
     let warm_plan =
         trigram_eligible.then(|| trigram::plan_query(pattern, o.literal, o.ignore_case));
     FusedGrep {
+        rg_globs,
+        saw_candidate: AtomicBool::new(false),
         root: &root,
         opts: o,
         matcher: &matcher,

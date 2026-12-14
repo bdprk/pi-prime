@@ -171,6 +171,9 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     assert.ok(rendered.includes('"中文 引号"') && !rendered.includes("cmd="), rendered);
     const exec = session.agent.state.tools.find(tool => tool.name === "exec_command");
     assert.ok(exec);
+    const records = await exec.execute("nul-delimited", { cmd: node("process.stdout.write('one.txt\\0two.txt\\0')") });
+    assert.equal((records.structuredContent as TerminalOutput).output, "one.txt\0two.txt\0");
+    assert.equal(records.content.find(item => item.type === "text")?.text, "Exit 0\none.txt␀two.txt␀");
     const jsonFailure = await exec.execute("json-log-before-failure", {
       cmd: `${node('console.log(JSON.stringify({step:"init",ok:true})); console.error("FATAL: fixture failure"); process.exit(7)')}${windows ? "; exit $LASTEXITCODE" : ""}`,
     });
