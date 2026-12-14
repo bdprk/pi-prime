@@ -485,7 +485,10 @@ export class TerminalRuntime {
     },
   ): Promise<TerminalOutput> {
     const { settleOutput, polling, interruptSent, update } = options;
-    const output = new OutputBuffer(Math.min(MAX_OUTPUT_BYTES, (maxTokens ?? DEFAULT_OUTPUT_TOKENS) * 4));
+    const output = new OutputBuffer(
+      Math.min(MAX_OUTPUT_BYTES, (maxTokens ?? DEFAULT_OUTPUT_TOKENS) * 4),
+      session.tty && process.platform === "win32",
+    );
     const deadline = performance.now() + yieldMs;
     let quietDeadline: number | undefined;
     let pendingStdinBytes = 0;

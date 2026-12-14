@@ -21,6 +21,19 @@ test("Windows terminal preserves columns separated by tabs", { skip: !windows },
   }
 });
 
+test("long JSON stays parseable when the Windows terminal scrolls at a soft wrap", { skip: !windows }, async t => {
+  const runtime = new TerminalRuntime();
+  t.after(() => runtime.dispose());
+  const record = { path: "src/" + "a".repeat(106) + "X.js", ok: true };
+  const content = "ok\n".repeat(32) + JSON.stringify(record) + "\n";
+  const result = await runtime.exec({
+    cwd, tty: true, yield_time_ms: 10_000, cmd: node("process.stdout.write(" + JSON.stringify(content) + ")"),
+  });
+  assert.equal(result.exit_code, 0);
+  assert.deepEqual(JSON.parse(result.output.slice(result.output.indexOf("{"))), record);
+  assert.equal(result.output, content);
+});
+
 test("zero-yield exit waits for a second poll to drain the final bytes", async t => {
   const runtime = new TerminalRuntime();
   t.after(() => runtime.dispose());

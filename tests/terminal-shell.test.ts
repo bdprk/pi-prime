@@ -270,6 +270,22 @@ test("ConPTY horizontal cursor moves separate fields and preserve indented rows"
   assert.ok(output.text.length < 512);
 });
 
+test("ConPTY joins only verified right-edge replays at scroll, including wide cells", () => {
+  for (const [cell, column] of [["D", 120], ["界", 119], ["😀", 119]] as const) {
+    const prefix = "a".repeat(column - 1);
+    const output = new OutputBuffer(2048, true);
+    output.append(Buffer.from(prefix + cell + "\x1b[m\r\n\x1b[31m\x1b[29;"));
+    output.append(Buffer.from(column + "H" + cell + cell + "rest\x1b[m\r\n"));
+    assert.equal(output.text, prefix + cell + cell + "rest\n");
+  }
+  const output = new OutputBuffer(2048, true);
+  output.append(Buffer.from("a".repeat(120) + "\x1b[30;120H\r\na\r\n"));
+  assert.equal(output.text, "a".repeat(120) + "\na\n");
+  const cleared = new OutputBuffer(2048, true);
+  cleared.append(Buffer.from("a".repeat(118) + "  \x1b[30;119H\x1b[?25h\r\n"));
+  assert.equal(cleared.text, "a".repeat(118) + "\n");
+});
+
 test("progress redraws fit the output budget before head/tail truncation", () => {
   const raw = Buffer.from(Array.from({ length: 2000 }, (_, i) =>
     `\rDownloading ${i + 1}/2000 [${Math.floor((i + 1) / 20)}%]`).join("") + "\nDONE\n");

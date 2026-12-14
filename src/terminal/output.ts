@@ -1,6 +1,7 @@
 // Head/tail retention follows OpenAI Codex b8dceb0d (Apache-2.0).
 import { stripVTControlCharacters } from "node:util";
 
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 export const terminalOutputSchema = Type.Object({
@@ -68,15 +69,32 @@ export function stripTerminalControls(text: string): string {
   return stripVTControlCharacters(text.replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, ""));
 }
 
-export function plainText(text: string): string {
+// The pseudo-terminal size passed to openpty in native/src/session.rs.
+const PTY_COLUMNS = 120;
+const PTY_ROWS = 30;
+
+function joinConPtyWraps(text: string): string {
+  // On scroll, ConPTY sends CRLF, returns to the right edge of the
+  // penultimate row and repaints its final cell to force a soft wrap.
+  // Only join a verified replay. A real newline followed by the same
+  // character, or a cursor motion elsewhere, must keep both characters.
+  return text.replace(/\x1b\[(?:\?25[hl]|[\d;:]*m)/g, "").replace(
+    /([^\r\n])\r\n\x1b\[(\d{1,2});(\d{1,3})[Hf]\1/gu,
+    (match, cell, row, column) =>
+      Number(row) === PTY_ROWS - 1 && Number(column) + visibleWidth(cell) === PTY_COLUMNS + 1 ? cell : match,
+  );
+}
+
+export function plainText(text: string, conPty = false): string {
   // ConPTY also redraws via column-1 moves. Fold same-row updates while
   // preserving moves to other rows as log boundaries.
   text = text.replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)/g, "");
+  if (conPty) text = joinConPtyWraps(text);
   // ConPTY encodes tabs as cursor motion, including an absolute column
   // for an indented new row. Never allocate padding from an arbitrary CSI.
   let padding = MAX_OUTPUT_BYTES;
   const gap = (width: number) => {
-    const n = Math.min(120, width, padding);
+    const n = Math.min(PTY_COLUMNS, width, padding);
     padding -= n;
     return " ".repeat(n);
   };
@@ -99,9 +117,15 @@ export function plainText(text: string): string {
     const plain = stripTerminalControls(part).replace(/\r\n/g, "\n").replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
     if (!plain) continue;
     if (moved && output && !output.endsWith("\n") && !plain.startsWith("\n")) {
-      output += row === outputRow ? "\r" : "\n".repeat(Math.min(100, Math.max(1, (row ?? 1) - (outputRow ?? 1))));
+      output += row === outputRow ? "\r" : "\n".repeat(Math.min(PTY_ROWS, Math.max(1, (row ?? 1) - (outputRow ?? 1))));
     }
-    if (indent) output += gap(indent);
+    if (indent && !plain.startsWith("\n")) output += gap(indent);
+    else if (conPty && row === PTY_ROWS && indent && indent < PTY_COLUMNS - 1) {
+      // A short final row can be cleared with spaces, followed by a
+      // move back to the true end of the text before the line feed.
+      const clear = PTY_COLUMNS - indent;
+      if (output.endsWith(" ".repeat(clear))) output = output.slice(0, -clear);
+    }
     indent = 0;
     output += plain;
     if (row !== undefined) row += plain.split("\n").length - 1;
@@ -125,9 +149,11 @@ export class OutputBuffer {
   originalBytes = 0;
 
   readonly maxBytes: number;
+  private readonly conPty: boolean;
 
-  constructor(maxBytes: number) {
+  constructor(maxBytes: number, conPty = false) {
     this.maxBytes = maxBytes;
+    this.conPty = conPty;
   }
 
   append(bytes: Buffer): void {
@@ -206,9 +232,9 @@ export class OutputBuffer {
 
   get text(): string {
     if (this.maxBytes === 0) return "";
-    if (!this.truncated) return plainText(Buffer.concat([this.head, this.tail]).toString("utf8"));
-    let head = plainText(utf8(this.head, false, true));
-    let tail = plainText(utf8(this.tail, true, false));
+    if (!this.truncated) return plainText(Buffer.concat([this.head, this.tail]).toString("utf8"), this.conPty);
+    let head = plainText(utf8(this.head, false, true), this.conPty);
+    let tail = plainText(utf8(this.tail, true, false), this.conPty);
     const headBreak = head.lastIndexOf("\n");
     const tailBreak = tail.indexOf("\n");
     if (headBreak >= 0 && head.slice(0, headBreak + 1).trim()) head = head.slice(0, headBreak + 1);
