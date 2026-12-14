@@ -135,7 +135,7 @@ Omitted fields keep their original values. The whole batch goes through permissi
 <details>
 <summary>Source excerpts for failed checks</summary>
 
-On a failed build, type check or test, `exec_command` and the final `write_stdin` poll can attach up to three nearby source excerpts (4 KiB total). Plain TypeScript diagnostics, JS stack frames and Rust test panics are recognized. The excerpts show the current files, which may have changed since the command ran.
+On a failed build, type check or test, `exec_command` and the final `write_stdin` poll can attach up to three nearby source excerpts (4 KiB total). This covers plain TypeScript diagnostics, JS stack frames, Rust test panics and single-line Rust compiler diagnostics. Excerpts show the current files. When the compiler printed a line, the text must still match. Expand a terminal card to see the excerpts.
 
 Pi handles each excerpt as a nested `read` with the usual permission checks. Only local project source files are eligible. Interactive sessions, interrupted commands, truncated results and status-only requests skip this step. Code Mode exposes the excerpts separately in `source_context`. The command’s `output`, exit status and logs stay intact.
 

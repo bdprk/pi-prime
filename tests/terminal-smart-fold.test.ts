@@ -56,6 +56,18 @@ test("only failed checks with budget to spare can request small, permitted sourc
   assert.match((await run(stack, "node --test test.js"))!, /> 1 \| permitted 1/);
   await writeFile(join(dir, "main.rs"), "x");
   assert.match((await run("thread 'x' panicked at main.rs:3:5:", "cargo test"))!, /> 3 \| permitted 3/);
+  const cargo = 'cargo clippy --manifest-path "native crate/Cargo.toml" -- -D warnings';
+  const rust = "error: unused import\n --> src/lib.rs:3:5\n  |\n3 | permitted 3\n  | ^^^^^^^^^^^";
+  await mkdir(join(dir, "native crate", "src"), { recursive: true });
+  await writeFile(join(dir, "native crate", "src", "lib.rs"), "x");
+  const excerpt = await run(rust, cargo);
+  assert.match(excerpt!, /Source \(lib[\\/]native crate[\\/]src[\\/]lib.rs:3\)/);
+  assert.equal(await run(rust, cargo.replace("--manifest-path ", "--manifest-path=")), excerpt);
+  assert.equal(await run(rust.replace("permitted", "changed"), cargo), undefined);
+  calls.length = 0;
+  assert.equal(await run(rust.replace("  | ^", "4 | ^"), cargo), undefined);
+  assert.equal(await run(rust, "cargo check --manifest-path $MANIFEST"), undefined);
+  assert.deepEqual(calls, []);
   assert.equal(await run("a test.ts:6:3 - error TS1234\n6 | existing frame", "tsc"), undefined);
   assert.equal(await run(Array.from({ length: 8 }, (_, i) => diag.replace("(6", `(${i * 10 + 1}`)).join("\n")).then(s => s?.match(/Source \(/g)?.length), 3);
   assert.equal(await run(diag, undefined, {}, undefined, { ...ctx, executeTool: async () => { throw Error("blocked"); } }), undefined);
