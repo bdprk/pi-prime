@@ -104,7 +104,8 @@ test("failed commands and their final poll attach project excerpts through Pi's 
     const change = () => tool("edit").execute("replace-span", { path, edits: [{ oldText: "one", through: "three", newText: "short" }] });
     await assert.rejects(change(), /not fully read/);
     assert.equal(await readFile(join(cwd, path), "utf8"), original);
-    await tool("read").execute("explicit-read", { path });
+    const nested = session.extensionRunner.createToolContext("explicit-read", undefined);
+    assert.equal((await nested.executeTool("read", { path })).isError, false);
     await change();
     assert.equal(await readFile(join(cwd, path), "utf8"), "short\n");
   } finally {

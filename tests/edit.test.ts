@@ -30,7 +30,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, content: str
 
 async function observedFile(t: { after(fn: () => Promise<void>): void }, content: string) {
 	const f = await fixture(t, content);
-	const hooks = new Map<string, () => void>();
+	const hooks = new Map<string, (event?: unknown) => void>();
 	const tools = new Map<string, ToolDefinition>();
 	const api = {
 		getSettings: () => ({}),
@@ -40,7 +40,13 @@ async function observedFile(t: { after(fn: () => Promise<void>): void }, content
 	const history = editSession(api);
 	read(api, history);
 	edit(api, history);
-	const run = (name: string, args: object) => tools.get(name)!.execute("test", { path: "sample.txt", ...args }, undefined, undefined, f.ctx);
+	let seq = 0;
+	const run = async (name: string, args: object) => {
+		const toolCallId = String(++seq);
+		const result = await tools.get(name)!.execute(toolCallId, { path: "sample.txt", ...args }, undefined, undefined, f.ctx);
+		hooks.get("tool_execution_end")!({ toolName: name, toolCallId, result, isError: false });
+		return result;
+	};
 	return {
 		...f, hooks, run,
 		prepare: (args: object) => tools.get("edit")!.prepareArguments!({ path: "sample.txt", ...args }) as { edits: Edit[] },

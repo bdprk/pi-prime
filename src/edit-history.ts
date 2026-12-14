@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isDeepStrictEqual } from "node:util";
+import type { ExtensionAPI, ToolExecutionEndEvent } from "@earendil-works/pi-coding-agent";
 import type { Edit } from "./edit.ts";
 import { lruSet } from "./utils.ts";
 
@@ -7,10 +8,12 @@ function digest(bytes: Uint8Array) {
 	return createHash("sha256").update(bytes).digest("hex");
 }
 
-// Record only the bytes actually shown by read. A matching pair of delimiters
-// says nothing about whether the intervening text was read or has since changed.
+type Page = { path: string; start: number; end: number; hash: string };
+type ReadValue = string | { atLine: number; oldText: string };
+
 export class EditHistory {
-	private readonly windows = new Map<string, { path: string; start: number; end: number; hash: string }>();
+	private readonly pending = new Map<string, { page: Page; text: string; value: ReadValue }>();
+	private readonly windows = new Map<string, Page>();
 	private readonly drafts = new Map<string, { path: string; hash: string; index: number; batch: string }>();
 
 	saveDraft(path: string, bytes: Buffer, edits: Edit[], index: number): string | undefined {
@@ -48,10 +51,24 @@ export class EditHistory {
 		}
 	}
 
-	remember(path: string, start: number, bytes: Uint8Array): void {
+	// Result hooks may still reject or redact a read. Hold the original return
+	// values only until Pi delivers the final result, then retain just the page.
+	stage(id: string, path: string, start: number, bytes: Uint8Array, text: string, value: ReadValue): void {
 		if (!bytes.length) return;
-		const end = start + bytes.length;
-		lruSet(this.windows, JSON.stringify([path, start, end]), { path, start, end, hash: digest(bytes) }, 512);
+		const page = { path, start, end: start + bytes.length, hash: digest(bytes) };
+		lruSet(this.pending, id, { page, text, value: typeof value === "string" ? value : { ...value } }, 512);
+	}
+
+	deliver({ toolCallId, parentToolCallId, result, isError }: ToolExecutionEndEvent): void {
+		const pending = this.pending.get(toolCallId);
+		this.pending.delete(toolCallId);
+		if (!pending || isError) return;
+		const { page, text, value } = pending;
+		const block = result.content?.[0];
+		if (block?.type !== "text" || block.text !== text) return;
+		// Nested callers such as Code Mode receive the structured value.
+		if (parentToolCallId !== undefined && !isDeepStrictEqual(result.structuredContent, value)) return;
+		lruSet(this.windows, JSON.stringify([page.path, page.start, page.end]), page, 512);
 	}
 
 	// A span may cross several reads, including overlapping windows. A gap
@@ -76,6 +93,9 @@ export class EditHistory {
 
 export function editSession(pi: ExtensionAPI) {
 	let history = new EditHistory();
+	pi.on("tool_execution_end", event => {
+		if (event.toolName === "read") history.deliver(event);
+	});
 	// In-flight reads retain their own instance across a branch switch.
 	const reset = () => { history = new EditHistory(); };
 	pi.on("session_start", reset);
