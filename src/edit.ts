@@ -545,6 +545,11 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 				} finally {
 					await handle.close();
 				}
+				// A queued edit may outlive its session branch or a compaction.
+				const hasSpan = edits.some(e => e.through !== undefined);
+				if (hasSpan && history?.() !== seen) {
+					throw new Error("The read history expired. Read the span again. This call made no changes.");
+				}
 				if (retryId !== undefined) {
 					if (!seen || history?.() !== seen) throw new Error("The retry expired. This call made no changes.");
 					seen.consume(retryId, bytes);
@@ -553,7 +558,7 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 				const bom = bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? "\uFEFF" : "";
 				try {
 					before = decodeUtf8Text(bytes, path).slice(bom.length);
-					const covered = edits.some(e => e.through !== undefined) ? seen?.coverage(absolute, bytes) : undefined;
+					const covered = hasSpan ? seen?.coverage(absolute, bytes) : undefined;
 					after = replaceExact(before, edits, path, !!bom, covered);
 				} catch (error) {
 					let hint = "";

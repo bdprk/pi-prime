@@ -198,6 +198,20 @@ test("through rejects a changed interior, a different file, and observations fro
 	assert.equal(await f.read(), "unrelated\nok\n");
 });
 
+test("a queued span cannot use read coverage from before a session reset", async t => {
+	const body = "start\nbody\nend\n";
+	const f = await observedFile(t, body);
+	await f.see();
+	let release!: () => void;
+	const held = new Promise<void>(resolve => { release = resolve; });
+	const lock = mutateFile(f.path, () => held);
+	const queued = f.change({ oldText: "start", through: "end", newText: "short" });
+	f.hooks.get("session_compact")!();
+	release();
+	await Promise.all([lock, assert.rejects(queued, /expired.*made no changes/)]);
+	assert.equal(await f.read(), body);
+});
+
 test("through needs two exact non-overlapping boundaries and cannot expand over a second edit", async t => {
 	const body = "first A\ninner B\nend C\nend D\ntrailing";
 	const f = await observedFile(t, body);
