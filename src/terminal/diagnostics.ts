@@ -2,7 +2,7 @@ import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readForDisplay } from "../edit-history.ts";
+import { readForDisplay } from "../read.ts";
 import { MAX_OUTPUT_BYTES } from "./output.ts";
 import { DEFAULT_OUTPUT_TOKENS, getModelDisplay, type TerminalOutput } from "./runtime.ts";
 import { tokenizeForInspection, word } from "./shell-lexer.ts";
@@ -88,9 +88,9 @@ async function localFile(root: string, cwd: string | null, path: string) {
   const name = relative(root, file);
   if (!name || isAbsolute(name) || /^[@~]|[:\x00-\x1f]/.test(name) || basename(file).startsWith(".")) return;
   if (!(await projectDirectories(root, dirname(file))).length) return;
-  const info = await lstat(file);
-  if (!info.isFile() || info.nlink !== 1 || info.size > 2 * 1024 * 1024) return;
-  return name;
+  const info = await lstat(file, { bigint: true });
+  if (!info.isFile() || !info.ino || info.nlink !== 1n || info.size > 2n * 1024n * 1024n) return;
+  return { name, file, info };
 }
 
 export async function addSourceContext(
@@ -117,14 +117,23 @@ export async function addSourceContext(
   for (const { path, line, expected } of locations(text)) {
     if (signal?.aborted || ++attempts > 12 || reads >= 3 || remaining < 128) break;
     try {
-      const name = await localFile(ctx.cwd, cwd, path);
-      if (!name || covered.get(name)?.some(n => Math.abs(n - line) <= radius)) continue;
+      const source = await localFile(ctx.cwd, cwd, path);
+      if (!source || covered.get(source.name)?.some(n => Math.abs(n - line) <= radius)) continue;
+      const { name, file, info } = source;
       covered.set(name, [...(covered.get(name) ?? []), line]);
       reads++;
       const offset = Math.max(1, line - radius);
       // Going through Pi keeps read hooks, permissions and lossless text checks in effect.
       const args = { path: name, offset, limit: line + radius - offset + 1, forEdit: true };
-      const { isError, result } = await readForDisplay(() => ctx.executeTool("read", args, { signal }));
+      // A hook can wait for approval or rewrite the input. Check the actual
+      // handle before even sniffing its bytes, then recheck every path component.
+      const matches = (s: typeof info) => s.isFile() && s.dev === info.dev && s.ino === info.ino &&
+        s.nlink === 1n && s.size === info.size && s.mtimeNs === info.mtimeNs && s.ctimeNs === info.ctimeNs;
+      const { isError, result } = await readForDisplay(async (opened, handle) => {
+        if (opened !== file || !matches(await handle.stat({ bigint: true }))) return false;
+        const current = await localFile(ctx.cwd, ctx.cwd, name);
+        return !!current && matches(current.info);
+      }, () => ctx.executeTool("read", args, { signal }));
       const part = result.content[0];
       if (isError || signal?.aborted || part?.type !== "text") continue;
       const block = JSON.parse(part.text);

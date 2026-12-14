@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { constants, type Stats } from "node:fs";
 import { isUtf8 } from "node:buffer";
 import { access, lstat, type FileHandle } from "node:fs/promises";
@@ -11,6 +12,14 @@ const resizeOmission = "[Image omitted: could not be resized below the inline im
 const decodeOmission = "[Image omitted: file could not be decoded or processed as a valid image.]";
 const IMAGE_SNIFF_BYTES = 4100;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+// Diagnostic reads go through Pi's hooks, but only the approved source may be
+// opened for display. They never provide read coverage for an edit.
+type DisplayGuard = (path: string, handle: FileHandle) => Promise<boolean>;
+const preview = new AsyncLocalStorage<DisplayGuard>();
+export function readForDisplay<T>(guard: DisplayGuard, read: () => T): T {
+	return preview.run(guard, read);
+}
 
 function startsWithBytes(buffer: Buffer, bytes: readonly number[]): boolean {
 	if (buffer.length < bytes.length) return false;
@@ -144,7 +153,8 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 			let bytes = 0, newlines = 0, last = -1, isTextFile = false;
 			let imageBytes = 0;
 			let hasUnscannedLines = false;
-			const seen = history?.();
+			const guard = preview.getStore();
+			const seen = guard ? undefined : history?.();
 			let sourcePath = "", sampleStart = 0;
 			const line = args.offset ?? 1, endLine = line + (args.limit ?? Infinity);
 			const totalLines = () => newlines + Number(bytes > 0 && last !== 10);
@@ -179,6 +189,16 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				if (line > Math.max(1, totalLines())) throw new Error(`Offset ${line} is beyond end of file (${totalLines()} lines total).`);
 			}
 			let opened: { path: string; handle: FileHandle; stats: Stats } | undefined;
+			const openFile = async (path: string) => {
+				const file = await openRegularForRead(path, "read");
+				try {
+					if (guard && !await guard(path, file.handle)) throw new Error("Diagnostic source changed before reading.");
+					return { path, ...file };
+				} catch (error) {
+					await file.handle.close();
+					throw error;
+				}
+			};
 			const takeOpened = async (path: string) => {
 				if (opened && opened.path === path) {
 					const current = opened;
@@ -190,7 +210,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 					opened = undefined;
 					await stale.handle.close().catch(() => {});
 				}
-				return { path, ...(await openRegularForRead(path, "read")) };
+				return openFile(path);
 			};
 			const tool = createReadToolDefinition(ctx.cwd, { autoResizeImages: pi.getSettings().images?.autoResize, operations: {
 				async access(path) {
@@ -198,8 +218,8 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 					await access(path, constants.R_OK);
 				},
 				async detectImageMimeType(path) {
-					const current = await openRegularForRead(path, "read");
-					opened = { path, ...current };
+					const current = await openFile(path);
+					opened = current;
 					const sniff = Buffer.alloc(IMAGE_SNIFF_BYTES);
 					const { bytesRead } = await current.handle.read(sniff, 0, IMAGE_SNIFF_BYTES, 0);
 					const mime = await detectImageMimeTypeFromHandle(sniff.subarray(0, bytesRead), current.handle, current.stats.size);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -31,16 +31,21 @@ test("failed commands and their final poll attach project excerpts through Pi's 
   const settingsManager = SettingsManager.inMemory({ defaultTools: ["read"] });
   const calls: unknown[] = [];
   let block = false;
+  let replace = false;
   const loader = new DefaultResourceLoader({
     cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     extensionFactories: [betterTerminal, pi => {
       const history = editSession(pi);
       read(pi, history);
       edit(pi, history);
-      pi.on("tool_call", event => {
+      pi.on("tool_call", async event => {
         if (event.toolName !== "read") return;
         calls.push(event.input);
         if (block) return { block: true, reason: "private" };
+        if (replace) {
+          await rename(join(dir, "demo.ts"), join(dir, "previous.ts"));
+          await writeFile(join(dir, "demo.ts"), "one\r\nnew\r\nthree\r\n");
+        }
       });
     }],
   });
@@ -85,6 +90,12 @@ test("failed commands and their final poll attach project excerpts through Pi's 
     assert.equal((denied.structuredContent as TerminalOutput).source_context, undefined);
     assert.equal((denied.structuredContent as TerminalOutput).exit_code, 2);
     block = false;
+    // A build or a save can replace a path while the read is waiting for approval.
+    replace = true;
+    const replaced = await exec("replaced", 15_000);
+    replace = false;
+    assert.equal((replaced.structuredContent as TerminalOutput).source_context, undefined);
+    assert.equal((replaced.structuredContent as TerminalOutput).exit_code, 2);
     const path = join("sub", "demo.ts");
     const original = "one\n" + "x".repeat(5000) + "\nthree\n";
     await writeFile(join(cwd, path), original);
