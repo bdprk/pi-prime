@@ -1,6 +1,8 @@
 import { isAbsolute, relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createEditToolDefinition, generateDiffString, generateUnifiedPatch, type EditToolDetails, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
+import { Check } from "typebox/value";
 import type { EditHistory } from "./edit-history.ts";
 import { decodeUtf8Text, mutateFile, openRegularForRead, resolveFilePath, validateWritePath, validateWriteText, writeTextFile, type FileIdentity, type FileMutationOutcome } from "./file-contract.ts";
 
@@ -14,6 +16,22 @@ const replacement = Type.Object({
 	})),
 });
 export type Edit = Static<typeof replacement>;
+const retrySchema = Type.Object({
+	id: Type.String(),
+	oldText: Type.Optional(Type.String()),
+	newText: Type.Optional(Type.String()),
+	atLine: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+	through: Type.Optional(Type.String({ minLength: 1 })),
+}, { additionalProperties: false, description: "Instead of edits, use the id from a failed batch and only the changed fields of the failed item. All replacements are checked again." });
+
+class MatchError extends Error {
+	readonly index: number;
+	constructor(index: number, message: string) {
+		super(message);
+		this.index = index;
+	}
+}
+
 const toLF = (text: string) => text.replace(/\r\n?/g, "\n");
 
 const MAX_LOCATE_BYTES = 2_000_000;
@@ -308,7 +326,7 @@ function lineOffsets(text: string, edits: Edit[], path: string): number[] {
 			current++;
 		}
 		if (!text || current !== line) {
-			throw new Error(`edits[${index}].atLine requests line ${line} beyond the end of ${path} (${text ? current : 0} lines total).`);
+			throw new MatchError(index, `edits[${index}].atLine requests line ${line} beyond the end of ${path} (${text ? current : 0} lines total).`);
 		}
 		offsets[index] = start;
 	}
@@ -365,32 +383,32 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 			if (!complete || !lines.startsWith(needle, start)) {
 				const hint = lineMismatch(lines, start, atLine, needle);
 				const bomHint = includesBom && atLine > 1 && lines[start] !== "\uFEFF" ? " Only line 1 strips a BOM." : "";
-				throw new Error(`No exact match for edits[${i}].oldText in ${path}. ${hint}${bomHint} Use read with offset=${atLine} to check the block.`);
+				throw new MatchError(i, `No exact match for edits[${i}].oldText in ${path}. ${hint}${bomHint} Use read with offset=${atLine} to check the block.`);
 			}
-			return { start, end, newText: toLF(newText), atLine };
+			return { start, end, newText: toLF(newText), atLine, index: i };
 		}
 		const needle = toLF(oldText);
 		const start = anchored ? 0 : normalized.indexOf(needle);
 		if (start < 0 || (anchored && !normalized.startsWith(needle))) {
 			const hint = hasBareCR ? "" : locateClosestMatch(normalized, needle, anchored);
-			throw new Error(`No exact match for edits[${i}].oldText in ${path}.${hint} Read the file again and copy the current text including whitespace.`);
+			throw new MatchError(i, `No exact match for edits[${i}].oldText in ${path}.${hint} Read the file again and copy the current text including whitespace.`);
 		}
 		if (!anchored && normalized.indexOf(needle, start + 1) >= 0) {
 			const hint = through !== undefined ? ". Extend the opening excerpt until it is unique."
 				: hasBareCR ? ". Include more surrounding context." : duplicateLineHint(original, normalized, needle, start, hasBom);
-			throw new Error(`edits[${i}].oldText is not unique in ${path}${hint}`);
+			throw new MatchError(i, `edits[${i}].oldText is not unique in ${path}${hint}`);
 		}
 		let end = start + needle.length;
 		if (through !== undefined) {
 			const closing = toLF(through);
 			const last = normalized.indexOf(closing, end);
-			if (last < 0) throw new Error(`No exact match for edits[${i}].through after oldText in ${path}. Use two non-overlapping excerpts.`);
+			if (last < 0) throw new MatchError(i, `No exact match for edits[${i}].through after oldText in ${path}. Use two non-overlapping excerpts.`);
 			if (normalized.indexOf(closing, last + 1) >= 0) {
-				throw new Error(`edits[${i}].through is not unique after oldText in ${path}. Include more text before the closing boundary.`);
+				throw new MatchError(i, `edits[${i}].through is not unique after oldText in ${path}. Include more text before the closing boundary.`);
 			}
 			end = last + closing.length;
 		}
-		return { start, end, newText: toLF(newText), atLine, through };
+		return { start, end, newText: toLF(newText), atLine, through, index: i };
 	}).sort((a, b) => a.start - b.start);
 
 	// Only CRLF changes offsets. Follow the sorted edits once, preserving the original bytes between them.
@@ -410,7 +428,7 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 	};
 	let cursor = 0, previousEnd = 0;
 	let checkedChars = 0, checkedBytes = hasBom ? 3 : 0;
-	for (const { start, end, newText, atLine, through } of matches) {
+	for (const { start, end, newText, atLine, through, index } of matches) {
 		if (start < previousEnd) throw new Error(`The replacements overlap in ${path}. Merge them into one edit.`);
 		const from = rawOffset(start);
 		append(original.slice(cursor, from));
@@ -423,7 +441,7 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 			if (!covered?.(first, checkedBytes)) {
 				const line = 1 + countBreaks(original, 0, from);
 				const count = 1 + countBreaks(original, from, cursor - 1);
-				throw new Error(`The span in ${path} was not fully read or has changed. Use read with offset=${line}, limit=${count} and follow any truncation notice before retrying.`);
+				throw new MatchError(index, `The span in ${path} was not fully read or has changed. Use read with offset=${line}, limit=${count} and follow any truncation notice before retrying.`);
 			}
 		}
 		if (normalized.slice(start, end) === newText) {
@@ -457,24 +475,55 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 	const builtin = createEditToolDefinition(process.cwd());
 	const parameters = Type.Object({
 		path: builtin.parameters.properties.path,
-		edits: Type.Array(replacement, { description: "Non-overlapping replacements, all matched against the original file." }),
+		edits: Type.Optional(Type.Array(replacement, { description: "Non-overlapping replacements, all matched against the original file." })),
+		retry: Type.Optional(retrySchema),
 	});
 	pi.registerTool<typeof parameters, EditToolDetails & FileMutationOutcome>({
 		...builtin,
 		parameters,
+		// Expand before Pi validates the call and shows it to permission hooks. Never
+		// reuse the model's object, which is also part of the session transcript.
+		prepareArguments(input) {
+			if (!input || typeof input !== "object" || !("retry" in input) || input.retry == null) return builtin.prepareArguments!(input);
+			const args = input as Record<string, unknown>;
+			if (Object.keys(args).some(key => key !== "path" && key !== "retry" && args[key] != null)) {
+				throw new Error("Pass only path and retry. Put changed fields inside retry. This call made no changes.");
+			}
+			const retry = Object.fromEntries(Object.entries(input.retry).filter(([, value]) => value != null));
+			if (typeof args.path !== "string" || !Check(retrySchema, retry) || !history) {
+				throw new Error("Invalid retry. Supply the same path, the returned id and only changed replacement fields. This call made no changes.");
+			}
+			return { ...args, path: args.path, retry, edits: history().revise(retry) };
+		},
 		description: "Edit a file by exact text replacement. Each oldText must be unique unless atLine pins complete lines. To replace a long block already read, supply its exact opening as oldText and its exact ending as through (inclusive), without atLine.",
 		promptGuidelines: [
 			"Batch non-overlapping edits to one file. Keep oldText short and exact. When reusing a whole read(forEdit) block, keep its atLine. Otherwise omit atLine for unique oldText, including excerpts (use null if required). For repeated text, pin complete lines to their verified 1-based start in the original file. Never guess line numbers.",
 		],
 		// Pi's speculative preview accepts fuzzy matches. Show the diff of the actual edit on completion.
-		renderCall(args, theme, ctx) { return builtin.renderCall!(args, theme, { ...ctx, argsComplete: false }); },
+		renderCall(args, theme, ctx) {
+			const display = { ...args, edits: args.edits ?? [] };
+			return builtin.renderCall!(display, theme, { ...ctx, args: display, argsComplete: false });
+		},
+		renderResult(result, options, theme, ctx) {
+			const args = { ...ctx.args, edits: ctx.args.edits ?? [] };
+			return builtin.renderResult!(result, options, theme, { ...ctx, args });
+		},
 		async execute(_id, args, signal, _onUpdate, ctx) {
 			if ("atLine" in args) throw new Error("Put atLine inside the corresponding edits[] item. This call made no changes.");
 			let { path, edits } = args;
 			const seen = history?.();
+			const retryId = args.retry?.id;
 			const absolute = resolveFilePath(path, ctx.cwd);
 			validateWritePath(absolute);
-			for (const { oldText, newText, through } of edits) {
+			if (args.retry) {
+				const revised = Check(retrySchema, args.retry) && seen?.revise(args.retry, absolute);
+				if (!revised || (edits && !isDeepStrictEqual(edits, revised))) throw new Error("Invalid retry batch. This call made no changes.");
+				edits = revised;
+			}
+			if (!edits?.length) throw new Error("Supply edits or retry. This call made no changes.");
+			for (const item of edits) {
+				if ("retry" in item) throw new Error("Pass retry alongside path and omit edits. This call made no changes.");
+				const { oldText, newText, through } = item;
 				validateWriteText(oldText);
 				validateWriteText(newText);
 				if (through !== undefined) validateWriteText(through);
@@ -494,6 +543,10 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 				} finally {
 					await handle.close();
 				}
+				if (retryId !== undefined) {
+					if (!seen || history?.() !== seen) throw new Error("The retry expired. This call made no changes.");
+					seen.consume(retryId, bytes);
+				}
 				let before: string, after: string;
 				const bom = bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? "\uFEFF" : "";
 				try {
@@ -501,7 +554,12 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 					const covered = edits.some(e => e.through !== undefined) ? seen?.coverage(absolute, bytes) : undefined;
 					after = replaceExact(before, edits, path, !!bom, covered);
 				} catch (error) {
-					throw new Error(`${(error as Error).message} This call made no changes.`, { cause: error });
+					let hint = "";
+					if (error instanceof MatchError) {
+						const id = seen?.saveDraft(absolute, bytes, edits, error.index);
+						if (id) hint = `Retry edits[${error.index}] with the same path and retry:{"id":"${id}"} plus changed fields inside retry. Omit edits. All ${edits.length} replacements will be rechecked.\n`;
+					}
+					throw new Error(`${hint}${(error as Error).message} This call made no changes.`, { cause: error });
 				}
 				if (after === before) return { content: [{ type: "text", text: `No write needed for ${path}.` }], details: { path, changed: false, diff: "", patch: "" } };
 				const oldLF = toLF(before), newLF = toLF(after);

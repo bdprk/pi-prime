@@ -93,7 +93,7 @@ Measured on public GitHub Actions runners (`windows-latest`, `ubuntu-latest`, `m
 | **TUI & Live Secret Redaction** | Upgraded `/model` (`Ctrl+L`) with global search, Pi `rank`/`label` support, favorites, reordering, and per-model thinking persistence, live `≈ tok/s` footer, and display-only secret redaction (keys, JWTs, PEMs, credentials) without mutating model inputs or logs. |
 
 <details>
-<summary>Edit a long block without repeating the original text</summary>
+<summary>Edit long blocks and correct a failed batch</summary>
 
 Once `read` has covered a block, `edit` can replace it from the exact opening `oldText` through the exact closing `through`, including both. The opening must be unique in the file and the closing unique after it. Omit `atLine`. For example, after reading the full section, remove it with a single replacement.
 
@@ -121,6 +121,14 @@ If `oldText` matches multiple locations and you omit `atLine`, the whole batch f
 ```
 
 Choose the intended block and keep its heading in `newText`. If the sections swap before you retry, the heading check catches it. Each block uses the fewest extra lines needed within two lines on each side. If the target is missing or unclear, read the surrounding lines first.
+
+When one match in a batch fails, the error may include a retry ID for that item. If the original `oldText` was the complete line `timeout = 30` and you verified the intended line is 4, pass the ID and just the correction.
+
+```js
+await tools.edit({ path: "config.ini", retry: { id, atLine: 4 } })
+```
+
+Omitted fields keep their original values. The whole batch goes through permission checks and exact matching again. A different file or changed contents invalidate the retry. IDs are single-use and local to the current session branch. Pi-prime keeps up to eight failed batches (256 KiB each) in memory and clears them on compaction. Without an ID, resubmit the complete batch.
 
 </details>
 

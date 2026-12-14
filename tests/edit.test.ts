@@ -43,10 +43,115 @@ async function observedFile(t: { after(fn: () => Promise<void>): void }, content
 	const run = (name: string, args: object) => tools.get(name)!.execute("test", { path: "sample.txt", ...args }, undefined, undefined, f.ctx);
 	return {
 		...f, hooks, run,
+		prepare: (args: object) => tools.get("edit")!.prepareArguments!({ path: "sample.txt", ...args }) as { edits: Edit[] },
 		see: (offset?: number, limit?: number, forEdit?: boolean) => run("read", { offset, limit, forEdit }),
 		change: (...edits: Edit[]) => run("edit", { edits }),
 	};
 }
+
+async function retryId(failure: Promise<unknown>, index: number): Promise<string> {
+	let id = "";
+	await assert.rejects(failure, (error: Error) => {
+		const match = /Retry edits\[(\d+)\].*?"id":"([a-f0-9]+)"/.exec(error.message);
+		assert.ok(match, error.message);
+		assert.equal(Number(match[1]), index);
+		id = match[2];
+		assert.match(error.message, /made no changes/);
+		return true;
+	});
+	return id;
+}
+
+test("a retry patches only the failed replacement and presents the entire batch to Pi", async t => {
+	const file = "\uFEFFhead\r\n[red]\r\nn = 1\n[blue]\r\nn = 1\ntail";
+	const f = await observedFile(t, file);
+	const first = { oldText: "head", newText: "start" };
+	const repeat = { oldText: "n = 1", newText: "n = 7" };
+	const last = { oldText: "tail", newText: "end" };
+	const id = await retryId(f.change(first, repeat, last), 1);
+	assert.equal(await f.read(), file);
+	first.newText = "changed after failure";
+	const retry = { id, atLine: 5 };
+	const prepared = f.prepare({ retry });
+	assert.deepEqual(prepared.edits, [{ ...first, newText: "start" }, { ...repeat, atLine: 5 }, last]);
+	assert.ok(Check(tool.parameters, prepared));
+	prepared.edits[0].newText = "tampered";
+	await assert.rejects(f.run("edit", prepared), /retry/i);
+	assert.equal(await f.read(), file);
+	await f.run("edit", f.prepare({ retry }));
+	assert.equal(await f.read(), "\uFEFFstart\r\n[red]\r\nn = 1\n[blue]\r\nn = 7\nend");
+	assert.throws(() => f.prepare({ retry }), /already used/);
+});
+
+test("retries recheck every match and roll forward to a fresh id on another failure", async t => {
+	const f = await observedFile(t, "one\ntwo\nthree");
+	const first = await retryId(f.change({ oldText: "missing", newText: "1" }, { oldText: "two", newText: "2" }, { oldText: "wrong", newText: "3" }), 0);
+	const second = await retryId(f.run("edit", f.prepare({ retry: { id: first, oldText: "one" } })), 2);
+	assert.notEqual(first, second);
+	assert.equal(await f.read(), "one\ntwo\nthree");
+	assert.throws(() => f.prepare({ retry: { id: first } }), /already used/);
+	await f.run("edit", f.prepare({ retry: { id: second, oldText: "three", newText: "III" } }));
+	assert.equal(await f.read(), "1\n2\nIII");
+});
+
+test("retry ids cannot cross files, file changes, history resets or concurrent calls", async t => {
+	const file = "one\ntwo\nthree";
+	const f = await observedFile(t, file);
+	const start = () => retryId(f.change({ oldText: "one", newText: "ONE" }, { oldText: "text", newText: "TWO" }), 1);
+	const other = join(f.ctx.cwd, "second.txt");
+	await writeFile(other, file);
+	const retry = { id: await start(), oldText: "two" };
+	const ready = f.prepare({ retry });
+	await assert.rejects(f.run("edit", { ...ready, path: other }), /different path/);
+	assert.equal(await readFile(other, "utf8"), file);
+	await writeFile(f.path, file.replace("three", "other"));
+	await assert.rejects(f.run("edit", ready), /file changed/);
+	await writeFile(f.path, file);
+	await assert.rejects(f.run("edit", ready), /already used/);
+	for (const event of ["session_tree", "session_compact", "session_start", "session_shutdown"]) {
+		const pending = f.prepare({ retry: { ...retry, id: await start() } });
+		f.hooks.get(event)!();
+		await assert.rejects(f.run("edit", pending), /expired/);
+	}
+	const fresh = f.prepare({ retry: { ...retry, id: await start() } });
+	const attempts = await Promise.allSettled([f.run("edit", fresh), f.run("edit", fresh)]);
+	assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1);
+	assert.equal(await f.read(), "ONE\nTWO\nthree");
+});
+
+test("retry never relaxes read coverage and invalid or mixed calls cannot write a subset", async t => {
+	const file = "before\nopen\nbody\nclose\nafter";
+	const f = await observedFile(t, file);
+	const edit = { oldText: "before", newText: "changed" };
+	const id = await retryId(f.change(edit, { oldText: "open", through: "close", newText: "short" }), 1);
+	const retry = { id };
+	for (const args of [{ retry, edits: [edit] }, { retry: { id, atLine: 0 } }, { retry: { id, index: 0 } }, { retry: "unknown" }]) {
+		assert.throws(() => f.prepare(args), /retry/i);
+	}
+	await assert.rejects(f.run("edit", { edits: [{ ...edit, retry }] }), /retry/);
+	await assert.rejects(f.run("edit", { retry: { id, index: 0 } }), /retry/);
+	assert.throws(() => f.prepare({ retry, through: "body" }), /retry/);
+	const again = await retryId(f.run("edit", f.prepare({ retry })), 1);
+	assert.equal(await f.read(), file);
+	await f.see(2, 3);
+	await f.run("edit", f.prepare({ retry: { id: again } }));
+	assert.equal(await f.read(), "changed\nshort\nafter");
+});
+
+test("single edits, oversized batches and evicted drafts don't retain retry state", async t => {
+	const f = await observedFile(t, "a\nb\n");
+	const a = { oldText: "a", newText: "A" }, bad = { oldText: "missing", newText: "B" };
+	for (const batch of [[bad], [{ ...a, newText: "x".repeat(300_000) }, bad]]) {
+		await assert.rejects(f.change(...batch), (error: Error) => {
+			assert.doesNotMatch(error.message, /"id":/);
+			return true;
+		});
+	}
+	const id = await retryId(f.change(a, bad), 1);
+	for (let i = 0; i < 8; i++) await retryId(f.change(a, bad), 1);
+	assert.throws(() => f.prepare({ retry: { id, oldText: "b" } }), /expired/);
+	assert.equal(await f.read(), "a\nb\n");
+});
 
 test("through joins overlapping reads without showing markers or changing any other bytes", async t => {
 	const initial = "\uFEFF首😀\r\nstart()\r\none\nmiddle\r\ntwo\nfinish()\r\ntail";

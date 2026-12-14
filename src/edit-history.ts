@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Edit } from "./edit.ts";
 import { lruSet } from "./utils.ts";
 
 function digest(bytes: Uint8Array) {
@@ -10,6 +11,42 @@ function digest(bytes: Uint8Array) {
 // says nothing about whether the intervening text was read or has since changed.
 export class EditHistory {
 	private readonly windows = new Map<string, { path: string; start: number; end: number; hash: string }>();
+	private readonly drafts = new Map<string, { path: string; hash: string; index: number; batch: string }>();
+
+	saveDraft(path: string, bytes: Buffer, edits: Edit[], index: number): string | undefined {
+		if (edits.length < 2) return;
+		// Keep only replacement fields. The frozen snapshot also bounds retained memory
+		// independently of the size of the file and any caller-owned argument objects.
+		const batch = JSON.stringify(edits, ["oldText", "through", "newText", "atLine"]);
+		if (Buffer.byteLength(batch) > 256 * 1024) return;
+		const id = randomBytes(6).toString("hex");
+		lruSet(this.drafts, id, { path, hash: digest(bytes), index, batch }, 8);
+		return id;
+	}
+
+	private draft(id: string) {
+		const saved = this.drafts.get(id);
+		if (!saved) throw new Error("Unknown, expired or already used retry id. Resend the full edits array. This call made no changes.");
+		return saved;
+	}
+
+	revise({ id, ...changes }: Partial<Edit> & { id: string }, target?: string): Edit[] {
+		const { path, index, batch } = this.draft(id);
+		if (target !== undefined && path !== target) throw new Error("Retry belongs to a different path. This call made no changes.");
+		const edits: Edit[] = JSON.parse(batch);
+		edits[index] = { ...edits[index], ...changes };
+		return edits;
+	}
+
+	// Consume inside the existing file mutation queue so concurrent retries cannot
+	// both commit, even if the first turns out to be a no-op.
+	consume(id: string, bytes: Buffer): void {
+		const saved = this.draft(id);
+		this.drafts.delete(id);
+		if (saved.hash !== digest(bytes)) {
+			throw new Error("The file changed since the failed batch. Read it again and resend the full edits array. This call made no changes.");
+		}
+	}
 
 	remember(path: string, start: number, bytes: Uint8Array): void {
 		if (!bytes.length) return;

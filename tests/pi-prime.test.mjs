@@ -23,11 +23,19 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
 
   async function checkSession(t, model, tools) {
     const settingsManager = SettingsManager.inMemory({});
+    const retries = [];
     const loader = new DefaultResourceLoader({
       cwd, agentDir: cwd, settingsManager, additionalExtensionPaths: [packageRoot],
       extensionFactories: [
         { name: 'codemode', factory: createCodemodeExtension(), builtin: true, replaceable: true },
         { name: 'tool-search', factory: createToolSearchExtension(), builtin: true, replaceable: true },
+        pi => {
+          pi.on('tool_call', event => {
+            if (event.toolName !== 'edit' || !event.input.retry) return;
+            retries.push(event.input);
+            if (retries.length === 1) return { block: true, reason: 'Rejected for testing' };
+          });
+        },
         pi => pi.registerTool({ name: 'lookup', label: 'Lookup', description: 'Look up an item.', exposure: 'deferred',
           parameters: Type.Object({}), execute: async () => ({ content: [], details: undefined }) }),
       ],
@@ -57,7 +65,24 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
         const login = blocks.find(block => block.oldText.startsWith("[login]\\n"));
         if (!login) throw error;
         await tools.edit({ path, edits: [{ ...login, newText: login.oldText.replace("30", "60") }] });
-      }`;
+      }
+      const batch = "batch.ini";
+      await tools.write({ path: batch, content: "start\\nrepeat\\nrepeat\\n" });
+      let id;
+      try {
+        await tools.edit({ path: batch, edits: [{ oldText: "start", newText: "first" }, { oldText: "repeat", newText: "last" }] });
+      } catch (error) {
+        id = /"id":"([a-f0-9]+)"/.exec(error.message)?.[1];
+        if (!id) throw error;
+      }
+      try {
+        await tools.edit({ path: batch, retry: { id, atLine: 3 } });
+        throw Error("Expected the hook to block this retry");
+      } catch (error) {
+        if (!error.message.includes("Rejected for testing")) throw error;
+      }
+      if ((await tools.read({ path: batch })) !== "start\\nrepeat\\nrepeat\\n") throw Error("Blocked retry changed the file");
+      text(await tools.edit({ path: batch, retry: { id, atLine: 3 } }));`;
     session.agent.streamFunction = (_model, context) => {
       requests.push(getCurrentTools(context.messages));
       codemodeSections.push(context.messages
@@ -95,6 +120,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
     } else {
       assert.ok(requests[0].find(tool => tool.name === 'edit').parameters.properties.edits.items.properties.atLine);
       assert.ok(requests[0].find(tool => tool.name === 'edit').parameters.properties.edits.items.properties.through);
+      assert.ok(requests[0].find(tool => tool.name === 'edit').parameters.properties.retry.properties.id);
       assert.ok(requests[0].find(tool => tool.name === 'read').parameters.properties.forEdit);
     }
     if (codemode && !only && declared.has('exec_command')) {
@@ -107,6 +133,10 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
       assert.match(JSON.stringify(result.content), /after/);
       assert.equal(await readFile(join(cwd, 'probe.txt'), 'utf8'), 'verified');
       assert.equal(await readFile(join(cwd, 'sections.ini'), 'utf8'), '[download]\ntimeout = 30\n[login]\ntimeout = 60\n');
+      assert.equal(await readFile(join(cwd, 'batch.ini'), 'utf8'), 'first\nrepeat\nlast\n');
+      assert.equal(retries.length, 2);
+      assert.deepEqual(retries[0].edits, [{ oldText: "start", newText: "first" }, { oldText: "repeat", newText: "last", atLine: 3 }]);
+      assert.deepEqual(retries[1], retries[0]);
     }
   }
   for (const [model, tools] of [[gpt], [claude], [gpt, ['-codemode']], [gpt, ['-tool_search']], [gpt, ['-review']], [gpt, ['read']]]) {

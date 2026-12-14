@@ -93,7 +93,7 @@ pi install npm:pi-prime
 | **TUI 体验与实时视觉脱敏** | 升级 `/model`（`Ctrl+L`）支持全局搜索、Pi `rank`/`label` 排序展示、收藏、拖拽排序与按模型持久化 thinking level，底栏实时 `≈ tok/s`；渲染层自动遮蔽密钥/JWT/私钥/凭据，绝不改动模型输入与落盘日志。 |
 
 <details>
-<summary>编辑长代码块，无需抄写整段原文</summary>
+<summary>编辑长代码块和修正失败的批量编辑</summary>
 
 用 `read` 读过整段内容后，`edit` 可以用 `oldText` 指定准确的开头，用 `through` 指定准确的结尾，替换范围包含首尾两段。开头在文件中必须唯一，结尾在开头之后必须唯一。此时省略 `atLine`。例如读完一整节配置后，可以这样删除它。
 
@@ -121,6 +121,14 @@ await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("
 ```
 
 要改登录超时，选第二块，在 `newText` 里保留 `[login]`。如果重试前两个配置段互换了位置，标题校验会阻止这次写入。`edit` 在前后各两行内寻找能区分目标的最短上下文。没有列出目标或仍有歧义时，先用 `read` 查看附近原文。
+
+批量编辑中某一项匹配失败时，错误消息可附带这一项的重试 ID。假如原来的 `oldText` 是完整一行 `timeout = 30`，核实要改的正是第 4 行后，只需传回 ID 和要修正的行号。
+
+```js
+await tools.edit({ path: "config.ini", retry: { id, atLine: 4 } })
+```
+
+省略的字段保留原值。工具会把整批编辑重新交给权限插件检查，再逐项精确匹配。路径不同或文件内容有变化时拒绝重试。ID 仅在当前会话分支内有效，用一次就失效。内存中最多保留 8 批，每批最多 256 KiB，压缩上下文时清空。没有 ID 时请重新提交整批编辑。
 
 </details>
 
