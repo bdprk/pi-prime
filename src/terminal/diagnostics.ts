@@ -40,28 +40,43 @@ async function manifestDirectories(root: string, cwd: string, manifest: string) 
   return bases;
 }
 
+// Decode the whole argument before interpreting options: the shell can quote
+// the switch, its value, or both. An expansion has no reliable literal value.
+function literalArgs(command: string) {
+  try {
+    return tokenizeForInspection(command, process.platform)?.map(token => word(token, process.platform));
+  } catch { return; }
+}
+
+function changesPackageRoot(token: string, npm: boolean) {
+  if (/^(?:-[wCF]|-r$|--(?:workspaces?|prefix|filter(?:-prod)?|dir|cwd|recursive)(?:=|$))/.test(token)) return true;
+  // npm accepts unambiguous prefixes and the ws shorthand with either dash style.
+  const option = npm && /^--?([a-z]+)(?:=|$)/.exec(token)?.[1];
+  return option && (option === "ws" || "workspace".startsWith(option) || "prefix".startsWith(option));
+}
+
 // Don't interpret search results, echoed logs, or pipelines as diagnostic requests.
 // An empty list still permits absolute paths from a supported check.
 async function checkDirectories({ cmd, cwd }: DiagnosticCommand, root: string) {
   const single = cmd.trim().replace(/;\s*exit\s+\$LASTEXITCODE\s*$/i, "");
   if (/[;&|<>\n\r]/.test(single)) return;
   if (/^cargo\s+(?:\+\S+\s+)?(?:build|check|clippy|test|nextest\s+run)\b/i.test(single)) {
-    const tokens = tokenizeForInspection(single, process.platform);
-    if (!tokens) return;
-    if (tokens.some(token => /^(?:-C|--config|--workspace-root)(?:=|$)/.test(token))) return [];
+    const args = literalArgs(single);
+    if (!args) return [];
+    const tokens = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+    if (tokens.some(token => /^(?:-C|--(?:config|workspace-root)(?:=|$))/.test(token))) return [];
     const index = tokens.findIndex(t => /^--manifest-path(?:=|$)/.test(t));
     if (index >= 0) {
-      const raw = tokens[index] === "--manifest-path" ? tokens[index + 1] : tokens[index].slice("--manifest-path=".length);
-      if (!raw) return;
-      cwd = dirname(resolve(cwd, word(raw, process.platform, true)));
+      const manifest = tokens[index] === "--manifest-path" ? tokens[index + 1] : tokens[index].slice("--manifest-path=".length);
+      if (!manifest || manifest.startsWith("~") || tokens.slice(index + 1).some(t => /^--manifest-path(?:=|$)/.test(t))) return [];
+      cwd = dirname(resolve(cwd, manifest));
     }
     return manifestDirectories(root, cwd, "Cargo.toml");
   }
   if (/^(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:build|check|typecheck|test)(?=[:\s]|$)/i.test(single)
       && !/^bun\s+test\b/i.test(single)) {
-    const tokens = tokenizeForInspection(single, process.platform);
-    if (!tokens || tokens.some(token =>
-      /^(?:-[wC]|-r$|--(?:workspaces?|prefix|filter|dir|cwd|recursive)(?:=|$))/.test(word(token, process.platform)))) return [];
+    const tokens = literalArgs(single);
+    if (!tokens || tokens.some(token => changesPackageRoot(token, /^npm\s/i.test(single)))) return [];
     return manifestDirectories(root, cwd, "package.json");
   }
   if (/^(?:npx\s+)?tsc(?:\s|$)/i.test(single)) return [cwd];

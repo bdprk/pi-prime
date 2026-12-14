@@ -67,6 +67,7 @@ test("only failed checks with budget to spare can request small, permitted sourc
   assert.match((await nested("cargo test", "thread 'x' panicked at main.rs:3:5:"))!, /Source \(lib[\\/]main.rs:3\)/);
   assert.match((await nested("tsc"))!, /Source \(lib[\\/]src[\\/]a test.ts:6\)/);
   for (const cmd of ['npm run check "--workspace=client"', "npm run check -w client", "npm run check --prefix pkg",
+    "npm run check --w client", "npm run check --ws", "npm run check --work client", "npm run check --pref pkg",
     "pnpm run check -C pkg", "pnpm run check -r", "env -C pkg npm test", "yarn test --cwd pkg"]) {
     assert.equal(await nested(cmd), undefined, cmd);
   }
@@ -82,6 +83,9 @@ test("only failed checks with budget to spare can request small, permitted sourc
   const excerpt = await run(rust, cargo);
   assert.match(excerpt!, /Source \(lib[\\/]native crate[\\/]src[\\/]lib.rs:3\)/);
   assert.equal(await run(rust, cargo.replace("--manifest-path ", "--manifest-path=")), excerpt);
+  assert.equal(await run(rust, 'cargo check "--manifest-path=native crate/Cargo.toml"'), excerpt);
+  assert.equal(await run(rust, 'cargo check "--manifest-path" "native crate/Cargo.toml"'), excerpt);
+  assert.equal(await run(rust, 'cargo check "--config" config.toml --manifest-path "native crate/Cargo.toml"'), undefined);
   assert.equal(await run(rust.replace("permitted", "changed"), cargo), undefined);
   calls.length = 0;
   assert.equal(await run(rust.replace("  | ^", "4 | ^"), cargo), undefined);
