@@ -365,8 +365,7 @@ test("runtime compares native output and exit codes to a clean real shell on the
       assert.deepEqual([actual.output, actual.exit_code], [baseline.output, baseline.exit_code]);
     });
 });
-// Exercise the accelerated entry point separately: two successful shell
-// fallbacks would otherwise pass a comparison without testing the walker.
+// Verify routing as well as output: two shell runs cannot prove a fast path correct.
 function compareWalk(t: test.TestContext, cwd: string) {
   toggle(t, "RIPGREP_CONFIG_PATH", undefined);
   toggle(t, "PI_PRIME_FAST_PATH", "0");
@@ -375,14 +374,61 @@ function compareWalk(t: test.TestContext, cwd: string) {
   t.after(() => runtime.dispose());
   t.after(() => fs.dispose());
   const ctx = { fs: () => fs, outputDirectory: cwd, allocLogId: () => 1, retainLog: () => {} };
-  return async (cmd: string, unordered = false) => {
-    const actual = await tryExecuteFastPath(cmd, cwd, ctx);
-    assert.ok(actual, cmd);
+  return async (cmd: string, unordered = false, route: "fast" | "shell" = "fast") => {
+    let actual = await tryExecuteFastPath(cmd, cwd, ctx);
+    assert.equal(actual ? "fast" : "shell", route, cmd);
     const shell = await runtime.exec({ cmd, cwd });
+    if (!actual) {
+      delete process.env.PI_PRIME_FAST_PATH;
+      try { actual = await runtime.exec({ cmd, cwd }); }
+      finally { process.env.PI_PRIME_FAST_PATH = "0"; }
+    }
     const normalize = (s: string) => unordered ? s.split("\n").sort() : s;
     assert.deepEqual([actual.exit_code, normalize(actual.output)], [shell.exit_code, normalize(shell.output)], cmd);
   };
 }
+
+test("find delegates prune actions that cannot be expressed as directory exclusions", () => {
+  for (const cmd of [
+    "find . -name node_modules -prune -o -type f",
+    "find src -path 'src/gen' -prune -o -type f -print",
+    "find . -path './build' -prune -o -type f -print",
+    "find src -name src -prune -o -print",
+  ]) assert.equal(plan(cmd, "linux"), null, cmd);
+});
+
+test("find pruning agrees with the shell for directories, files and anchored paths", { skip: win }, async t => {
+  const cwd = await fixture(t);
+  for (const dir of ["src/gen", "build", "sub/build"]) {
+    await mkdir(join(cwd, dir), { recursive: true });
+    await writeFile(join(cwd, dir, "child.ts"), "");
+  }
+  await writeFile(join(cwd, "sub/node_modules"), "");
+  const compare = compareWalk(t, cwd);
+  await compare("find . -name node_modules -prune -o -type f -print", true);
+  await compare("find . -type d -name node_modules -prune -o -type f -print", true);
+  await compare("find . -name node_modules -prune -o -type f", true, "shell");
+  await compare("find src -path 'src/gen' -prune -o -type f -print", true, "shell");
+  await compare("find . -path './build' -prune -o -type f -print", true, "shell");
+});
+
+test("recursive PowerShell path globs distinguish no roots, only directories and mixed roots", { skip: !win }, async t => {
+  const cwd = await fixture(t);
+  const compare = compareWalk(t, cwd);
+  for (const [pattern, folder] of [["s*", "src"], ["*.ts", "dist.ts"]]) {
+    const root = join(cwd, folder);
+    await mkdir(join(root, "other"), { recursive: true });
+    await writeFile(join(root, "other/sample.ts"), "");
+    const cmd = `gci ${folder}/${pattern} -Recurse -File | select -ExpandProperty FullName`;
+    await compare(cmd);
+    await mkdir(join(root, folder));
+    await compare(cmd, false, "shell");
+    await writeFile(join(root, "start.ts"), "");
+    await compare(cmd);
+    execFileSync("attrib.exe", ["+H", join(root, "start.ts")]);
+    await compare(cmd, false, "shell");
+  }
+});
 
 test("rg overrides apply before hidden and Git filters, except on explicit files", async t => {
   if (!hasBinary("rg")) return t.skip("rg not installed");

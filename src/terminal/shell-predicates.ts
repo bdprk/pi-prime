@@ -521,18 +521,21 @@ export function findExpression(raw: string[], platform: Platform, now = Date.now
       supported(predicates.length === 1);
       return prune(predicates[0]);
     }
-    supported(p.op === "text" && !p.regex && ["name", "shell_path"].includes(p.field));
-    out.prune.push({ ...p.filter, pattern: p.filter.pattern.replace(/^\.\//, "") });
+    // The walker checks both basename and relative path. Only a literal basename
+    // is unambiguous here. Let find evaluate path anchors and patterned pruning.
+    supported(p.op === "text" && p.field === "name" && !/[*?\[\/{}]/.test(p.filter.pattern));
+    out.prune.push(p.filter);
   }
   let topHasOr = false;
   if (index < tokens.length && !["-ls", "-print"].includes(tokens[index])) {
-    let parsed = or();
+    const parsed = or();
     let p = parsed.predicate;
     topHasOr = parsed.hasOr;
     if (tokens[index] === "-prune") {
       index++;
-      supported(["-o", "-or"].includes(tokens[index++]));
+      supported(!topHasOr && ["-o", "-or"].includes(tokens[index++]));
       prune(p);
+      const skipped = p;
       if (index < tokens.length && !["-ls", "-print"].includes(tokens[index])) {
         const after = or();
         p = after.predicate;
@@ -541,6 +544,10 @@ export function findExpression(raw: string[], platform: Platform, now = Date.now
         p = { op: "all", terms: [] };
         topHasOr = false;
       }
+      // Implicit print also prints successful -prune matches. With an explicit
+      // action, matching non-directories must skip the right-hand side too.
+      supported(tokens[index] === "-ls" || tokens[index] === "-print");
+      p = and(negate(skipped), p);
     }
     out.predicate = p;
   }
@@ -553,7 +560,7 @@ export function findExpression(raw: string[], platform: Platform, now = Date.now
     const opt = tokens[index++];
     out[opt === "-maxdepth" ? "max" : "min"] = numberArg(tokens[index++]);
   }
-  supported(index === tokens.length);
+  supported(index === tokens.length && (!out.prune.length || (out.min ?? 0) <= 1));
   return out;
 }
 

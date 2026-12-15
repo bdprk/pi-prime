@@ -447,9 +447,18 @@ export async function tree(
     )
       continue;
     if (t.wildcard) {
-      options.all_name_globs = [...(options.all_name_globs ?? []), glob(t.wildcard, false)];
-      if (windows && source.style === "gci" && options.max_depth !== 1 && t.wildcard !== "*")
+      const pattern = glob(t.wildcard, false);
+      options.all_name_globs = [...(options.all_name_globs ?? []), pattern];
+      if (windows && source.style === "gci" && options.max_depth !== 1 && t.wildcard !== "*") {
+        // PowerShell resolves -Path before applying -File. If the visible matches
+        // are all containers, let the provider expand them. Files sort last.
+        const roots = await ctx.fs().treeQuery(t.path, {
+          min_depth: 1, max_depth: 1, skip_win_hidden: true, name_globs: [pattern],
+          powershell_order: true, tail: 1, omit_metadata: true,
+        }, ctx.signal);
+        supported(!roots.entries[0]?.is_dir);
         options.ps_recurse ??= "items";
+      }
     }
     if (!info.isDirectory() && source.style !== "find") {
       if (windows && source.style === "gci" && source.names) supported(source.plainChildren);

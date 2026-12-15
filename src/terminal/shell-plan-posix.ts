@@ -1,5 +1,5 @@
 import type { DuOptions, ShellGrepOptions, TreeQueryOptions } from "./fs-types.ts";
-import { numberArg, type Platform, supported, wildcard, word } from "./shell-lexer.ts";
+import { numberArg, paths, type Platform, supported, wildcard, word } from "./shell-lexer.ts";
 import { target, type Source, type Target } from "./shell-plan.ts";
 import { and, basicRegex, combine, escaped, findExpression, glob } from "./shell-predicates.ts";
 
@@ -16,6 +16,14 @@ export function parseFind(
     targets.push(target(s, cwd, p));
   }
   const e = findExpression(a.slice(i), p);
+  if (!targets.length) targets.push(target(".", cwd, p));
+  // Directory exclusions run on children only. A matching start point must prune the entire walk.
+  if (e.prune.length && !e.min) {
+    for (const t of targets) {
+      const base = paths(p).basename(t.display);
+      supported(!e.prune.some(g => g.case_sensitive ? g.pattern === base : g.pattern.toLowerCase() === base.toLowerCase()));
+    }
+  }
   const opts: TreeQueryOptions = {
     sort_by: "traversal",
     min_depth: e.min ?? 0,
@@ -24,7 +32,7 @@ export function parseFind(
     exclude_dir_globs: e.prune,
   };
   const source: Source = { op: "tree", style: "find", options: opts, listing: e.listing };
-  return { source, targets: targets.length ? targets : [target(".", cwd, p)] };
+  return { source, targets };
 }
 
 export function parseDu(
