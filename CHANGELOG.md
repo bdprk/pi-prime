@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.32] - 2026-12-16
+
+- Match the system `grep` on macOS when a recursive search targets a single file. Preserve the filename prefix by default and honor `-h` and `-H`.
+- Match `fd -a` when search roots contain links. Resolve symlinks on Linux and macOS and preserve Windows junction names during short path expansion.
+- Compare generated commands with installed tools on Windows, Linux, and macOS in CI. Manual CI runs exercise a wider range of flag combinations.
+
 ## [0.1.31] - 2026-12-15
 
 - Fix missed files in accelerated searches. `fd -e test.ts` now matches compound extensions, directory exclusions stay scoped to the requested path, and hidden searches can include Git metadata.
