@@ -1,7 +1,9 @@
-import { createToolSearchExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createToolSearchExtension, type ExtensionAPI, type ToolDefinition, type ToolInfo } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { Pointer } from "typebox/value";
 import { isDeclarableInputSchema, isDiscoverable, parseToolQuery, searchDescription } from "./tool-discovery.ts";
 import { defaultToolOptions, isGptModel } from "./tool-mode.ts";
+import { isRecord } from "./utils.ts";
 
 const description = "Find tools by capability. Results show the current entry point or load a matching tool for direct calls on the next turn. Pass a short capability query or exact tool names separated by spaces.";
 const defaultLimit = 8;
@@ -9,6 +11,38 @@ const parameters = Type.Object({
 	query: Type.String({ minLength: 1, description: "Capability to find, or exact tool names separated by spaces." }),
 	limit: Type.Optional(Type.Integer({ minimum: 1, description: `Maximum tools to return. Defaults to ${defaultLimit}.` })),
 });
+
+// Pi rechecks candidate schemas before ranking and mistakes keys in $defs and
+// examples for parameter names. Pass just the text its BM25 index uses. The
+// registered schema stays intact for declarations and actual calls.
+const noParameters = Type.Object({});
+function rankingText(tool: ToolInfo): string {
+	const parts = [searchDescription(tool)];
+	const seen = new Set<object>();
+	function visit(schema: unknown) {
+		if (!isRecord(schema) || seen.has(schema)) return;
+		seen.add(schema);
+		if (typeof schema.$ref === "string" && schema.$ref.startsWith("#/")) {
+			let pointer: string;
+			try { pointer = decodeURIComponent(schema.$ref.slice(1)); }
+			catch { pointer = ""; }
+			if (pointer) visit(Pointer.Get(tool.parameters, pointer));
+		}
+		if (typeof schema.description === "string") parts.push(schema.description);
+		if (isRecord(schema.properties)) {
+			for (const [name, property] of Object.entries(schema.properties)) {
+				parts.push(name);
+				visit(property);
+			}
+		}
+		visit(schema.items);
+		for (const variants of [schema.anyOf, schema.oneOf, schema.allOf]) {
+			if (Array.isArray(variants)) variants.forEach(visit);
+		}
+	}
+	visit(tool.parameters);
+	return parts.join(" ");
+}
 
 // Use Pi's ranker for natural language. Explicit names load only those tools, in
 // query order, even when they are already active.
@@ -20,7 +54,7 @@ export default function toolSearch(pi: ExtensionAPI): void {
 		getAllTools() {
 			const active = new Set(pi.getActiveTools());
 			return pi.getAllTools().filter(tool => (isDiscoverable(tool) && isDeclarableInputSchema(tool.parameters)) || (tool.exposure === "direct" && active.has(tool.name)))
-				.map(tool => ({ ...tool, description: searchDescription(tool), exposure: "deferred" as const }));
+				.map(tool => ({ ...tool, description: rankingText(tool), parameters: noParameters, exposure: "deferred" as const }));
 		},
 		getActiveTools: () => [],
 		setActiveTools: () => {},

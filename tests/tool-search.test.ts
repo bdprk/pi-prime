@@ -255,6 +255,32 @@ test("natural-language queries retain Pi's ranker, exposure filtering and valida
 	await assert.rejects(search(" ", 1), /empty/);
 });
 
+test("capability search indexes referenced parameters without treating examples as declarations", async () => {
+	const name = "mcp__catalog__lookup";
+	const parameters = {
+		type: "object",
+		properties: { query: { $ref: "#/$defs/properties" } },
+		$defs: {
+			properties: { $ref: "#/$defs/item~1id" },
+			"item/id": { type: "string", description: "barcode" },
+			unused: { description: "unrelated" },
+		},
+		example: { cfg: { properties: { "unit price": 12 } } },
+	};
+	const cyclic: Record<string, unknown> = { type: "object" };
+	cyclic.properties = { self: cyclic };
+	const tools = [
+		{ name, description: "Look up catalog entry.", exposure: "deferred", parameters },
+		{ name: "ping", description: "Ping server.", exposure: "direct", parameters: cyclic },
+	] as unknown as ToolInfo[];
+	for (const query of ["catalog entry", "barcode", "query", name, "unit price", "unrelated"]) {
+		const { search } = setup(tools, ["tool_search", "ping"]);
+		const expected = ["unit price", "unrelated"].includes(query) ? [] : [name];
+		assert.deepEqual((await search(query)).details, { loaded: expected }, query);
+		assert.equal(tools[0].parameters, parameters);
+	}
+});
+
 test("non-declarable MCP tool schemas (including $defs/definitions/patternProperties) never activate via tool_search and route to codemode", async () => {
 	const { toolErrorHint } = await import("../src/tool-diagnostics.ts");
 	const { isDeclarableInputSchema } = await import("../src/tool-discovery.ts");

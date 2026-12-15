@@ -17,10 +17,10 @@ const LITERAL_DATA_KEYWORDS = new Set(["const", "enum", "default", "examples", "
 export function isDeclarableInputSchema(schema: unknown): boolean {
 	const seen = new WeakSet<object>();
 	const check = (node: unknown): boolean => {
-		if (Array.isArray(node)) return node.every(check);
 		if (typeof node !== "object" || node === null) return true;
 		if (seen.has(node)) return true;
 		seen.add(node);
+		if (Array.isArray(node)) return node.every(check);
 		return Object.entries(node).every(([key, value]) => {
 			if (key === "properties" && isRecord(value)) {
 				return Object.entries(value).every(([name, property]) =>
