@@ -557,6 +557,23 @@ test("TUI accepts /review cancel and Kitty Escape while preparing the review", {
 	assert.deepEqual(errors, []);
 });
 
+test("session shutdown waits for the TUI reviewer to release input and clear its status", async t => {
+	const { session, runtime } = await setup(t);
+	const ui = session.extensionRunner.createContext().ui;
+	const events: string[] = [];
+	await session.bindExtensions({ mode: "tui", uiContext: {
+		...ui,
+		onTerminalInput() { events.push("start"); return () => { events.push("release"); }; },
+		setStatus(name, text) { if (name === "review" && text === undefined) events.push("clear"); },
+		notify(message) { events.push(message); },
+	} });
+	const stream = t.mock.method(runtime, "streamSimple", () => reply([text(result)]));
+	await session.prompt("/review Check HEAD");
+	await session.extensionRunner.emit({ type: "session_shutdown", reason: "reload" });
+	assert.deepEqual(events, ["start", "release", "clear"]);
+	assert.equal(stream.mock.callCount(), 0);
+});
+
 test("a successful TUI review still triggers one parent turn after releasing input", { timeout: 15000 }, async t => {
 	const { session, runtime } = await setup(t);
 	await session.bindExtensions({ mode: "tui" });

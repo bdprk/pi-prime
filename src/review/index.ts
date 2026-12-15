@@ -63,7 +63,13 @@ export default function review(pi: ExtensionAPI) {
 		const leaf = ctx.sessionManager.getLeafId();
 		const usage: UsageRecord[] = [];
 		active = controller;
-		const shutdown = pi.on("session_shutdown", cancel);
+		// Pi invalidates this context as soon as the shutdown handlers return.
+		let finish!: () => void;
+		const finished = new Promise<void>(resolve => { finish = resolve; });
+		const shutdown = pi.on("session_shutdown", () => {
+			controller.abort();
+			return finished;
+		});
 		const start = pi.on("before_agent_start", cancel);
 		let release: (() => void) | undefined;
 		try {
@@ -84,6 +90,7 @@ export default function review(pi: ExtensionAPI) {
 				throw Error("Session changed during review. Run /review again.");
 			return result;
 		} finally {
+			finish();
 			active = undefined;
 			release?.();
 			start();
