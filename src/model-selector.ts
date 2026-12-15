@@ -80,201 +80,106 @@ function findPropertyDescriptor(target: object | null, key: PropertyKey): Proper
 	return undefined;
 }
 
-/** Strategy 1: wrap a plain writable data property on `editor.onSubmit` without altering prototype accessors. */
-function interceptWritableDataOnSubmit<T extends { onSubmit?: (text: string) => void }>(
-	editor: T,
-	initialOwnDesc: PropertyDescriptor | undefined,
-	intercept: (text: string) => boolean,
-	run: () => void,
-): boolean {
-	if (!initialOwnDesc || initialOwnDesc.get || initialOwnDesc.set || initialOwnDesc.writable !== true) {
-		return false;
-	}
-	const onSubmit = editor.onSubmit;
-	let active = true;
-	const wrappedSubmit = (text: string) => {
-		if (active && intercept(text)) return;
-		onSubmit?.call(editor, text);
-	};
-	editor.onSubmit = wrappedSubmit;
-	try {
-		run();
-	} finally {
-		active = false;
-		const afterDesc = Object.getOwnPropertyDescriptor(editor, "onSubmit");
-		if (afterDesc && !afterDesc.get && !afterDesc.set && afterDesc.value === wrappedSubmit && afterDesc.writable) {
-			editor.onSubmit = onSubmit;
-		}
-	}
-	return true;
-}
+type Submit = (text: string) => void;
+type SubmitEditor = {
+	onSubmit?: Submit;
+	submitValue?: () => void;
+	getExpandedText?: () => string;
+	setText?: (text: string) => void;
+};
 
-/** Strategy 2: temporarily shadow `editor.onSubmit` via a configurable accessor that preserves setter forwarding. */
-function interceptShadowableOnSubmit<T extends { onSubmit?: (text: string) => void }>(
-	editor: T,
-	initialOwnDesc: PropertyDescriptor | undefined,
-	intercept: (text: string) => boolean,
-	run: () => void,
-): boolean {
-	const canShadow = initialOwnDesc ? initialOwnDesc.configurable === true : Object.isExtensible(editor);
-	if (!canShadow) return false;
+// A queueing extension may expose onSubmit via a setter that wraps every
+// assignment. Shadow it during input, forwarding only real writes to the host.
+function shadowSubmit(editor: SubmitEditor, wrap: (target?: Submit) => Submit) {
+	let own: PropertyDescriptor | undefined;
+	let setter: PropertyDescriptor["set"];
+	let wrapped: Submit;
+	const get = () => wrapped;
 
-	let active = true;
-	let installed = false;
-	let savedOwnDesc = initialOwnDesc;
-	let activeSet: ((value: ((text: string) => void) | undefined) => void) | undefined;
-	let cachedTarget: ((text: string) => void) | undefined;
-	let cachedWrapper: ((text: string) => void) | undefined;
-
-	const makeWrapper = (target: ((text: string) => void) | undefined) => (text: string) => {
-		if (active && intercept(text)) return;
-		target?.call(editor, text);
-	};
-
-	const syncWrapper = (target: ((text: string) => void) | undefined) => {
-		if (!cachedWrapper || cachedTarget !== target) {
-			cachedTarget = target;
-			cachedWrapper = makeWrapper(target);
-		}
-	};
-
-	const tempGet = () => cachedWrapper;
-
-	const uninstall = (): boolean => {
-		if (!installed) return false;
-		installed = false;
+	function restore() {
 		const current = Object.getOwnPropertyDescriptor(editor, "onSubmit");
-		if (!current || current.get !== tempGet || current.set !== activeSet || !current.configurable) {
-			return false;
-		}
-		if (savedOwnDesc) {
-			Object.defineProperty(editor, "onSubmit", {
-				...savedOwnDesc,
-				enumerable: current.enumerable,
-			});
-		} else {
-			delete editor.onSubmit;
-		}
+		if (current?.get !== get || current.set !== setter || !current.configurable) return false;
+		if (own) Object.defineProperty(editor, "onSubmit", { ...own, enumerable: current.enumerable });
+		else delete editor.onSubmit;
 		return true;
-	};
+	}
 
-	const install = () => {
-		const own = Object.getOwnPropertyDescriptor(editor, "onSubmit");
-		const canDefine = own ? own.configurable === true : Object.isExtensible(editor);
-		if (!canDefine) return;
-		savedOwnDesc = own;
-		syncWrapper(editor.onSubmit);
-		const effective = own ?? findPropertyDescriptor(Object.getPrototypeOf(editor), "onSubmit");
-		const allowSet = effective
-			? Boolean(effective.set || (!effective.get && effective.writable))
-			: Object.isExtensible(editor);
-		activeSet = allowSet ? tempSet : undefined;
+	function install() {
+		own = Object.getOwnPropertyDescriptor(editor, "onSubmit");
+		if (!(own?.configurable ?? Object.isExtensible(editor))) return;
+		const original = own ?? findPropertyDescriptor(Object.getPrototypeOf(editor), "onSubmit");
+		wrapped = wrap(editor.onSubmit);
+		setter = !original || original.set || original.writable ? set : undefined;
 		Object.defineProperty(editor, "onSubmit", {
 			configurable: true,
-			enumerable: own ? own.enumerable : true,
-			get: tempGet,
-			set: activeSet,
+			enumerable: own?.enumerable ?? true,
+			get,
+			set: setter,
 		});
-		installed = true;
-	};
 
-	function tempSet(value: ((text: string) => void) | undefined) {
-		const wasInstalled = uninstall();
-		try {
-			if (wasInstalled) {
-				const effective = findPropertyDescriptor(editor, "onSubmit");
-				const hasGetter = Boolean(effective && typeof effective.get === "function");
-				if (!hasGetter || editor.onSubmit !== value) {
-					editor.onSubmit = value;
+		function set(value?: Submit) {
+			if (restore()) {
+				try {
+					if (!original?.get || editor.onSubmit !== value) editor.onSubmit = value;
+				} finally {
+					install();
 				}
-				savedOwnDesc = Object.getOwnPropertyDescriptor(editor, "onSubmit");
-				syncWrapper(editor.onSubmit);
 			} else {
-				// If handleInput locked configurable: false while our temporary accessor remained
-				// attached, forward directly to the saved/prototype setter without recursing.
-				const fallback = savedOwnDesc ?? findPropertyDescriptor(Object.getPrototypeOf(editor), "onSubmit");
-				const hasGetter = Boolean(fallback && typeof fallback.get === "function");
-				if (!hasGetter || fallback!.get!.call(editor) !== value) {
-					fallback?.set?.call(editor, value);
-				}
-				syncWrapper(hasGetter ? fallback!.get!.call(editor) : value);
+				// The host locked the temporary descriptor. Delegate without re-entering it.
+				if (!original?.get || original.get.call(editor) !== value) original?.set?.call(editor, value);
+				wrapped = wrap(original?.get ? original.get.call(editor) : value);
 			}
-		} finally {
-			if (wasInstalled && active) install();
 		}
 	}
 
 	install();
-	try {
-		run();
-	} finally {
-		active = false;
-		uninstall();
-	}
-	return true;
+	return restore;
 }
 
-/** Strategy 3: non-configurable accessor / non-extensible editor — wrap `submitValue` on the real `this` receiver. */
-function interceptSubmitValue<T extends { onSubmit?: (text: string) => void }>(
-	editor: T,
-	intercept: (text: string) => boolean,
-	run: () => void,
-): boolean {
-	const submitValueEditor = editor as {
-		submitValue?: () => void;
-		getExpandedText?: () => string;
-		setText?: (text: string) => void;
-	};
-	if (typeof submitValueEditor.submitValue !== "function" || typeof submitValueEditor.getExpandedText !== "function") {
-		return false;
-	}
-	const prevDesc = Object.getOwnPropertyDescriptor(submitValueEditor, "submitValue");
-	const canWrap = prevDesc ? prevDesc.configurable === true : Object.isExtensible(submitValueEditor);
-	if (!canWrap) return false;
-
+function runWithSubmitInterceptor(editor: { onSubmit?: Submit }, intercept: (text: string) => boolean, run: () => void): void {
+	const own = Object.getOwnPropertyDescriptor(editor, "onSubmit");
+	// Other extensions may capture the callback and invoke it after this key.
 	let active = true;
-	const originalSubmitValue = submitValueEditor.submitValue;
-	const wrappedSubmitValue = function (this: typeof submitValueEditor) {
-		const text = this.getExpandedText?.().trim() ?? "";
-		if (active && intercept(text)) {
-			this.setText?.("");
-			return;
-		}
-		return originalSubmitValue.call(this);
+	const wrap = (target?: Submit) => (text: string) => {
+		if (!active || !intercept(text)) target?.call(editor, text);
 	};
-	Object.defineProperty(submitValueEditor, "submitValue", {
-		configurable: true,
-		enumerable: prevDesc ? prevDesc.enumerable : false,
-		writable: true,
-		value: wrappedSubmitValue,
-	});
+	let restore: (() => void) | undefined;
+	if (own?.writable) {
+		const wrapped = wrap(own.value);
+		editor.onSubmit = wrapped;
+		restore = () => {
+			const current = Object.getOwnPropertyDescriptor(editor, "onSubmit");
+			if (current?.value === wrapped && current.writable) editor.onSubmit = own.value;
+		};
+	} else if (own?.configurable ?? Object.isExtensible(editor)) {
+		restore = shadowSubmit(editor, wrap);
+	} else {
+		// Locked onSubmit. Keep the real editor as receiver for bound methods and private fields.
+		const internal = editor as SubmitEditor;
+		const original = internal.submitValue;
+		const saved = Object.getOwnPropertyDescriptor(editor, "submitValue");
+		if (typeof original === "function" && typeof internal.getExpandedText === "function" && (saved?.configurable ?? Object.isExtensible(editor))) {
+			const submit = function (this: SubmitEditor) {
+				if (!active || !intercept(this.getExpandedText?.().trim() ?? "")) return original.call(this);
+				this.setText?.("");
+			};
+			Object.defineProperty(editor, "submitValue", {
+				value: submit, writable: true, configurable: true, enumerable: saved?.enumerable ?? false,
+			});
+			restore = () => {
+				const current = Object.getOwnPropertyDescriptor(editor, "submitValue");
+				if (current?.value !== submit || !current.configurable) return;
+				if (saved) Object.defineProperty(editor, "submitValue", saved);
+				else delete internal.submitValue;
+			};
+		}
+	}
 	try {
 		run();
 	} finally {
 		active = false;
-		const after = Object.getOwnPropertyDescriptor(submitValueEditor, "submitValue");
-		if (after && !after.get && !after.set && after.value === wrappedSubmitValue && after.configurable) {
-			if (prevDesc) Object.defineProperty(submitValueEditor, "submitValue", prevDesc);
-			else delete submitValueEditor.submitValue;
-		}
+		restore?.();
 	}
-	return true;
-}
-
-/**
- * Temporarily intercept `editor.onSubmit` without invoking accessor setters installed by
- * other extensions, preserving descriptor flags, live setter forwarding, and receiver identity.
- */
-function runWithSubmitInterceptor<T extends { onSubmit?: (text: string) => void }>(
-	editor: T,
-	intercept: (text: string) => boolean,
-	run: () => void,
-): void {
-	const initialOwnDesc = Object.getOwnPropertyDescriptor(editor, "onSubmit");
-	if (interceptWritableDataOnSubmit(editor, initialOwnDesc, intercept, run)) return;
-	if (interceptShadowableOnSubmit(editor, initialOwnDesc, intercept, run)) return;
-	if (interceptSubmitValue(editor, intercept, run)) return;
-	run();
 }
 
 function createModelPickerComponent(

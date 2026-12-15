@@ -244,12 +244,9 @@ function redactTextLinear(text: string, envValues: readonly string[], state?: Li
 		const diffMatch = DIFF_PREFIX_RE.exec(line);
 		const diffPrefix = diffMatch ? diffMatch[1]! : "";
 		const afterDiff = diffPrefix ? line.slice(diffPrefix.length) : line;
-		const grepMatch = GREP_PREFIX_RE.exec(afterDiff);
-		const candidateGrep = grepMatch ? grepMatch[1]! : "";
-		const grepPrefix =
-			candidateGrep && !isSensitiveKeyName(candidateGrep.split(/[:-]\d+[:-]/)[0] ?? "")
-				? candidateGrep
-				: "";
+		const candidate = GREP_PREFIX_RE.exec(afterDiff)?.[1] ?? "";
+		// A dotted YAML key looks like a filename followed by a colon.
+		const grepPrefix = candidate && !isSensitiveKeyName(candidate.replace(/(?::(?:\d+:)?|-\d+-)[ \t]?$/, "")) ? candidate : "";
 		const linePrefix = diffPrefix + grepPrefix;
 		const body = grepPrefix ? afterDiff.slice(grepPrefix.length) : afterDiff;
 

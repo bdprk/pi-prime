@@ -130,7 +130,8 @@ export const YAML_BLOCK_SCALAR_RE =
 export const PS_ENV_TABLE_LINE_RE = /^([ \t]*([A-Za-z_][A-Za-z0-9_]{2,63})[ \t]{2,})([^\r\n]+)$/;
 
 export function isSensitiveKeyName(name: string): boolean {
-	const trimmed = name.trim();
+	// In dotted configuration paths only the leaf names the value.
+	const trimmed = name.slice(name.lastIndexOf(".") + 1).trim();
 	if (!trimmed || trimmed.length > 96) return false;
 	if (WEBHOOK_URL_KEY_RE.test(trimmed)) return true;
 	if (BENIGN_DELIM_SUFFIX_RE.test(trimmed) || BENIGN_CAMEL_SUFFIX_RE.test(trimmed)) return false;

@@ -8,6 +8,20 @@ import tuiRedaction, { collectSensitiveEnvValues, isSensitiveKeyName, redactSecr
 
 initTheme("dark", false);
 
+test("dotted config keys remain visible while their values are masked, including inside grep", () => {
+	const masked = "[REDACTED]";
+	for (const name of ["spring.datasource.password", "oauth.client_secret", "auth.api_key", "tls.private_key", "auth.accessToken"]) {
+		for (const prefix of ["", "+", "app.yaml:17: ", "secret.env:"]) {
+			assert.equal(redactSecrets(prefix + name + ": local-value", {}), prefix + name + ": " + masked);
+		}
+		assert.equal(redactSecrets(name + "=local-value", {}), name + "=" + masked);
+		assert.equal(JSON.parse(redactSecrets(JSON.stringify({ [name]: "local-value" }), {}))[name], masked);
+	}
+	for (const line of ["auth.token.count: 11", "oauth.client_secret_path: /tmp/path", "secret.env:13: normal: visible"]) {
+		assert.equal(redactSecrets(line, {}), line);
+	}
+});
+
 const fakeGoogleKey = "AIza" + "SyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q";
 const fakeOpenAiKey = "sk-proj-" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
 const fakeAnthropicKey = "sk-ant-" + "api03-AbCdEfGhIjKlMnOpQrStUvWxYz01234567";
