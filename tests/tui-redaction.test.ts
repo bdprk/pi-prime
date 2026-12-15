@@ -22,6 +22,18 @@ test("dotted config keys remain visible while their values are masked, including
 	}
 });
 
+test("grep paths ending in sensitive names preserve the prefix and mask the value", () => {
+	for (const prefix of ["dir/app.pass:1:", "dir/app.api_key:", "dir\\app.secret:3: ", "app.pass-12- "]) {
+		assert.equal(redactSecrets(prefix + "password: hidden-value", {}), prefix + "password: [REDACTED]");
+		assert.equal(redactSecrets(prefix + "size: 23", {}), prefix + "size: 23");
+	}
+	const yaml = "dir/app.secret:1: password: |\ndir/app.secret:2:   hidden-value";
+	assert.equal(redactSecrets(yaml, {}), yaml.replace("hidden-value", "[REDACTED]"));
+	for (const key of ["BOT_TOKEN", "app.password"]) {
+		assert.equal(redactSecrets(key + ":123:hidden-value", {}), key + ":[REDACTED]");
+	}
+});
+
 const fakeGoogleKey = "AIza" + "SyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q";
 const fakeOpenAiKey = "sk-proj-" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
 const fakeAnthropicKey = "sk-ant-" + "api03-AbCdEfGhIjKlMnOpQrStUvWxYz01234567";

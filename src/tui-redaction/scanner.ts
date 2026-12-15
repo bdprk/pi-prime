@@ -245,8 +245,10 @@ function redactTextLinear(text: string, envValues: readonly string[], state?: Li
 		const diffPrefix = diffMatch ? diffMatch[1]! : "";
 		const afterDiff = diffPrefix ? line.slice(diffPrefix.length) : line;
 		const candidate = GREP_PREFIX_RE.exec(afterDiff)?.[1] ?? "";
-		// A dotted YAML key looks like a filename followed by a colon.
-		const grepPrefix = candidate && !isSensitiveKeyName(candidate.replace(/(?::(?:\d+:)?|-\d+-)[ \t]?$/, "")) ? candidate : "";
+		// A bare key can have a colon-delimited value starting with digits.
+		// Paths and grep's -line- context markers are unambiguous.
+		const key = /^([A-Za-z_][\w.-]*):(?:\d+:)?[ \t]?$/.exec(candidate)?.[1];
+		const grepPrefix = key && isSensitiveKeyName(key) ? "" : candidate;
 		const linePrefix = diffPrefix + grepPrefix;
 		const body = grepPrefix ? afterDiff.slice(grepPrefix.length) : afterDiff;
 
