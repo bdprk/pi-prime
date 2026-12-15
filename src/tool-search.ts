@@ -34,7 +34,8 @@ export default function toolSearch(pi: ExtensionAPI): void {
 				parameters,
 				executionMode: "sequential",
 				prepareLoadout(loadout) {
-					if (!loadout.callable.some(tool => isDiscoverable({ exposure: loadout.getExposure(tool.name) }) && isDeclarableInputSchema(tool.parameters))) {
+					// Pi waits for pending namespaces before it executes tool_search.
+					if (!pi.getPendingNamespaces().length && !loadout.callable.some(tool => isDiscoverable({ exposure: loadout.getExposure(tool.name) }) && isDeclarableInputSchema(tool.parameters))) {
 						return { hiddenDeclarations: [tool.name] };
 					}
 					const hasCodemode = loadout.declared.some(tool => tool.name === "codemode");

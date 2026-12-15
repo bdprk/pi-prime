@@ -75,6 +75,12 @@ function reconcileCompletedSessions(receipt: Receipt): void {
 	}
 }
 
+async function cancellationReport(receipt: Receipt) {
+	reconcileCompletedSessions(receipt);
+	const report = await nestedReport(receipt.calls, true, "");
+	return report ? [{ type: "text" as const, text: report }] : [];
+}
+
 // Replaces Pi's built-in codemode automatically; disable "-builtin:codemode" to silence the startup notice.
 export default function codemode(pi: ExtensionAPI): void {
 	const jobs = new Map<string, BackgroundJob>();
@@ -259,12 +265,10 @@ export default function codemode(pi: ExtensionAPI): void {
 				...(mergedUsage ? { usage: mergedUsage } : {}),
 			}, job.epoch);
 		}
-		reconcileCompletedSessions(job.receipt);
-		const report = await nestedReport(job.receipt.calls, true, "");
 		return attachPendingSessionUsage({
 			content: [
 				{ type: "text", text: `${header}Cancellation requested; pending work is still winding down.` },
-				...(report ? [{ type: "text" as const, text: report }] : []),
+				...await cancellationReport(job.receipt),
 			],
 			details: cloneJobDetails(job),
 			...(mergedUsage ? { usage: mergedUsage } : {}),
@@ -437,15 +441,9 @@ export default function codemode(pi: ExtensionAPI): void {
 		if (admission === "timeout") return timedOutBeforeStart();
 		if (admission === "busy") return formatBusyWorkersResult(epoch);
 
-		const preflightFailure = () => {
-			if (signal?.aborted || sessionEpoch !== epoch) return abortBeforeStartMessage(sessionEpoch !== epoch);
-			if (hardDeadline !== undefined && performance.now() >= hardDeadline) return timedOutBeforeStart();
-		};
-
 		let prepared: { job: BackgroundJob; executor: ToolDefinition; code: string; context: ExtensionToolContext } | undefined;
 		try {
-			const failure = preflightFailure();
-			if (failure) return failure;
+			if (signal?.aborted || sessionEpoch !== epoch) return abortBeforeStartMessage(sessionEpoch !== epoch);
 			const receipt: Receipt = { direct: buildDirectToolSet(ctx), calls: [], completedSessions: new Set() };
 			const job: BackgroundJob = {
 				id: `cm_${++nextJobNumber}`,
@@ -470,12 +468,11 @@ export default function codemode(pi: ExtensionAPI): void {
 			};
 			const nested = ctx?.tools ? discoveryContext(ctx, receipt, job, recordOrphanUsage) : undefined;
 			const executor = createIsolatedExecutor(job);
+			const body = wrapScript(parsed.body, nested, pi);
 			// Tool discovery and wrapping use part of the script's time budget.
 			const remaining = hardDeadline === undefined ? undefined : hardDeadline - performance.now();
 			if (remaining !== undefined && remaining <= 0) return timedOutBeforeStart();
-			const code = wrapScript(buildForwardCode(parsed, remaining), nested, pi);
-			const beforeLaunch = preflightFailure();
-			if (beforeLaunch) return beforeLaunch;
+			const code = buildForwardCode(parsed, body, remaining);
 			prepared = { job, executor, code, context: nested ?? ctx };
 		} finally {
 			if (!prepared) slots.release();
@@ -536,51 +533,35 @@ export default function codemode(pi: ExtensionAPI): void {
 		};
 		const remainingMs = Math.max(0, foregroundDeadline - performance.now());
 		try {
-			const outcome = remainingMs > 0 || job.settled || Boolean(job.resetReason)
+			let outcome = remainingMs > 0 || job.settled || job.resetReason
 				? await waitForJob(job, remainingMs, signal)
 				: { kind: "timeout" as const };
-			if (outcome.kind === "settled") {
-				job.collected = true;
-				flushPendingStoreEntries(job, true);
-				return finishForeground(outcome.value);
+			if (outcome.kind === "timeout" && !job.cancelRequested && job.epoch === sessionEpoch) {
+				job.detached = true;
+				jobs.set(job.id, job);
+				pruneSettledJobs();
+				return attachPendingSessionUsage(runningStatusResult(job), epoch);
 			}
-			// If the session/branch reset while we were waiting, do not register this job in the new session.
-			if (outcome.kind === "reset" || job.epoch !== sessionEpoch) {
-				job.collected = true;
-				job.pendingStoreEntries.length = 0;
-				return {
-					content: [
-						{ type: "text", text: `Script failed\nWall time ${formatWallSeconds(job.startedAt)} seconds\nOutput:\n` },
-						{ type: "text", text: "Script error:\nScript aborted: Session changed" },
-					],
-					details: cloneJobDetails(job),
-					isError: true,
-				};
-			}
-			// If foreground signal aborted before timeout fired, wait boundedly for cancellation to settle.
-			if (signal?.aborted || job.cancelRequested) {
+			// Allow cancelled calls to finish, then check the branch after the last wait.
+			if (outcome.kind === "aborted" || outcome.kind === "timeout") {
 				job.cancelRequested = true;
-				job.pendingStoreEntries.length = 0;
-				const settled = await waitForJob(job, CANCEL_SETTLE_GRACE_MS, undefined);
-				job.collected = true;
-				if (settled.kind === "settled") return finishForeground(settled.value);
-				const mergedUsage = job.unreportedUsage;
-				job.unreportedUsage = undefined;
-				return attachPendingSessionUsage({
-					content: [
-						{ type: "text", text: `Script failed\nWall time ${formatWallSeconds(job.startedAt)} seconds\nOutput:\n` },
-						{ type: "text", text: "Script error:\nScript aborted: Execution aborted" },
-					],
-					details: cloneJobDetails(job),
-					...(mergedUsage ? { usage: mergedUsage } : {}),
-					isError: true,
-				}, epoch);
+				outcome = await waitForJob(job, CANCEL_SETTLE_GRACE_MS, undefined);
 			}
-			// Foreground budget elapsed: transition cleanly to background and return resumable handle.
-			job.detached = true;
-			jobs.set(job.id, job);
-			pruneSettledJobs();
-			return attachPendingSessionUsage(runningStatusResult(job), epoch);
+			job.collected = true;
+			flushPendingStoreEntries(job, true);
+			if (outcome.kind === "settled" && job.epoch === sessionEpoch) return finishForeground(outcome.value);
+			const report = outcome.kind === "timeout" ? await cancellationReport(job.receipt) : [];
+			const changed = job.epoch !== sessionEpoch;
+			const aborted: AgentToolResult<unknown> = {
+				content: [
+					{ type: "text", text: `Script failed\nWall time ${formatWallSeconds(job.startedAt)} seconds\nOutput:\n` },
+					{ type: "text", text: "Script error:\nScript aborted: " + (changed ? "Session changed" : "Execution aborted") },
+					...(changed ? [] : report),
+				],
+				details: changed ? { calls: [] } : cloneJobDetails(job),
+				isError: true,
+			};
+			return changed ? aborted : finishForeground(aborted);
 		} catch (error) {
 			job.collected = true;
 			job.pendingStoreEntries.length = 0;
@@ -623,12 +604,7 @@ export default function codemode(pi: ExtensionAPI): void {
 					if (parsed.kind === "job") {
 						return handleJobControl(id, parsed, epoch, signal, onUpdate, ctx);
 					}
-					if (parsed.kind === "passthrough" || signal?.aborted) {
-						const receipt: Receipt = { direct: buildDirectToolSet(ctx), calls: [], completedSessions: new Set() };
-						const nested = ctx?.tools ? discoveryContext(ctx, receipt) : undefined;
-						const result = await tool.execute(id, { ...input, code: wrapScript(input.code, nested, pi) }, signal, onUpdate, nested ?? ctx);
-						return attachPendingSessionUsage(await finalizeScriptResult(result, input.code, receipt, ctx), epoch);
-					}
+					if (parsed.kind === "passthrough") return tool.execute(id, input, signal, onUpdate, ctx);
 					return runManagedScript(id, input, parsed, epoch, signal, onUpdate, ctx);
 				},
 			});

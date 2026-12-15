@@ -45,7 +45,7 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export type ParsedCode =
 	| { kind: "passthrough" }
-	| { kind: "script"; yieldTimeMs: number; timeoutMs?: number; maxOutputTokens?: number; eol: string; body: string; forwardCode: string }
+	| { kind: "script"; yieldTimeMs: number; timeoutMs?: number; maxOutputTokens?: number; eol?: string; body: string }
 	| { kind: "job"; jobId: string; cancel: boolean; yieldTimeMs: number };
 
 function isNonNegSafeInt(value: unknown): value is number {
@@ -88,7 +88,7 @@ export function parsePrimeOptions(code: string): ParsedCode {
 	const firstLine = lines[0]!.replace(/\r$/, "");
 	const trimmed = firstLine.trimStart();
 	if (!trimmed.startsWith(CODEMODE_OPTIONS_PREFIX)) {
-		return { kind: "script", yieldTimeMs: DEFAULT_CODEMODE_YIELD_MS, eol: "\n", body: code, forwardCode: code };
+		return { kind: "script", yieldTimeMs: DEFAULT_CODEMODE_YIELD_MS, body: code };
 	}
 	const directive = trimmed.slice(CODEMODE_OPTIONS_PREFIX.length).trim();
 	if (!directive) return { kind: "passthrough" };
@@ -141,27 +141,12 @@ export function parsePrimeOptions(code: string): ParsedCode {
 		return { kind: "passthrough" };
 	}
 	const eol = newline > 0 && code[newline - 1] === "\r" ? "\r\n" : "\n";
-	if (yield_time_ms === undefined) {
-		return { kind: "script", yieldTimeMs, timeoutMs: timeout_ms, maxOutputTokens: max_output_tokens, eol, body, forwardCode: code };
-	}
-	const upstream: Record<string, unknown> = {};
-	if (max_output_tokens !== undefined) upstream.max_output_tokens = max_output_tokens;
-	if (timeout_ms !== undefined) upstream.timeout_ms = timeout_ms;
-	return {
-		kind: "script",
-		yieldTimeMs,
-		timeoutMs: timeout_ms,
-		maxOutputTokens: max_output_tokens,
-		eol,
-		body,
-		forwardCode: `${CODEMODE_OPTIONS_PREFIX} ${JSON.stringify(upstream)}${eol}${body}`,
-	};
+	return { kind: "script", yieldTimeMs, timeoutMs: timeout_ms, maxOutputTokens: max_output_tokens, eol, body };
 }
 
-export function buildForwardCode(parsed: Extract<ParsedCode, { kind: "script" }>, remainingTimeoutMs?: number): string {
-	if (remainingTimeoutMs === undefined || remainingTimeoutMs === parsed.timeoutMs) return parsed.forwardCode;
-	const upstream: Record<string, unknown> = {};
-	if (parsed.maxOutputTokens !== undefined) upstream.max_output_tokens = parsed.maxOutputTokens;
-	upstream.timeout_ms = Math.max(1, Math.min(MAX_TIMEOUT_MS, Math.round(remainingTimeoutMs)));
-	return `${CODEMODE_OPTIONS_PREFIX} ${JSON.stringify(upstream)}${parsed.eol}${parsed.body}`;
+export function buildForwardCode(parsed: Extract<ParsedCode, { kind: "script" }>, body: string, remainingMs?: number): string {
+	if (!parsed.eol) return body;
+	// Keep the options line for source locations, forwarding only Pi's fields.
+	const timeout_ms = remainingMs === undefined ? undefined : Math.max(1, Math.round(remainingMs));
+	return `${CODEMODE_OPTIONS_PREFIX} ${JSON.stringify({ max_output_tokens: parsed.maxOutputTokens, timeout_ms })}${parsed.eol}${body}`;
 }

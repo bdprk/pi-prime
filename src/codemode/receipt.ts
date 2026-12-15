@@ -102,17 +102,7 @@ const outputScope = `return await (async (__piPrimeSerializeOutput, searchTools)
 	)));
 	try { return __piPrimeSerializeOutput(await (async () => {`.replace(/\n\s*/g, " ");
 
-export function wrapScript(code: string, ctx: ExtensionToolContext | undefined, pi: ExtensionAPI): string {
-	if (!code.trim()) return code;
-	// Let the original parser diagnose misplaced headers against the user's input.
-	if (code.split(/\r?\n/).some((line, index) => index > 0 && line.trimStart().startsWith("// @options:"))) return code;
-	const newline = code.indexOf("\n");
-	const firstLine = newline === -1 ? code : code.slice(0, newline);
-	const hasOptions = firstLine.trimStart().startsWith("// @options:");
-	// Preserve the bundled parser's errors for an options line without a script.
-	if (hasOptions && (newline === -1 || !code.slice(newline + 1).trim())) return code;
-	const header = hasOptions ? code.slice(0, newline + 1) : "";
-	const body = hasOptions ? code.slice(newline + 1) : code;
+export function wrapScript(body: string, ctx: ExtensionToolContext | undefined, pi: ExtensionAPI): string {
 	// Put user code on its own line, preserving columns and directive prologues.
 	// scriptDiagnostic maps the one generated line back to the original source.
 	const registry = new Map(pi.getAllTools().map(tool => [tool.name, tool]));
@@ -122,7 +112,7 @@ export function wrapScript(code: string, ctx: ExtensionToolContext | undefined, 
 		return { name: tool.name, id: scriptIdentifier(tool.name), namespaces: namespace && [namespace.name, ...(namespace.aliases ?? [])] };
 	});
 	const search = index ? `(${searchScope})(${JSON.stringify(index)}, ${JSON.stringify([...registry.keys()])}, ${JSON.stringify(pending)}, globalThis.searchTools, name => name.replace(${identifierPattern}, "_") || "_", ${parseToolQuery.toString()})` : "globalThis.searchTools";
-	return header + outputScope + "\n" + body + '\n})()); } catch (error) { if (storeChanged) globalThis.console.warn("Store changes from this script were not saved; previously saved values remain."); throw error; } })(' + serializeOutput + ", " + search + ");";
+	return outputScope + "\n" + body + '\n})()); } catch (error) { if (storeChanged) globalThis.console.warn("Store changes from this script were not saved; previously saved values remain."); throw error; } })(' + serializeOutput + ", " + search + ");";
 }
 
 export type NestedCall = {

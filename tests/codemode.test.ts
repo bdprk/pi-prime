@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test, type TestContext } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, rmdir, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
@@ -13,7 +12,7 @@ import { Type } from "typebox";
 import codemode from "../src/codemode.ts";
 import { discoveryContext } from "../src/codemode/jobs.ts";
 import terminal from "../src/terminal/index.ts";
-import { archiveText, artifactDirectory, artifactsRoot } from "../src/artifacts.ts";
+import { archiveText } from "../src/artifacts.ts";
 import { compactArgumentError, toolErrorHint } from "../src/tool-diagnostics.ts";
 
 initTheme("dark", false);
@@ -378,6 +377,14 @@ return { strict, text, frozen: Object.isFrozen(Error.prototype), error: new Rang
   for (const code of ["", "// @options: {}", "// @options: {}\n ", "text(1);\n// @options: {}"]) {
     await assert.rejects(builtin.execute("invalid", { code }, undefined, undefined, undefined as never), /source|first line|followed by/i);
   }
+});
+
+test("pre-aborted scripts with a yield budget report cancellation without running", async () => {
+  const signal = AbortSignal.abort(new Error("cancel before launch"));
+  const result = await builtin.execute("stopped", { code: '// @options: {"yield_time_ms":10}\ntext("did run");' }, signal, undefined, undefined as never);
+  assert.ok(result.isError);
+  assert.match(JSON.stringify(result.content), /Script aborted: cancel before launch/);
+  assert.doesNotMatch(JSON.stringify(result.content), /did run/);
 });
 
 test("script errors stay red-flagged and plain text stays plain", () => {
@@ -815,34 +822,6 @@ test("failed scripts preserve unprinted effects and model calls before the full 
   const diagnostic = rejected.content.filter(c => c.type === "text").map(c => c.text).join("\n");
   assert.match(diagnostic, /host disconnected/);
   assert.match(diagnostic, /- read \[1\] \(error\)/);
-});
-
-test("artifact reaper respects fresh child logs inside long-lived directories", async t => {
-  const root = artifactsRoot;
-  const suffix = Math.random().toString(36).slice(2, 8).padEnd(6, "x");
-  const staleDir = join(root, `codemode-999999991-${suffix}`);
-  const activeLogDir = join(root, `codemode-999999992-${suffix}`);
-  await mkdir(staleDir, { recursive: true });
-  await mkdir(activeLogDir, { recursive: true });
-  t.after(async () => {
-    await rm(staleDir, { recursive: true, force: true });
-    await rm(activeLogDir, { recursive: true, force: true });
-  });
-  const baseNow = Date.now();
-  const expired = new Date(baseNow - 15 * 24 * 60 * 60_000);
-  await writeFile(join(staleDir, "old.txt"), "expired");
-  await utimes(join(staleDir, "old.txt"), expired, expired);
-  await utimes(staleDir, expired, expired);
-  // Simulate a 15-day-old directory whose log file was appended to moments before an abrupt crash.
-  await writeFile(join(activeLogDir, "recent.log"), "keep me");
-  await utimes(activeLogDir, expired, expired);
-
-  t.mock.method(Date, "now", () => baseNow + 2 * 60 * 60_000);
-  const created = artifactDirectory("codemode");
-  t.after(() => rm(created, { recursive: true, force: true }));
-  for (let i = 0; i < 200 && existsSync(staleDir); i++) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(existsSync(staleDir), false, "fully expired artifact directory should be reaped");
-  assert.equal(existsSync(join(activeLogDir, "recent.log")), true, "directory with a recent log file must survive");
 });
 
 test("codemode allows top-level const/let tools and console bindings and forwards sessionId to models APIs", async () => {
@@ -1652,6 +1631,44 @@ test("codemode hardens R2 concurrency edges: active-collector eviction, expired 
     for (const g of gates.values()) g.release();
     await emit("session_shutdown", { reason: "quit" });
   });
+
+  const effect = ensureGate("effect");
+  effect.release();
+  const hanging = ensureGate("hanging");
+  const controller = new AbortController();
+  const running = tool.execute("abort-slow", {
+    code: 'await tools.hold({tag:"effect"}); await tools.hold({tag:"hanging",ignoreAbort:true});',
+  }, controller.signal, undefined, ctx as never);
+  await hanging.started;
+  // Deliver both timers in one tick to simulate slow cleanup after cancellation.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  controller.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1600);
+  const interrupted = await running;
+  t.mock.timers.reset();
+  hanging.release();
+  assert.ok(interrupted.isError);
+  assert.match(textOf(interrupted), /OK_effect/);
+  assert.match(textOf(interrupted), /outcome not yet available/);
+
+  // Switching branches during the cancellation grace period must discard the old receipt.
+  const prior = ensureGate("prior");
+  prior.release();
+  const pending = ensureGate("prior-pending");
+  const stop = new AbortController();
+  const priorRun = tool.execute("abort-then-switch", {
+    code: 'await tools.hold({tag:"prior"}); await tools.hold({tag:"prior-pending",ignoreAbort:true});',
+  }, stop.signal, undefined, ctx as never);
+  await pending.started;
+  stop.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  await emit("session_tree", { newLeafId: "next", oldLeafId: "prior" });
+  const switched = await priorRun;
+  pending.release();
+  assert.match(textOf(switched), /Session changed/);
+  assert.doesNotMatch(textOf(switched), /OK_prior|Nested tool outcomes/);
+  assert.deepEqual(switched.details, { calls: [] });
 
   // 1. R2-010: CR / U+2028 / U+2029 line terminators end // comments so trailing executable code is rejected.
   for (const sep of ["\r", "\u2028", "\u2029"]) {

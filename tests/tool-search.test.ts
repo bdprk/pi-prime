@@ -312,7 +312,9 @@ test("non-declarable MCP tool schemas (including $defs/definitions/patternProper
 	let active = ["codemode", "tool_search"];
 	let registered!: ToolDefinition;
 	const allTools = [undeclarable, undeclarableViaDefsDefault, declarableViaDefsProperties, normal];
+	let connecting = false;
 	toolSearch({
+		getPendingNamespaces: () => connecting ? [{ namespace: { name: "lab" } }] : [],
 		on: () => () => {},
 		registerTool: (tool: ToolDefinition) => { registered = tool; },
 		getAllTools: () => allTools,
@@ -348,6 +350,11 @@ test("non-declarable MCP tool schemas (including $defs/definitions/patternProper
 		getPromptGuidelines: () => [],
 	} as never);
 	assert.deepEqual(hiddenRes?.hiddenDeclarations, ["tool_search"]);
+	connecting = true;
+	const pending = registered.prepareLoadout!({ declared: [registered], callable: [] } as never);
+	assert.equal(pending?.hiddenDeclarations, undefined);
+	assert.ok(pending?.descriptions?.tool_search);
+	connecting = false;
 
 	// prepareLoadout advertises api(...) whenever codemode is declared.
 	const modernLoadout = registered.prepareLoadout!({
