@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { EventEmitter } from "node:events";
 import { Check } from "typebox/value";
 import { link, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -165,6 +166,26 @@ test("long lines give a shell-independent paging hint", async t => {
 	const result = await execute({ path: "@长行.txt", offset: 2, limit: 1 }, { cwd } as ExtensionToolContext);
 	assert.match(result.structuredContent as string, /Line 2.*limit.*exec_command.*range/);
 	assert.doesNotMatch(result.structuredContent as string, /node -e|sed -n/);
+});
+
+test("cancelling during file open closes the handle without reading after abort", { timeout: 5000 }, async t => {
+	const path = import.meta.filename;
+	const file = await open(path);
+	const proto = Object.getPrototypeOf(file);
+	const { stat } = file;
+	await file.close();
+
+	const controller = new AbortController();
+	let closed!: Promise<void>;
+	t.mock.method(proto, "stat", function (this: typeof file & EventEmitter, ...args: unknown[]) {
+		closed = new Promise(resolve => this.once("close", resolve));
+		controller.abort();
+		return Reflect.apply(stat, this, args);
+	});
+	const reads = t.mock.method(proto, "read");
+	await assert.rejects(execute({ path }, { cwd: import.meta.dirname } as ExtensionToolContext, controller.signal), /aborted/i);
+	await closed;
+	assert.equal(reads.mock.callCount(), 0);
 });
 
 test("read aborts before stream creation without an uncaught AbortError", async t => {

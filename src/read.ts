@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { constants, type Stats } from "node:fs";
 import { isUtf8 } from "node:buffer";
-import { access, lstat, type FileHandle } from "node:fs/promises";
+import { lstat, type FileHandle } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { createReadToolDefinition, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -188,30 +187,8 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 			function checkOffset() {
 				if (line > Math.max(1, totalLines())) throw new Error(`Offset ${line} is beyond end of file (${totalLines()} lines total).`);
 			}
-			let opened: { path: string; handle: FileHandle; stats: Stats } | undefined;
-			const openFile = async (path: string) => {
-				const file = await openRegularForRead(path, "read");
-				try {
-					if (guard && !await guard(path, file.handle)) throw new Error("Diagnostic source changed before reading.");
-					return { path, ...file };
-				} catch (error) {
-					await file.handle.close();
-					throw error;
-				}
-			};
-			const takeOpened = async (path: string) => {
-				if (opened && opened.path === path) {
-					const current = opened;
-					opened = undefined;
-					return current;
-				}
-				if (opened) {
-					const stale = opened;
-					opened = undefined;
-					await stale.handle.close().catch(() => {});
-				}
-				return openFile(path);
-			};
+			// Pi calls access once, then detects the MIME type and reads the same file.
+			let opened: Awaited<ReturnType<typeof openRegularForRead>> | undefined;
 			let lease: ReturnType<typeof beginFileRead> | undefined;
 			const tool = createReadToolDefinition(ctx.cwd, { autoResizeImages: pi.getSettings().images?.autoResize, operations: {
 				async access(path) {
@@ -220,43 +197,42 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 					// from the first size/type probe through the last stream chunk.
 					lease = beginFileRead(path);
 					if (lease.ready) await lease.ready;
-					await access(path, constants.R_OK);
+					signal?.throwIfAborted();
+					const file = await openRegularForRead(path, "read");
+					// Pi can return on abort while the open is still in flight.
+					if (signal?.aborted) return file.handle.close();
+					opened = file;
+					if (guard && !await guard(path, file.handle)) throw new Error("Diagnostic source changed before reading.");
 				},
-				async detectImageMimeType(path) {
-					const current = await openFile(path);
-					opened = current;
+				async detectImageMimeType() {
+					const { handle, stats } = opened!;
 					const sniff = Buffer.alloc(IMAGE_SNIFF_BYTES);
-					const { bytesRead } = await current.handle.read(sniff, 0, IMAGE_SNIFF_BYTES, 0);
-					const mime = await detectImageMimeTypeFromHandle(sniff.subarray(0, bytesRead), current.handle, current.stats.size);
+					const { bytesRead } = await handle.read(sniff, 0, IMAGE_SNIFF_BYTES, 0);
+					const mime = await detectImageMimeTypeFromHandle(sniff.subarray(0, bytesRead), handle, Number(stats.size));
 					if (args.forEdit && mime) throw new Error("forEdit requires UTF-8 text. This file is an image.");
 					isTextFile = !mime;
 					return mime;
 				},
-				async readFile(path) {
-					const { handle } = await takeOpened(path);
-					try {
-						const buffer = await handle.readFile();
-						imageBytes = buffer.length;
-						return buffer;
-					} finally { await handle.close(); }
+				async readFile() {
+					const buffer = await opened!.handle.readFile();
+					imageBytes = buffer.length;
+					return buffer;
 				},
 				async *createReadStream(path) {
-					const { handle, stats } = await takeOpened(path);
-					try {
-						const end = stats.isFile() && stats.size > 0 ? stats.size - 1 : undefined;
-						// A stream signal can fire before the iterator listens for errors. Pi checks it between chunks.
-						for await (const chunk of handle.createReadStream({ start: 0, end, autoClose: false })) {
-							scanText(path, chunk);
-							yield chunk;
-							// An explicit window needs a continuation offset, not an exact
-							// count of the rest of a large file.
-							if (args.limit !== undefined && newlines >= endLine - 1 && end !== undefined && bytes <= end) {
-								hasUnscannedLines = true;
-								break;
-							}
+					const { handle, stats } = opened!;
+					const end = stats.isFile() && stats.size > 0 ? Number(stats.size) - 1 : undefined;
+					// A stream signal can fire before the iterator listens for errors. Pi checks it between chunks.
+					for await (const chunk of handle.createReadStream({ start: 0, end, autoClose: false })) {
+						scanText(path, chunk);
+						yield chunk;
+						// An explicit window needs a continuation offset, not an exact
+						// count of the rest of a large file.
+						if (args.limit !== undefined && newlines >= endLine - 1 && end !== undefined && bytes <= end) {
+							hasUnscannedLines = true;
+							break;
 						}
-						checkOffset();
-					} finally { await handle.close(); }
+					}
+					checkOffset();
 				},
 			} });
 			let result: Awaited<ReturnType<typeof tool.execute>>;
@@ -265,11 +241,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				result = await tool.execute(id, { ...args, path }, signal, onUpdate, ctx);
 			} finally {
 				lease?.release();
-				if (opened) {
-					const leftover = opened;
-					opened = undefined;
-					await leftover.handle.close().catch(() => {});
-				}
+				await opened?.handle.close();
 			}
 			if (!isTextFile) {
 				const maxBytes = ctx.model?.inputLimits?.images?.resize?.maxBytes ?? 4.5 * 1024 * 1024;

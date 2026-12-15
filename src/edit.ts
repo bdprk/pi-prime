@@ -4,7 +4,7 @@ import { createEditToolDefinition, generateDiffString, generateUnifiedPatch, typ
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { retryFields, type EditHistory } from "./edit-history.ts";
-import { decodeUtf8Text, mutateFile, openRegularForRead, resolveFilePath, validateWritePath, validateWriteText, writeTextFile, type FileIdentity, type FileMutationOutcome } from "./file-contract.ts";
+import { decodeUtf8Text, mutateFile, openRegularForRead, resolveFilePath, validateWritePath, validateWriteText, writeTextFile, type FileMutationOutcome } from "./file-contract.ts";
 
 const replacement = Type.Object({
 	oldText: Type.String({ description: "Exact original text, including whitespace." }),
@@ -544,12 +544,9 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 			else path = path.replace(/^@/, "");
 			return mutateFile(absolute, async () => {
 				signal?.throwIfAborted();
-				const { handle } = await openRegularForRead(absolute, "edit");
-				let readStats!: FileIdentity;
-				let bytes!: Buffer;
+				const { handle, stats } = await openRegularForRead(absolute, "edit");
+				let bytes: Buffer;
 				try {
-					const st = await handle.stat({ bigint: true });
-					readStats = { dev: st.dev, ino: st.ino, size: st.size, mtimeNs: st.mtimeNs };
 					bytes = await handle.readFile();
 				} finally {
 					await handle.close();
@@ -581,8 +578,7 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 				if (after === before) return { content: [{ type: "text", text: `No write needed for ${path}.` }], details: { path, changed: false, diff: "", patch: "" } };
 				const oldLF = toLF(before), newLF = toLF(after);
 				const details = { ...generateDiffString(oldLF, newLF), patch: generateUnifiedPatch(path, oldLF, newLF), path, changed: true };
-				signal?.throwIfAborted();
-				await writeTextFile(absolute, bom + after, { signal, expectedIdentity: readStats });
+				await writeTextFile(absolute, bom + after, { signal, expectedIdentity: stats });
 				return { content: [{ type: "text", text: `Successfully replaced ${edits.length} block(s) in ${path}.` }], details };
 			});
 		},

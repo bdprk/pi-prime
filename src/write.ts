@@ -24,7 +24,6 @@ export default function write(pi: ExtensionAPI): void {
 					if (error.code !== "ENOENT") throw error;
 					return false;
 				});
-				signal?.throwIfAborted();
 				await writeTextFile(path, args.content, { signal });
 				return exists;
 			});

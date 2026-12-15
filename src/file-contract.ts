@@ -133,21 +133,21 @@ function isSpecialFile(stats: Stats | BigIntStats): boolean {
 	return stats.isFIFO() || stats.isSocket() || stats.isCharacterDevice() || stats.isBlockDevice();
 }
 
-export function assertRegularStats(stats: Stats, path: string, action: "read" | "edit" | "write"): void {
+export function assertRegularStats(stats: Stats | BigIntStats, path: string, action: "read" | "edit" | "write"): void {
 	if (isSpecialFile(stats)) {
 		throw new Error(SPECIAL_FILE_MESSAGE(path, action));
 	}
 }
 
 type ParsedWindowsPath =
-	| { device: true; reason: string }
+	| { device: true }
 	| { device: false; fileParts: string[]; hostParts: string[] };
 
 function parseUncParts(tail: string): ParsedWindowsPath {
 	const parts = tail.split("\\").filter(Boolean);
 	const [server, share, ...rest] = parts;
 	if (!server || server === "." || server === "?" || (share && WINDOWS_PIPE_SHARE.test(share))) {
-		return { device: true, reason: "UNC named pipe or device" };
+		return { device: true };
 	}
 	return { device: false, hostParts: share ? [server, share] : [server], fileParts: rest };
 }
@@ -163,7 +163,7 @@ function parseWindowsPath(path: string): ParsedWindowsPath {
 	const slash = path.replaceAll("/", "\\");
 	// Win32 device namespaces: \\.\..., \\?\pipe\..., \\?\mailslot\..., \\?\GLOBALROOT\..., \\?\Device\...
 	if (/^\\\\\.(?:\\|$)/i.test(slash) || /^\\\\\?\\(?:pipe|mailslot|globalroot|device)(?:\\|$)/i.test(slash)) {
-		return { device: true, reason: "device namespace" };
+		return { device: true };
 	}
 	if (/^\\\\\?\\UNC\\/i.test(slash)) return parseUncParts(slash.slice(8));
 	if (/^\\\\\?\\/i.test(slash)) return parseLocalParts(slash.slice(4));
@@ -175,27 +175,19 @@ function parseWindowsPath(path: string): ParsedWindowsPath {
 export function validateDevicePath(path: string, windows = process.platform === "win32"): void {
 	if (!windows) return;
 	const parsed = parseWindowsPath(path);
-	if (parsed.device) {
+	if (parsed.device || parsed.fileParts.some(part => WINDOWS_RESERVED_DEVICE.test(part))) {
 		throw new Error(`Unsupported Windows device path ${JSON.stringify(path)}.`);
-	}
-	for (const part of parsed.fileParts) {
-		if (WINDOWS_RESERVED_DEVICE.test(part)) {
-			throw new Error(`Unsupported Windows device path ${JSON.stringify(path)}.`);
-		}
 	}
 }
 
-export type FileIdentity = { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint };
-
-/** Open a file non-blockingly on POSIX (with O_NOCTTY) and verify via fstat on the same fd before reading. */
-export async function openRegularForRead(path: string, action: "read" | "edit"): Promise<{ handle: FileHandle; stats: Stats }> {
-	validateDevicePath(path);
+/** Both callers validate the path before joining the queue. Check type and identity on the same fd. */
+export async function openRegularForRead(path: string, action: "read" | "edit") {
 	const flags = process.platform === "win32"
 		? constants.O_RDONLY
 		: constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOCTTY ?? 0);
 	const handle = await open(path, flags);
 	try {
-		const stats = await handle.stat();
+		const stats = await handle.stat({ bigint: true });
 		assertRegularStats(stats, path, action);
 		if (stats.isDirectory()) {
 			const error = Object.assign(new Error(`EISDIR: illegal operation on a directory, read '${path}'`), { code: "EISDIR" });
@@ -211,7 +203,7 @@ export async function openRegularForRead(path: string, action: "read" | "edit"):
 export async function writeTextFile(
 	path: string,
 	content: string,
-	options?: { signal?: AbortSignal; expectedIdentity?: FileIdentity },
+	options?: { signal?: AbortSignal; expectedIdentity?: BigIntStats },
 ): Promise<void> {
 	const signal = options?.signal;
 	const expected = options?.expectedIdentity;
@@ -245,19 +237,14 @@ export async function writeTextFile(
 			}
 			throw error;
 		}
+		const stats = await handle.stat({ bigint: true });
+		if (isSpecialFile(stats)) {
+			throw new Error(`${SPECIAL_FILE_MESSAGE(path, "write")} This call made no changes.`);
+		}
 		if (expected) {
-			const stats = await handle.stat({ bigint: true });
-			if (isSpecialFile(stats)) {
-				throw new Error(`${SPECIAL_FILE_MESSAGE(path, "write")} This call made no changes.`);
-			}
 			const inodeChanged = expected.ino !== 0n && stats.ino !== 0n && (stats.dev !== expected.dev || stats.ino !== expected.ino);
 			if (inodeChanged || stats.size !== expected.size || stats.mtimeNs !== expected.mtimeNs) {
 				throw new Error(`${path} changed on disk while preparing the edit. Read the file again and retry. This call made no changes.`);
-			}
-		} else {
-			const stats = await handle.stat();
-			if (isSpecialFile(stats)) {
-				throw new Error(`${SPECIAL_FILE_MESSAGE(path, "write")} This call made no changes.`);
 			}
 		}
 		signal?.throwIfAborted();
