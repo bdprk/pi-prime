@@ -221,7 +221,7 @@ impl Query {
         cancel: &AtomicBool,
     ) -> Result<Option<TreeQueryResult>> {
         if *service_probed
-            || self.opts.respect_gitignore
+            || self.opts.checks_ignore_files()
             || self.opts.ps_recurse.is_some()
             || !self.opts.rg_globs.is_empty()
             || self.opts.spill.is_some()

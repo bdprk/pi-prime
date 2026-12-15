@@ -123,7 +123,7 @@ impl Query {
             Err(_) if self.opts.ignore_errors && depth > 0 => return Ok(Vec::new()),
             result => result?,
         };
-        let check_ignore = self.opts.respect_gitignore || self.opts.require_git;
+        let check_ignore = self.opts.checks_ignore_files();
         let git = check_ignore && reader.child_kind(c".git").is_some();
         let has_gitignore =
             check_ignore && reader.child_kind(c".gitignore").is_some_and(|(_, f)| f);
@@ -467,7 +467,7 @@ impl Query {
                 Err(_) if self.opts.ignore_errors && depth > 0 => return Ok(None),
                 result => result?,
             };
-            let check_ignore = self.opts.respect_gitignore || self.opts.require_git;
+            let check_ignore = self.opts.checks_ignore_files();
             let git = check_ignore && reader.child_kind(c".git").is_some();
             let has_gitignore =
                 check_ignore && reader.child_kind(c".gitignore").is_some_and(|(_, f)| f);
@@ -724,19 +724,14 @@ impl Query {
             return self.walk_traversal_early_stop(target_k, rules, cancel, pool);
         }
         #[cfg(windows)]
-        if !self.ordered
-            && !self.opts.respect_gitignore
-            && !self.opts.require_git
-            && self.opts.ps_recurse.is_none()
-        {
+        if !self.ordered && !self.opts.checks_ignore_files() && self.opts.ps_recurse.is_none() {
             return self.walk_windows_fast(cancel, pool);
         }
         #[cfg(windows)]
         if self.ordered
             && self.opts.powershell_order
             && self.opts.ps_recurse.is_none()
-            && !self.opts.respect_gitignore
-            && !self.opts.require_git
+            && !self.opts.checks_ignore_files()
             && !self.needs_empty
         {
             return self.walk_windows_ordered(cancel, pool);

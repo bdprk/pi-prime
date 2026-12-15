@@ -8,6 +8,22 @@ use super::query::*;
 use super::types::*;
 use crate::fs::{pool, tests::Temp};
 static RUN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+#[test]
+fn no_ignore_vcs_still_checks_nested_ignore_files_before_service_handoff() {
+    let t = Temp::new();
+    let opts = TreeQueryOptions {
+        require_git: true,
+        respect_gitignore: false,
+        ..Default::default()
+    };
+    let q = Query::new(&t.0, &opts).unwrap();
+    let mut probed = false;
+    assert!(q.try_service_query(&mut probed, &RUN).unwrap().is_none());
+    assert!(!probed);
+}
+
 #[test]
 fn full_listing_sorts_once_above_one_hundred_thousand_and_keeps_a_bounded_sorted_prefix() {
     let mut o = TreeQueryOptions {

@@ -160,6 +160,12 @@ pub struct TreeQueryOptions {
     #[serde(default)]
     pub spill: Option<SpillOptions>,
 }
+impl TreeQueryOptions {
+    pub(super) fn checks_ignore_files(&self) -> bool {
+        // --no-ignore-vcs still needs the walk to detect nested .ignore and .rgignore files.
+        self.respect_gitignore || self.require_git
+    }
+}
 impl Default for TreeQueryOptions {
     fn default() -> Self {
         Self {
