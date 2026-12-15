@@ -487,6 +487,17 @@ test("fd distinguishes compound extensions, dotfiles and directory-relative excl
   }
 });
 
+test("fd -a resolves Unix symlinks but preserves Windows junction paths", async t => {
+  if (!hasBinary("fd")) return t.skip("fd not installed");
+  const cwd = await fixture(t);
+  await mkdir(join(cwd, "src", "nested"));
+  await writeFile(join(cwd, "src", "nested", "item.ts"), "");
+  await symlink(join(cwd, "src"), join(cwd, "alias"), win ? "junction" : "dir");
+  const compare = compareWalk(t, cwd);
+  await compare("fd -a -t f . alias/nested");
+  if (!win) await compare("fd -a -t f . alias", true);
+});
+
 test("PowerShell resolves provider filters and recursive file paths before enumeration", { skip: !win }, async t => {
   const cwd = await fixture(t);
   await writeFile(join(cwd, "src", "alpha.ts"), "");

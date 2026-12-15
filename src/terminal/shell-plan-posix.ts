@@ -174,7 +174,9 @@ export function parseGrep(
   let recurse = rg;
   let pattern: string | undefined;
   let numbers = false;
-  let filename: boolean | undefined;
+  // We only accelerate recursive grep. macOS grep prefixes even a single
+  // explicit file in this mode, unless the user requests -h.
+  let filename = !rg && p === "darwin" ? true : undefined;
   let smart = false;
   let context: number | undefined;
   let positional = false;

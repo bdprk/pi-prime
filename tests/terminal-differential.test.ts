@@ -102,7 +102,7 @@ test("generated terminal differential", async t => {
       }
     }
   } else {
-    for (const flag of ["-i", "-w", "-c", "-m 1"]) {
+    for (const flag of ["-i", "-w", "-c", "-m 1", "-h", "-H"]) {
       for (const [term, file] of [["hit", "sample.txt"], ["assert", "edit.test.ts"]]) {
         await check(["grep", "-rn", ...flag.split(" "), term, file]);
       }
