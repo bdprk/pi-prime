@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.31] - 2026-12-15
+
+- Fix missed files in accelerated searches. `fd -e test.ts` now matches compound extensions, directory exclusions stay scoped to the requested path, and hidden searches can include Git metadata.
+- Match ripgrep's flag precedence and context markers. Let the installed tool handle binary data that appears after the initial scan and ambiguous fd patterns.
+- Preserve PowerShell file identities, fractional comparisons, grouping order and Select-String context. Hand provider-specific path expansion and ambiguous sort selections to PowerShell.
+- Keep terminal output, exit codes and working directories intact across Windows terminal updates, cancellation and shutdown. Respect shell redirects, recursive paths and find pruning.
+- Coordinate file reads with pending writes. Check edit uniqueness across the UTF-8 BOM boundary and keep retries within the selected file and span.
+- Preserve Code Mode cancellation receipts and job progress, finish reviewer cleanup on shutdown, and honor provider routing, replay and retry settings.
+
 ## [0.1.30] - 2026-12-15
 
 - Replace a long block with `edit` by giving its exact opening in `oldText` and its closing in `through`. Both are included. The whole block must have been read and still match the file.
