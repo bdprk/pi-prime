@@ -8,8 +8,7 @@ use crate::{
 use crate::{extended_windows_path, resolve_windows_cwd, win, windows_input};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
-#[cfg(windows)]
-use portable_pty::PtySystem;
+#[cfg(unix)]
 use portable_pty::{CommandBuilder, MasterPty, PtyPair, PtySize};
 #[cfg(windows)]
 use serde::{Deserialize, Serialize};
@@ -19,7 +18,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 #[cfg(windows)]
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -123,7 +122,10 @@ impl Drop for StdinWriter {
 }
 
 pub(super) struct Tty {
+    #[cfg(unix)]
     pub(super) _master: Box<dyn MasterPty + Send>,
+    #[cfg(windows)]
+    pub(super) _master: win::Console,
     pub(super) writer: mpsc::Sender<Vec<u8>>,
     #[cfg(windows)]
     pub(super) job: Arc<win::JobObject>,
@@ -491,13 +493,12 @@ fn is_valid_direct_spec(spec: &direct::DirectExec) -> bool {
             .all(|(k, v)| is_direct_env_allowed(k, v.as_deref()))
 }
 
-fn apply_noninteractive_env(command: &mut tokio::process::Command) {
-    command
-        .env("TERM", "dumb")
-        .env("NO_COLOR", "1")
-        .env("PAGER", "cat")
-        .env("GIT_PAGER", "cat");
-}
+pub(super) const NONINTERACTIVE_ENV: [(&str, &str); 4] = [
+    ("TERM", "dumb"),
+    ("NO_COLOR", "1"),
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+];
 
 pub(super) fn try_spawn_direct(
     shell: &Path,
@@ -579,7 +580,7 @@ pub(super) fn try_spawn_direct(
             .arg(&meta_json)
             .args(&spec.args)
             .current_dir(orig_cwd);
-        apply_noninteractive_env(&mut command);
+        command.envs(NONINTERACTIVE_ENV);
         return spawn_pipe_session(command, id, false, false, ScriptFile::default(), log).map(Some);
     }
 
@@ -595,7 +596,7 @@ pub(super) fn try_spawn_direct(
     }
 
     command.current_dir(&direct_cwd);
-    apply_noninteractive_env(&mut command);
+    command.envs(NONINTERACTIVE_ENV);
     for (k, v) in &spec.env {
         match v {
             Some(val) => {
@@ -645,56 +646,40 @@ fn validate_spawn_cwd(cwd: &Path) -> Result<PathBuf> {
     }
 }
 
+#[cfg(unix)]
 fn spawn_pty_child(
     shell: &Path,
     args: &[OsString],
     spawn_cwd: &Path,
 ) -> Result<(PtyPair, Box<dyn portable_pty::Child + Send + Sync>)> {
-    #[cfg(windows)]
-    anyhow::ensure!(win::conpty_supported(), "Windows ConPTY is unavailable");
     let size = PtySize {
         rows: 30,
         cols: 120,
         pixel_width: 0,
         pixel_height: 0,
     };
-    #[cfg(windows)]
-    let pair = win::ConPtySystem::default().openpty(size)?;
-    #[cfg(unix)]
     let pair = portable_pty::native_pty_system().openpty(size)?;
-    let mut command = CommandBuilder::new(
-        #[cfg(windows)]
-        std::env::current_exe().context("missing current executable path")?,
-        #[cfg(unix)]
-        shell,
-    );
-    #[cfg(windows)]
-    {
-        command.arg("--conpty-utf8-exec");
-        command.arg(shell);
-    }
-    #[cfg(unix)]
+    let mut command = CommandBuilder::new(shell);
     command.env_remove("BASH_ENV");
     command.args(args);
     command.cwd(spawn_cwd);
-    command.env("TERM", "dumb");
-    command.env("NO_COLOR", "1");
-    command.env("PAGER", "cat");
-    command.env("GIT_PAGER", "cat");
+    for (key, value) in NONINTERACTIVE_ENV {
+        command.env(key, value);
+    }
     let child = pair.slave.spawn_command(command)?;
     Ok((pair, child))
 }
 
 fn start_tty_io(
-    master: &dyn MasterPty,
+    #[cfg(unix)] master: &dyn MasterPty,
+    #[cfg(windows)] mut reader: std::io::PipeReader,
+    #[cfg(windows)] mut writer: std::io::PipeWriter,
     mut stdin: StdinWriter,
     state: &Arc<Mutex<State>>,
     id: u64,
 ) -> Result<(JoinHandle<()>, JoinHandle<()>)> {
     #[cfg(windows)]
     {
-        let mut reader = master.try_clone_reader()?;
-        let mut writer = master.take_writer()?;
         let writer_task = tokio::task::spawn_blocking(move || {
             let mut normalizer = windows_input::WindowsTtyInputNormalizer::default();
             while let Some(bytes) = stdin.rx.blocking_recv() {
@@ -762,15 +747,14 @@ fn spawn_tty_session(
         readers: 1,
         ..State::default()
     }));
-    let (pair, mut child) = spawn_pty_child(shell, args, spawn_cwd)?;
     #[cfg(windows)]
-    let job = {
-        let child_ref: &dyn portable_pty::Child = child.as_ref();
-        let conpty = child_ref
-            .downcast_ref::<win::WinChild>()
-            .context("unexpected ConPTY child")?;
-        Arc::clone(&conpty.job)
-    };
+    let (mut console, output, input) = win::Console::open()?;
+    #[cfg(windows)]
+    let child = console.spawn(shell, args, spawn_cwd)?;
+    #[cfg(windows)]
+    let job = Arc::clone(&child.job);
+    #[cfg(unix)]
+    let (pair, mut child) = spawn_pty_child(shell, args, spawn_cwd)?;
     #[cfg(unix)]
     let group = Arc::new(unix::ProcessGroup::new(
         child.process_id().context("missing PTY child pid")?,
@@ -781,17 +765,18 @@ fn spawn_tty_session(
         state: Arc::clone(&state),
         id,
     };
+    #[cfg(windows)]
+    let (reader, writer_task) = start_tty_io(output, input, stdin, &state, id)?;
+    #[cfg(unix)]
     let (reader, writer_task) = start_tty_io(pair.master.as_ref(), stdin, &state, id)?;
+    #[cfg(unix)]
     drop(pair.slave);
     let wait_state = Arc::clone(&state);
     #[cfg(unix)]
     let wait_group = Arc::clone(&group);
     tokio::task::spawn_blocking(move || {
         #[cfg(windows)]
-        let result = child
-            .wait()
-            .map(|status| status.exit_code() as i32)
-            .map_err(Into::into);
+        let result = child.wait();
         #[cfg(unix)]
         let result = (|| -> Result<i32> {
             let code = unix::wait_tty(child.as_mut())?;
@@ -803,7 +788,10 @@ fn spawn_tty_session(
     Ok(Session {
         state,
         backend: Backend::Tty(Tty {
+            #[cfg(unix)]
             _master: pair.master,
+            #[cfg(windows)]
+            _master: console,
             writer: writer_tx,
             #[cfg(windows)]
             job,
@@ -839,7 +827,7 @@ fn spawn_shell_pipe_session(
         command
     };
     command.args(args).current_dir(spawn_cwd);
-    apply_noninteractive_env(&mut command);
+    command.envs(NONINTERACTIVE_ENV);
     spawn_pipe_session(command, id, false, false, script, log)
 }
 

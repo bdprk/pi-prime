@@ -326,7 +326,11 @@ fn init_utf8_console_shim() {
 #[cfg(windows)]
 fn run_conpty_utf8_exec(shell: &OsStr, args: &[OsString]) -> ! {
     init_utf8_console_shim();
-    match std::process::Command::new(shell).args(args).status() {
+    match std::process::Command::new(shell)
+        .args(args)
+        .envs(session::NONINTERACTIVE_ENV)
+        .status()
+    {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "Failed to launch shell: {error}");
@@ -527,6 +531,7 @@ async fn bridge_main() -> Result<()> {
 mod tests {
     use super::session::*;
     use super::*;
+    #[cfg(unix)]
     use portable_pty::PtySize;
     use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc;
@@ -576,6 +581,9 @@ mod tests {
         let (writer, rx) = mpsc::channel(1);
         let mut session = Session {
             backend: Backend::Tty(Tty {
+                #[cfg(windows)]
+                _master: win::Console::open()?.0,
+                #[cfg(unix)]
                 _master: portable_pty::native_pty_system()
                     .openpty(PtySize::default())?
                     .master,
@@ -634,8 +642,12 @@ mod tests {
         assert!(!session.write("\u{3}")?);
         assert_eq!(session.close()?["termination_requested"], false);
 
+        #[cfg(unix)]
         let pair = portable_pty::native_pty_system().openpty(PtySize::default())?;
         session.backend = Backend::Tty(Tty {
+            #[cfg(windows)]
+            _master: win::Console::open()?.0,
+            #[cfg(unix)]
             _master: pair.master,
             writer: mpsc::channel(1).0,
             #[cfg(windows)]

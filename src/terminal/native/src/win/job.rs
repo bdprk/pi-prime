@@ -1,9 +1,9 @@
 // Derived from OpenAI Codex b8dceb0d; unused helper APIs removed.
 // Copyright 2025 OpenAI. SPDX-License-Identifier: Apache-2.0
-use filedescriptor::OwnedHandle;
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::OwnedHandle;
 use std::os::windows::io::RawHandle;
 use std::sync::Mutex;
 use tokio::process::Child;

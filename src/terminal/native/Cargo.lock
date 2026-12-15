@@ -286,12 +286,9 @@ version = "0.1.30"
 dependencies = [
  "anyhow",
  "base64",
- "filedescriptor",
  "globset",
  "ignore",
- "lazy_static",
  "libc",
- "log",
  "memchr",
  "notify",
  "portable-pty",
@@ -300,7 +297,6 @@ dependencies = [
  "regex-syntax",
  "serde",
  "serde_json",
- "shared_library",
  "tokio",
  "winapi",
 ]
