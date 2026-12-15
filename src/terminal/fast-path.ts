@@ -58,13 +58,14 @@ export async function tryExecuteFastPath(
   const start = performance.now();
   try {
     for (const dir of [cwd, ...plan.locations]) supported((await stat(dir)).isDirectory());
-    // On Unix fd -a canonicalizes its search roots before walking. Windows
-    // preserves the spelling of junctions and the case of the supplied path.
+    // On Unix fd -a canonicalizes its search roots before walking.
     if (!windows && plan.source.style === "fd" && plan.source.absolute) {
       for (const t of plan.targets) t.path = await realpath(t.path);
     }
     supported(!(await expandsInBash(plan)) && !(await customIgnores(plan)));
-    if (windows) {
+    // fd uses the native walker's GetLongPathNameW. realpath would also
+    // replace junction names when any component contains a tilde.
+    if (windows && plan.source.style !== "fd") {
       const expandShort = async (p: string) => {
         if (!p.includes("~")) return p;
         try {

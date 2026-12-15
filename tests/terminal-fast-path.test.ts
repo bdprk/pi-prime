@@ -3,7 +3,7 @@ import cp, { execFileSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { channel } from "node:diagnostics_channel";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { EOL, homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -492,10 +492,11 @@ test("fd -a resolves Unix symlinks but preserves Windows junction paths", async 
   const cwd = await fixture(t);
   await mkdir(join(cwd, "src", "nested"));
   await writeFile(join(cwd, "src", "nested", "item.ts"), "");
-  await symlink(join(cwd, "src"), join(cwd, "alias"), win ? "junction" : "dir");
+  // A tilde also exercises Windows short-path expansion on long-name hosts.
+  await symlink(join(cwd, "src"), join(cwd, "alias~1"), win ? "junction" : "dir");
   const compare = compareWalk(t, cwd);
-  await compare("fd -a -t f . alias/nested");
-  if (!win) await compare("fd -a -t f . alias", true);
+  await compare("fd -a -t f . alias~1/nested");
+  if (!win) await compare("fd -a -t f . alias~1", true);
 });
 
 test("PowerShell resolves provider filters and recursive file paths before enumeration", { skip: !win }, async t => {
@@ -596,8 +597,11 @@ test("PowerShell expands the short cwd without changing explicit item spelling",
   }).trim();
   if (!short.includes("~")) return t.skip("8.3 names unavailable on this volume");
   const compare = compareWalk(t, short);
-  await compare("gci alpha.ts,BETA.txt -Name");
-  await compare("gci -LiteralPath BETA.txt | select -ExpandProperty FullName");
+  // A literal tilde survives expansion. PowerShell can then give Name and
+  // FullName different casing, so the provider must handle those queries.
+  const route = (await realpath(short)).includes("~") ? "shell" : "fast";
+  await compare("gci alpha.ts,BETA.txt -Name", false, route);
+  await compare("gci -LiteralPath BETA.txt | select -ExpandProperty FullName", false, route);
 });
 
 test("PowerShell item and name recursion preserve order, aliases and pipeline selection", { skip: !win }, async t => {
