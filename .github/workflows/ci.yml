@@ -5,7 +5,19 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    inputs:
+      build_binaries:
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      build_binaries:
+        description: Build all six release binaries without publishing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -29,6 +41,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+          targets: ${{ inputs.build_binaries && runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -90,3 +103,82 @@ jobs:
         env:
           PI_PRIME_DIFFERENTIAL_FULL: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
         run: npm run test:differential
+
+      # npm test already built and exercised the native ARM64 release binary.
+      - name: Package both macOS architectures on the test runner
+        if: inputs.build_binaries && runner.os == 'macOS'
+        run: |
+          cargo build --release --locked --manifest-path src/terminal/native/Cargo.toml --target x86_64-apple-darwin
+          node .github/package-native.mjs bin/pi-prime-terminal
+          node .github/package-native.mjs src/terminal/native/target/x86_64-apple-darwin/release/pi-prime-terminal x64
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.build_binaries && runner.os == 'macOS'
+        with:
+          name: native-darwin
+          path: dist/*.br
+          if-no-files-found: error
+
+  build:
+    if: inputs.build_binaries
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    env:
+      BINARY: src/terminal/native/target/${{ matrix.target }}/release/pi-prime-terminal${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: ${{ runner.os == 'Windows' && 'llvm-tools-preview' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/terminal/native
+          key: ${{ matrix.target }}
+
+      - name: Install musl tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Build native binary
+        env:
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --release --locked --manifest-path src/terminal/native/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Check Windows CRT imports
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $objdump = Join-Path (Split-Path (rustc --print target-libdir)) 'bin/llvm-objdump.exe'
+          $headers = & $objdump -p $env:BINARY
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($headers -match 'DLL Name:\s+VCRUNTIME140[^\s]*\.dll') { throw 'Dynamic Visual C++ runtime import found' }
+
+      - name: Check and compress the native helper
+        shell: bash
+        run: node .github/package-native.mjs "$BINARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/*.br
+          if-no-files-found: error

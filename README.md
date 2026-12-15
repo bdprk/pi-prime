@@ -266,6 +266,8 @@ npm run test:differential                                       # Requires rg an
 
 [CI](.github/workflows/ci.yml) compares accelerated commands with installed tools on Windows, Linux, and macOS. Run CI manually for the larger set of flag combinations, or set `PI_PRIME_DIFFERENTIAL_FULL=1` locally before running `npm run test:differential`. Each test name is the command to reproduce.
 
+Select `build_binaries` when running CI manually to build and verify all six release binaries without publishing. The same Mac runs the tests, packages the tested Apple Silicon binary, and cross-compiles the Intel binary.
+
 </details>
 
 ---

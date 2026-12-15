@@ -266,6 +266,8 @@ npm run test:differential                                       # 需要 PATH �
 
 [CI](../.github/workflows/ci.yml) 在 Windows、Linux 和 macOS 上对照加速结果与系统中安装的工具。手动运行 CI 会测试更多参数组合。本地可以先设置 `PI_PRIME_DIFFERENTIAL_FULL=1` 再运行 `npm run test:differential`。每条测试的名称就是对应的命令。
 
+手动运行 CI 时勾选 `build_binaries`，可以构建并验证全部六个发布文件，不会触发发布。同一台 Mac 负责运行测试、打包已测过的 Apple Silicon 版本和交叉编译 Intel 版本。
+
 </details>
 
 ---
