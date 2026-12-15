@@ -76,6 +76,7 @@ export function beginFileRead(path: string) {
 		group.add(done);
 	}
 	return {
+		path,
 		ready: previous.size ? Promise.all(previous) : undefined,
 		release() {
 			for (const key of keys) {

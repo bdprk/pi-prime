@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { createReadToolDefinition, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { EditHistory } from "./edit-history.ts";
+import { abortable } from "./utils.ts";
 import { beginFileRead, decodeUtf8Text, hasUtf16Bom, openRegularForRead, resolveFilePath, validateDevicePath, validateWritePath } from "./file-contract.ts";
 
 const resizeOmission = "[Image omitted: could not be resized below the inline image size limit.]";
@@ -99,13 +100,12 @@ function assertPositiveInt(value: number | undefined, name: string): void {
 	}
 }
 
-async function readInputPath(input: string, cwd: string, forEdit = false): Promise<string> {
+async function readInputPath(input: string, cwd: string, forEdit: boolean, reserve: (path: string) => Promise<void>): Promise<string> {
 	if (!forEdit && !/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/.test(input)) return input;
-	// Pi normalizes pasted spaces before checking existence. A file URL protects
-	// the literal spelling. Only ordinary reads may fall back to pasted aliases.
+	// Wait for a pending creation before deciding whether Pi may try a pasted alias.
 	const exact = resolveFilePath(input, cwd);
 	if (forEdit) validateWritePath(exact);
-	else validateDevicePath(exact);
+	await reserve(exact);
 	try {
 		await lstat(exact);
 	} catch (error) {
@@ -187,14 +187,19 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 			// Pi calls access once, then detects the MIME type and reads the same file.
 			let opened: Awaited<ReturnType<typeof openRegularForRead>> | undefined;
 			let lease: ReturnType<typeof beginFileRead> | undefined;
+			async function reserve(path: string) {
+				signal?.throwIfAborted();
+				if (lease?.path === path) return;
+				validateDevicePath(path);
+				// Pi may resolve a pasted alias. Never wait for a second path while holding the first.
+				lease?.release();
+				lease = beginFileRead(path);
+				if (lease.ready) await abortable(lease.ready, signal);
+				signal?.throwIfAborted();
+			}
 			const tool = createReadToolDefinition(ctx.cwd, { autoResizeImages: pi.getSettings().images?.autoResize, operations: {
 				async access(path) {
-					validateDevicePath(path);
-					// Pi has now resolved pasted paths. Protect the same version
-					// from the first size/type probe through the last stream chunk.
-					lease = beginFileRead(path);
-					if (lease.ready) await lease.ready;
-					signal?.throwIfAborted();
+					await reserve(path);
 					const file = await openRegularForRead(path, "read");
 					// Pi can return on abort while the open is still in flight.
 					if (signal?.aborted) return file.handle.close();
@@ -234,7 +239,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 			} });
 			let result: Awaited<ReturnType<typeof tool.execute>>;
 			try {
-				const path = await readInputPath(args.path, ctx.cwd, args.forEdit);
+				const path = await readInputPath(args.path, ctx.cwd, args.forEdit ?? false, reserve);
 				result = await tool.execute(id, { ...args, path }, signal, onUpdate, ctx);
 			} finally {
 				lease?.release();

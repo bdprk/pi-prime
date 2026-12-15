@@ -11,6 +11,7 @@ import { FsRuntime } from "./fs-runtime.ts";
 import { tryExecuteFastPath } from "./fast-path.ts";
 import { classifyCommandIntent, foldTerminalOutput, MAX_FOLD_LOG_BYTES, type FoldedDisplay } from "./smart-fold.ts";
 import { artifactDirectory } from "../artifacts.ts";
+import { abortable } from "../utils.ts";
 
 const WINDOWS = process.platform === "win32";
 const BINARY_NAME = WINDOWS ? "pi-prime-terminal.exe" : "pi-prime-terminal";
@@ -139,29 +140,6 @@ export function shellPath(): string {
   throw new Error(WINDOWS
     ? "pi-prime terminal requires PowerShell 7 (pwsh.exe on PATH). Install via `winget install Microsoft.PowerShell`."
     : "pi-prime terminal requires bash (bash on PATH).");
-}
-
-function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const cleanup = () => signal.removeEventListener("abort", abort);
-    const abort = () => {
-      cleanup();
-      reject(signal.reason ?? new Error("cancelled"));
-    };
-    signal.addEventListener("abort", abort, { once: true });
-    promise.then(
-      (value) => {
-        cleanup();
-        resolve(value);
-      },
-      (error) => {
-        cleanup();
-        reject(error);
-      },
-    );
-  });
 }
 
 /** A cancelled waiter must never release its still-active predecessor. */

@@ -70,6 +70,38 @@ test("parallel reads share one file version across aliases and queue behind muta
 	assert.deepEqual((await block).structuredContent, { atLine: 1, oldText: after });
 });
 
+test("literal reads wait for creation before checking existence or trying a pasted alias", { timeout: 5000 }, async t => {
+	const cwd = await mkdtemp(join(tmpdir(), "pi-prime-create-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	const ctx = { cwd } as ExtensionToolContext;
+	const pasted = "report\u00a0backup.txt";
+	await writeFile(join(cwd, "report backup.txt"), "old");
+	assert.equal((await execute({ path: pasted }, ctx)).structuredContent, "old");
+	await assert.rejects(execute({ path: pasted, forEdit: true }, ctx), /ENOENT/);
+	await assert.rejects(execute({ path: "missing", forEdit: true }, ctx, AbortSignal.abort()), { name: "AbortError" });
+
+	let release!: () => void;
+	const pending = new Promise<void>(resolve => { release = resolve; });
+	t.after(release);
+	const writes = ["new.txt", pasted].map(name => {
+		const path = join(cwd, name);
+		return mutateFile(path, async () => { await pending; await writeFile(path, "new"); });
+	});
+	const controller = new AbortController();
+	const cancelled = execute({ path: pasted, forEdit: true }, ctx, controller.signal);
+	controller.abort();
+	await assert.rejects(cancelled, { name: "AbortError" });
+	const reads = Promise.all([
+		execute({ path: "new.txt", forEdit: true }, ctx),
+		execute({ path: pasted }, ctx),
+	]);
+	// Allow both probes to run while neither literal file exists.
+	await Promise.race([reads, execute({ path: import.meta.filename, limit: 1 }, ctx)]);
+	release();
+	await Promise.all(writes);
+	assert.deepEqual((await reads).map(r => r.structuredContent), [{ atLine: 1, oldText: "new" }, "new"]);
+});
+
 test("forEdit returns only the selected source bytes, including blank lines and literal footer text", async t => {
 	const cwd = await mkdtemp(join(tmpdir(), "pi-prime-read-"));
 	t.after(() => rm(cwd, { recursive: true, force: true }));
