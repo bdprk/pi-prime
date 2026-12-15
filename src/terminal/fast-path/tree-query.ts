@@ -9,12 +9,7 @@ import type {
   TreeQueryOptions,
 } from "../fs-types.ts";
 import { supported } from "../shell-lexer.ts";
-import {
-  and,
-  canPushPredicate,
-  glob,
-  stripPredicateForRust,
-} from "../shell-predicates.ts";
+import { and, canPushPredicate, glob } from "../shell-predicates.ts";
 import type { ShellPlan, Source, Target } from "../shell-plan.ts";
 import { filterProcess } from "../shell-pwsh-render.ts";
 import { scalar, type Row } from "../shell-render.ts";
@@ -39,6 +34,7 @@ function pushTree(
   stages: Stage[],
   member: string | undefined,
   single: boolean,
+  locale?: string,
 ) {
   const o = { ...source.options };
   if (
@@ -53,10 +49,10 @@ function pushTree(
     stages[0]?.op === "where" &&
     !source.names &&
     source.style === "gci" &&
-    canPushPredicate(stages[0].predicate, o.entry_kind)
+    canPushPredicate(stages[0].predicate, o.entry_kind, locale)
   ) {
     const s = stages.shift() as Extract<Stage, { op: "where" }>;
-    o.predicate = and(o.predicate, stripPredicateForRust(s.predicate));
+    o.predicate = and(o.predicate, s.predicate);
   }
   const countMember = member === "count" || member === "array_count";
   let counted = false,
@@ -297,11 +293,13 @@ export async function tree(
   code: number;
   spilled?: { result: SpillResult; logPath: string };
 }> {
+  const culture = ctx.fs().shellCulture;
   const { o, counted, aggregate, grouped, multiBudget } = pushTree(
     source,
     stages,
     plan.member,
     plan.targets.length === 1,
+    culture?.formatLocale ?? culture?.uiLocale,
   );
   const rows: Row[] = [];
   let matched = 0;

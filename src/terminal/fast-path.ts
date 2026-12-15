@@ -57,13 +57,8 @@ export async function tryExecuteFastPath(
   if (!plan) return null;
   const start = performance.now();
   try {
-    supported(
-      (await stat(cwd)).isDirectory() &&
-        (await stat(plan.cwd)).isDirectory() &&
-        !(await expandsInBash(plan)) &&
-        !(await customIgnores(plan)),
-    );
-    for (const loc of plan.locations) supported((await stat(loc)).isDirectory());
+    for (const dir of [cwd, ...plan.locations]) supported((await stat(dir)).isDirectory());
+    supported(!(await expandsInBash(plan)) && !(await customIgnores(plan)));
     if (windows) {
       const expandShort = async (p: string) => {
         if (!p.includes("~")) return p;

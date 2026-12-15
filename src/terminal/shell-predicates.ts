@@ -171,33 +171,6 @@ export function canPushPredicate(p: Predicate, entryKind?: string, locale?: stri
   }
 }
 
-export function stripPredicateForRust(p: Predicate): Predicate {
-  switch (p.op) {
-    case "all":
-    case "any":
-      return { op: p.op, terms: p.terms.map(stripPredicateForRust) };
-    case "not":
-      return { op: "not", term: stripPredicateForRust(p.term) };
-    case "text":
-      return {
-        op: "text",
-        field: p.field,
-        filter: p.filter,
-        regex: p.regex,
-        ...(p.exact !== undefined ? { exact: p.exact } : {}),
-      };
-    case "range":
-      return {
-        op: "range",
-        field: p.field,
-        ...(p.min !== undefined ? { min: p.min } : {}),
-        ...(p.max !== undefined ? { max: p.max } : {}),
-      };
-    default:
-      return p;
-  }
-}
-
 const WHERE_PARAMS: PsParamSpec = {
   all: [
     ...PS_COMMON_PARAMS,

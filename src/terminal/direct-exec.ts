@@ -1,4 +1,4 @@
-import { paths, type Platform } from "./shell-lexer.ts";
+import { hasMidPathParentTraversal, paths, type Platform } from "./shell-lexer.ts";
 
 export interface DirectExecPlan {
   program: string;
@@ -448,22 +448,6 @@ function parsePsEnvStatement(
   if (decoded === null) return false;
   setEnv(env, name, decoded, true);
   return true;
-}
-
-// Reject `..` appearing after any non-`..` segment (e.g. `file/..`, `missing/..`, `a/b/../c`)
-// so lexical path resolution never folds away a non-directory or missing intermediate component.
-function hasMidPathParentTraversal(target: string, win: boolean): boolean {
-  const segs = target.split(win ? /[\\/]/ : /\//);
-  let sawNonParent = false;
-  for (const seg of segs) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      if (sawNonParent) return true;
-    } else {
-      sawNonParent = true;
-    }
-  }
-  return false;
 }
 
 function parseCdStatement(

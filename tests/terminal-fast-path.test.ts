@@ -92,7 +92,7 @@ test("all command families, transparent wrappers, quoting and ordered pipeline s
     ["rg -S -w -n -m 3 -C 1 -g '*.ts' --color=never needle src | Measure-Object", "rg", ["measure"]],
   ];
   for (const [cmd, style, ops] of cases) {
-    const p = plan(cmd);
+    const p = plan(cmd, style === "find" ? "linux" : "win32");
     assert.ok(p, cmd);
     assert.equal(p.source.style, style, cmd);
     assert.deepEqual(
@@ -129,6 +129,21 @@ test("all command families, transparent wrappers, quoting and ordered pipeline s
     ),
     null,
   );
+});
+test("the source cannot inherit another command's stderr redirect or skip a failing cd", () => {
+  assert.equal(plan("rg --files 2>/dev/null | head -1", "linux")?.silent, true);
+  assert.equal(plan("gci 2> $null | measure")?.silent, true);
+  assert.equal(plan("$ErrorActionPreference = 'Ignore'; gci 2>$null")?.silent, true);
+  assert.equal(plan("Set-Location src && rg --files", "linux"), null);
+  assert.equal(plan("cd ../.. && rg --files", "linux")?.cwd, "/");
+  assert.equal(plan("cd file/.. && rg --files", "linux"), null);
+  assert.equal(plan("cd file/.. && gci")?.cwd, "Q:\\fixture");
+  assert.equal(plan("cd src 2>/dev/null && rg --files", "linux"), null);
+  assert.equal(plan("rg --files | head -1 2>/dev/null", "linux"), null);
+  assert.equal(plan("rg --files 2>$null", "linux"), null);
+  assert.equal(plan("gci 2>/dev/null"), null);
+  assert.equal(plan("gci | measure 2>$null"), null);
+  assert.equal(plan("gci 2>$null 2>$null"), null);
 });
 test("unknown syntax, side effects and file redirects always go to the real shell", () => {
   for (const cmd of [
@@ -807,6 +822,23 @@ test("missing third-party binaries and custom ignore files leave the bridge lazy
   toggle(t, "PATH", cwd);
   assert.equal(await tryExecuteFastPath("fd -t f", cwd, ctx), null);
   assert.equal(called, false);
+});
+test("PowerShell format locale controls case-insensitive Where pushdown", { skip: !win }, async (t) => {
+  const cwd = await fixture(t);
+  const fs = new FsRuntime();
+  t.after(() => fs.dispose());
+  await fs.treeQuery(cwd, { mode: "count", max_depth: 0 });
+  assert.ok(fs.shellCulture);
+  fs.shellCulture = { ...fs.shellCulture, uiLocale: "en-US", formatLocale: "tr-TR" };
+  const pushed: boolean[] = [];
+  fs.treeQuery = async (_, options) => {
+    pushed.push(Boolean(options?.predicate));
+    throw new Error("stop after planning");
+  };
+  const ctx = { fs: () => fs, outputDirectory: cwd, allocLogId: () => 1, retainLog: () => {} };
+  await tryExecuteFastPath("gci -File | where { $_.Name -like '*ile*' }", cwd, ctx);
+  await tryExecuteFastPath("gci -File | where { $_.Name -clike '*ile*' }", cwd, ctx);
+  assert.deepEqual(pushed, [false, true]);
 });
 test("large grep line counts stay inside the bridge output budget", async (t) => {
   const cwd = await fixture(t);

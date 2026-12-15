@@ -9,6 +9,22 @@ export const paths = (platform: Platform) => (platform === "win32" ? win32 : pos
 export const wildcard = (s: string) => /[*?[]/.test(s);
 const tick = String.fromCharCode(96);
 
+// Reject `..` appearing after any non-`..` segment (e.g. `file/..`, `missing/..`, `a/b/../c`)
+// so lexical path resolution never folds away a non-directory or missing intermediate component.
+export function hasMidPathParentTraversal(target: string, win: boolean): boolean {
+  const segs = target.split(win ? /[\\/]/ : /\//);
+  let sawNonParent = false;
+  for (const seg of segs) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (sawNonParent) return true;
+    } else {
+      sawNonParent = true;
+    }
+  }
+  return false;
+}
+
 export function numberArg(s: string | undefined): number {
   supported(s !== undefined && /^\d+$/.test(s) && Number.isSafeInteger(Number(s)));
   return Number(s);
@@ -122,7 +138,8 @@ function scanTokens(source: string, platform: Platform, mode: "strict" | "inspec
       continue;
     }
     if (start < 0 && c === "2") {
-      const discard = /^2>[ \t]*(?:\/dev\/null|\$null)(?=$|[\s|;&])/i.exec(source.slice(i));
+      const redirect = win ? /^2>[ \t]*\$null(?=$|[\s|;&])/i : /^2>[ \t]*\/dev\/null(?=$|[\s|;&])/;
+      const discard = redirect.exec(source.slice(i));
       if (discard) {
         tokens.push(discard[0]);
         i += discard[0].length - 1;
@@ -448,33 +465,29 @@ export function unwrap(
   member?: string;
   cmd: boolean;
 } {
+  const win = platform === "win32";
   let tokens = tokenize(source.trim(), platform);
   const locations: string[] = [];
   let silent = false,
     lastExit = false,
     member: string | undefined,
     cmd = false;
-  tokens = tokens.filter((t) => {
-    if (/^2>[ \t]*(?:\/dev\/null|\$null)$/i.test(t)) {
-      silent = true;
-      return false;
-    }
-    return true;
-  });
   while (true) {
     const split = tokens.findIndex((t) => ["&&", ";", "\n"].includes(t));
     if (split < 0) break;
     const prefix = tokens.slice(0, split);
     if (
+      win &&
       tokens[split] !== "&&" &&
       /^\$ErrorActionPreference\s*=\s*(['"])(SilentlyContinue|Ignore)\1$/i.test(prefix.join(" "))
     )
       silent = true;
-    else if (/^(cd|sl|set-location|push-location)$/i.test(prefix[0]) && prefix.length >= 2) {
-      if (prefix.length === 3) supported(/^(\/d|-path|-literalpath)$/i.test(prefix[1]));
+    else if (win ? /^(cd|sl|set-location|push-location)$/i.test(prefix[0]) : prefix[0] === "cd") {
+      if (prefix.length === 3) supported(win && /^(\/d|-path|-literalpath)$/i.test(prefix[1]));
       else supported(prefix.length === 2);
       const p = word(prefix.at(-1)!, platform, true);
       supported(p && !wildcard(p) && !p.startsWith("-"));
+      if (!win) supported(!hasMidPathParentTraversal(p, false));
       cwd = paths(platform).resolve(cwd, p);
       locations.push(cwd);
     } else break;
@@ -482,6 +495,7 @@ export function unwrap(
     while (tokens[0] === "\n") tokens.shift();
   }
   if (
+    win &&
     tokens.length >= 3 &&
     tokens.at(-3) === ";" &&
     /^exit$/i.test(tokens.at(-2)!) &&
@@ -508,7 +522,7 @@ export function unwrap(
       };
     }
   }
-  if (platform === "win32" && /^cmd(?:\.exe)?$/i.test(tokens[0]) && /^\/c$/i.test(tokens[1])) {
+  if (win && /^cmd(?:\.exe)?$/i.test(tokens[0]) && /^\/c$/i.test(tokens[1])) {
     tokens.splice(0, 2);
     cmd = true;
     if (tokens.length === 1 && tokens[0].startsWith('"'))
@@ -517,10 +531,16 @@ export function unwrap(
   }
   const pipeline: string[][] = [[]];
   let afterPipe = false;
+  let redirected = false;
   for (const t of tokens) {
     if (t === "\n" && afterPipe) continue;
     supported(!["&&", ";", "\n"].includes(t));
-    if (t === "|") {
+    if (t.startsWith("2>")) {
+      // Only the source has a stderr flag. Redirects on later stages belong to the shell.
+      supported(!cmd && pipeline.length === 1 && pipeline[0].length);
+      supported(!win || !redirected);
+      redirected = true;
+    } else if (t === "|") {
       supported(pipeline.at(-1)!.length);
       pipeline.push([]);
       afterPipe = true;
@@ -530,5 +550,5 @@ export function unwrap(
     }
   }
   supported(pipeline.at(-1)!.length);
-  return { cwd, locations, pipeline, silent, lastExit, member, cmd };
+  return { cwd, locations, pipeline, silent: silent || redirected, lastExit, member, cmd };
 }

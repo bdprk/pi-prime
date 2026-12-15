@@ -46,9 +46,14 @@ export async function expandsInBash(plan: ShellPlan) {
   return false;
 }
 export async function customIgnores(plan: ShellPlan) {
-  if (plan.binaries?.some((b) => !onPath(b, plan.cwd))) return true;
+  const binaries = new Set<string>();
+  if (plan.binary) binaries.add(plan.binary);
+  for (const stage of plan.stages) {
+    if (stage.op === "select" && stage.binary) binaries.add(stage.binary);
+  }
+  for (const binary of binaries) if (!onPath(binary, plan.cwd)) return true;
   if (!plan.binary) return false;
-  if (!onPath(plan.binary, plan.cwd) || (plan.binary === "rg" && process.env.RIPGREP_CONFIG_PATH)) return true;
+  if (plan.binary === "rg" && process.env.RIPGREP_CONFIG_PATH) return true;
   for (const t of plan.targets) {
     let dir = (await stat(t.path)).isDirectory() ? t.path : dirname(t.path);
     for (;;) {

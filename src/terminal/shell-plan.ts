@@ -68,7 +68,6 @@ export interface ShellPlan {
   member?: string;
   lastExit: boolean;
   binary?: string;
-  binaries?: string[];
   silent: boolean;
   shellGlobs: string[];
 }
@@ -457,17 +456,11 @@ export function planFastPath(
             .filter((t) => hasShellGlob(t) && !(parsed.source.op === "du" && !t.startsWith("-")))
             .map((t) => word(t, platform))
         : [];
-    const binaries = new Set<string>();
-    if (parsed.binary) binaries.add(parsed.binary);
-    for (const st of stages) {
-      if (st.op === "select" && st.binary) binaries.add(st.binary);
-    }
     return {
       cwd,
       locations: u.locations,
       platform,
       ...parsed,
-      ...(binaries.size ? { binaries: [...binaries] } : {}),
       stages,
       lastExit: u.lastExit,
       member: u.member,
