@@ -82,6 +82,31 @@ test("zero-yield exit waits for a second poll to drain the final bytes", async t
   assert.deepEqual(calls, ["spawn", "poll", "poll", "close"]);
 });
 
+test("explicit close wakes a live collector and preserves drained output before queued input", { timeout: 10000 }, async t => {
+  const runtime = new TerminalRuntime();
+  t.after(() => runtime.dispose());
+  let close: Promise<string> | undefined;
+  let queued: Promise<unknown> | undefined;
+  const running = runtime.exec({
+    cwd, cmd: node('console.log("BEFORE_CLOSE"); setTimeout(() => {}, 20000)'), yield_time_ms: 15000,
+    update(chunk) {
+      if (close || !chunk.output.includes("BEFORE_CLOSE")) return;
+      const session_id = chunk.session_id!;
+      close = runtime.close(session_id);
+      queued = assert.rejects(runtime.write({ session_id, chars: "late" }), /clos/);
+    },
+  });
+  const error = await running.catch((e: Error) => e);
+  assert.ok(error instanceof Error, JSON.stringify(error));
+  assert.match(error.message, /clos/);
+  assert.ok(close && queued);
+  assert.equal(await close, "termination_requested");
+  await queued;
+  const log = /Full output: (.+)/.exec(error.message)?.[1];
+  assert.ok(log, error.message);
+  assert.match(await readFile(log, "utf8"), /BEFORE_CLOSE/);
+});
+
 test("cancellation retains consumed EARLY output through exit and repeated polls", async () => {
   const runtime = new TerminalRuntime();
   try {

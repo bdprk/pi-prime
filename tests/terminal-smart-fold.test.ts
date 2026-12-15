@@ -277,6 +277,21 @@ test("classifyCommandIntent gates strictly on test and polling producers while r
   assert.equal(classifyCommandIntent("npm test; git -C repo status", "linux"), "test");
 });
 
+test("tight test summaries retain unindented diagnostic frames", () => {
+  const noise = Array.from({ length: 100 }, (_, i) => "building " + i + " " + "x".repeat(100));
+  const passes = Array.from({ length: 60 }, (_, i) => `test app::test_${i} ... ok`);
+  for (const frame of [
+    ["error[E0308]: mismatched types", "  --> src/lib.rs:42:1", "42 | return false;", "   | ^^^^^^ expected string"],
+    ["================ FAILURES ================", "________ test_answer ________", ">   assert result == 42", "E   assert 43 == 42"],
+    ["FAIL checks.spec.js", "  unexpected answer", "> 42 | expect(answer).toBe(42)", "     | ^", "    at checks.spec.js:42:5"],
+  ]) {
+    const folded = foldTerminalOutput([...noise, ...passes, ...frame, ...noise].join("\n"), "test", 2048);
+    assert.ok(folded?.truncated);
+    assert.ok(folded.text.includes(frame.join("\n")), folded.text);
+    assert.match(folded.summary, /preserved failure diagnostics/);
+  }
+});
+
 test("foldTerminalOutput collapses repeated polling frames while preserving every state transition", () => {
   const mkFrame = (mac: string, macDur: string, ub: string, ubDur: string) => [
     "Refreshing checks status every 15 seconds. Press Ctrl+C to quit.",

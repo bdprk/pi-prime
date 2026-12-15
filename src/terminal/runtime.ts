@@ -113,6 +113,7 @@ interface Session {
   tty: boolean;
   cwd: string;
   busy: boolean;
+  closing?: boolean;
   pendingInputs: number;
   pendingInterrupts: number;
   lastUsed: number;
@@ -566,6 +567,13 @@ export class TerminalRuntime {
       return completed;
     };
     while (true) {
+      if (session.closing) {
+        const partial = result();
+        const recovery = partial.full_output_path
+          ? (partial.log_truncated ? "Partial log: " : "Full output: ") + partial.full_output_path
+          : partial.output;
+        throw new Error(`Terminal session ${session.id} is closing.${recovery ? "\n" + recovery : ""}`);
+      }
       // Cancellation can arrive after the native TTY accepted input but before the first poll.
       if (signal?.aborted && !session.tty) return await finalize({ cancelled: true });
       if (this.sessions.get(session.id) !== session) return this.completedResult(session.id, started);
@@ -608,7 +616,7 @@ export class TerminalRuntime {
           if (poll.output_closed || performance.now() >= session.exitDeadline) {
             output.append(Buffer.from(session.decoder.decode()));
             const completed = await finalize({ exitCode: session.exitCode, outputClosed: poll.output_closed });
-            await this.close(session.id);
+            await this.closeLocked(session);
             return completed;
           }
         }
@@ -628,6 +636,7 @@ export class TerminalRuntime {
             update(result({ final: false }));
           }
         }
+        if (session.closing) continue;
         if (now >= deadline || now >= (quietDeadline ?? Infinity) || session.pendingInterrupts > 0 || (polling && session.pendingInputs > 0) || signal?.aborted) return await finalize({ cancelled: signal?.aborted });
         // Re-arm when the poll introduces an earlier exit, quiet or update deadline.
         if (waitUntil > Math.min(session.exitDeadline ?? Infinity, quietDeadline ?? Infinity, nextUpdateDeadline())) continue;
@@ -716,6 +725,7 @@ export class TerminalRuntime {
     validateUnicode(chars, "chars");
     const session = this.sessions.get(options.session_id);
     if (!session) return this.completedResult(options.session_id, started, chars);
+    if (session.closing) throw new Error(`Terminal session ${session.id} is closing.`);
     const yieldMs = Math.min(
       MAX_WAIT_MS,
       Math.max(0, options.yield_time_ms ?? (chars ? 250 : session.tty ? 1000 : DEFAULT_COLLECT_MS)),
@@ -763,6 +773,7 @@ export class TerminalRuntime {
           throw LOCK_WAIT_TIMEOUT;
         }
         if (this.sessions.get(session.id) !== session) return this.completedResult(session.id, started, chars);
+        if (session.closing) throw new Error(`Terminal session ${session.id} is closing.`);
         withdraw();
         session.busy = true;
         session.lastUsed = performance.now();
@@ -822,14 +833,26 @@ export class TerminalRuntime {
   }
 
   async close(id: number): Promise<TerminalCloseStatus> {
-    if (!this.sessions.has(id)) {
+    const session = this.sessions.get(id);
+    if (!session) {
       const completed = this.completed.get(id);
       if (completed) return completed.exitCode === null ? "already_closed" : "root_exited";
       throw this.unknownSession(id);
     }
+    // Wake the collector so it can retain drained bytes and release the lock
+    // before the native session and its log disappear.
+    session.closing = true;
+    this.notify(id);
+    return withLock(this.locks, id, undefined, async () => {
+      if (!this.sessions.has(id)) return "already_closed";
+      try { return await this.closeLocked(session); }
+      finally { session.closing = false; }
+    });
+  }
+
+  private async closeLocked(session: Session): Promise<TerminalCloseStatus> {
+    const id = session.id;
     const outcome = await this.request<{ termination_requested: boolean; exit_code: number | null } | null>({ op: "close", session_id: id });
-    const session = this.sessions.get(id);
-    if (!session) return "already_closed";
     // A killed child's exit event can arrive before the close reply; explicit termination stays closed.
     const exitCode = outcome?.termination_requested ? null : outcome?.exit_code ?? session.exitCode;
     this.completed.set(id, { exitCode, terminationReason: session.terminationReason,

@@ -1551,7 +1551,9 @@ function foldTestLines(lines: string[]): { lines: string[]; foldedPasses: number
 
 const DIAGNOSTIC_LINE_RE = /(?:^[ \t]*(?:✖|×|✕|not ok\b|FAIL\b|FAILED\b|--- FAIL:|=== FAILURES ===|failing tests:|failures:|---- \S+ stdout ----$|thread '[^']*' (?:\(\d+\) )?panicked at\b|error(?:\[E\d+\]|\s+TS\d+)?:|panicked at|Traceback \(most recent call last\)|AssertionError|ERR_ASSERTION)|[ \t]+\.\.\.[ \t]+FAILED[ \t]*$|\bAssertionError\b|\bERR_ASSERTION\b|\bFAILURES\b)/;
 const RUST_PANIC_HEADER_RE = /^(?:---- \S+ stdout ----$|thread '[^']*' (?:\(\d+\) )?panicked at\b)/;
-const SUMMARY_LINE_RE = /^(?:ℹ |# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|test result:|Test Suites:|Test Files|Tests[ \t]+|=== short test summary|Ran \d+ tests?|\d+ passed\b|\d+ failed\b|ok[ \t]+\S+[ \t]+\d|FAIL[ \t]+\S+[ \t]+\d)/;
+const SUMMARY_LINE_RE = /^(?:ℹ |# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|test result:|Test Suites:|Test Files|Tests[ \t]+|={3,} short test summary|Ran \d+ tests?|\d+ passed\b|\d+ failed\b|ok[ \t]+\S+[ \t]+\d|FAIL[ \t]+\S+[ \t]+\d)/;
+// Rust and JS source gutters, and pytest's section headers, source and error lines.
+const DIAGNOSTIC_DETAIL_RE = /^(?:[ \t]|(?:>[ \t]+)?\d+[ \t]+\||[>E][ \t]{2,}|_{3,} .+ _{3,}$)/;
 
 function isDiagnosticLine(line: string): boolean {
   return DIAGNOSTIC_LINE_RE.test(line);
@@ -1579,7 +1581,7 @@ function fitDiagnosticBudget(lines: string[], maxBytes: number): { text: string;
       const next = lines[j]!;
       const trimmed = next.trim();
       if (!trimmed) {
-        if (j + 1 < lines.length && (/^[ \t]+/.test(lines[j + 1]!) || (rustPanicBody && !SUMMARY_LINE_RE.test(lines[j + 1]!.trim()) && !/^failures:$/.test(lines[j + 1]!.trim())))) {
+        if (j + 1 < lines.length && (DIAGNOSTIC_DETAIL_RE.test(lines[j + 1]!) || (rustPanicBody && !SUMMARY_LINE_RE.test(lines[j + 1]!.trim()) && !/^failures:$/.test(lines[j + 1]!.trim())))) {
           keep[j++] = 3;
           continue;
         }
@@ -1591,7 +1593,7 @@ function fitDiagnosticBudget(lines: string[], maxBytes: number): { text: string;
         keep[j++] = 3;
         continue;
       }
-      if (/^[ \t]+/.test(next) || isDiagnosticLine(next) || rustPanicBody) {
+      if (DIAGNOSTIC_DETAIL_RE.test(next) || isDiagnosticLine(next) || rustPanicBody) {
         keep[j++] = 3;
         continue;
       }
