@@ -38,6 +38,10 @@ export function sizeValue(raw: string): number {
   return n;
 }
 function numeric(field: string, op: string, n: number, script?: boolean): Predicate {
+  // Select-Object can project a fractional Length. Express strict comparisons
+  // using the opposite inclusive bound so the same predicate also works in Rust.
+  if (field === "length" && (op === "gt" || op === "lt"))
+    return negate(numeric(field, op === "gt" ? "le" : "ge", n, script));
   const p: Predicate = { op: "range", field, ...(script !== undefined ? { script } : {}) };
   if (["gt", "ge", "eq", "ne"].includes(op)) p.min = n + Number(op === "gt");
   if (["lt", "le", "eq", "ne"].includes(op)) p.max = n - Number(op === "lt");

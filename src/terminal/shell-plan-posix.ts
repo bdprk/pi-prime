@@ -176,6 +176,7 @@ export function parseGrep(
   let numbers = false;
   let filename: boolean | undefined;
   let smart = false;
+  let context: number | undefined;
   let positional = false;
   let basic = cmd === "grep";
   let unrestricted = 0;
@@ -295,9 +296,11 @@ export function parseGrep(
             break;
           case "w":
             o.word_regexp = true;
+            if (rg) o.line_regexp = false;
             break;
           case "x":
             o.line_regexp = true;
+            if (rg) o.word_regexp = false;
             break;
           case "v":
             o.invert_match = true;
@@ -334,7 +337,8 @@ export function parseGrep(
             o.before_context = numberArg(value());
             break;
           case "C":
-            o.before_context = o.after_context = numberArg(value());
+            context = numberArg(value());
+            if (!rg) o.before_context = o.after_context = context;
             break;
           case "g":
             addRgGlob(value(), true);
@@ -354,6 +358,11 @@ export function parseGrep(
     }
   }
   supported(recurse && (files || pattern !== undefined));
+  // In rg, -A and -B override their side of -C regardless of argument order.
+  if (rg && context !== undefined) {
+    o.before_context ??= context;
+    o.after_context ??= context;
+  }
   if (smart) o.ignore_case = pattern === pattern?.toLowerCase();
   if (basic && !o.literal && pattern !== undefined) pattern = basicRegex(pattern);
   const source: Source = files
@@ -729,6 +738,8 @@ export function parseFd(
     );
   }
   if (pattern) {
+    // fd bases smart case on the parsed regex, including expanded character classes.
+    if (!fixed && !globMode && cs === undefined) supported(!/\\[A-Za-z]|\[/.test(pattern));
     const pat = fixed ? escaped(pattern) : pattern;
     const f = glob(pat, cs ?? pattern !== pattern.toLowerCase());
     if (full) {
@@ -739,10 +750,14 @@ export function parseFd(
       opts.name_regex = f;
     }
   }
-  opts.exclude_dir_globs = excludes.map((v) => glob(v.replace(/\/\*\*$/, "")));
+  // A trailing /** excludes descendants, leaving the directory itself visible.
+  opts.exclude_dir_globs = excludes.filter((v) => !v.endsWith("/**")).map((v) => glob(v));
   opts.all_name_globs = excludes.filter((v) => !v.includes("/")).map((v) => glob(v, true, true));
   opts.path_globs = excludes.filter((v) => v.includes("/")).map((v) => glob(v, true, true));
   const explicitPaths = searchPaths.length ? searchPaths : pathArgs;
+  // fd's full-path glob uses the spelling of the search root and native separators.
+  if (full && globMode && p === "win32")
+    supported(!pattern?.includes("/") && !explicitPaths.some((path) => path.includes("/")));
   const source: Source = {
     op: "tree",
     style: "fd",

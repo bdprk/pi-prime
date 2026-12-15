@@ -246,9 +246,7 @@ impl Query {
             return Ok(skip);
         }
         Ok(self.prune(rel, info)?
-            || rules.is_some_and(|r| {
-                info.name == ".git" || r.ignored(&self.root.join(rel), info.traversable())
-            }))
+            || rules.is_some_and(|r| r.ignored(&self.root.join(rel), info.traversable())))
     }
     pub fn prune(&self, rel: &Path, info: &DirEntryInfo) -> Result<bool> {
         if self.opts.skip_dotfiles && info.name.as_encoded_bytes().starts_with(b".")
@@ -460,10 +458,15 @@ impl Query {
     }
     pub(super) fn matches_text_filters(&self, s: &Subject<'_>) -> Result<bool> {
         let o = &self.opts;
-        let ext = s.extension().trim_start_matches('.');
+        // fd matches the complete suffix after a nonempty stem, including compound extensions.
         let has_ext = |v: &[String]| {
-            v.iter()
-                .any(|e| ext.eq_ignore_ascii_case(e.trim_start_matches('.')))
+            v.iter().any(|e| {
+                let ext = e.strip_prefix('.').unwrap_or(e).as_bytes();
+                let name = s.name.as_bytes();
+                name.len() > ext.len() + 1
+                    && name[name.len() - ext.len() - 1] == b'.'
+                    && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
+            })
         };
         if !o.extensions.is_empty() && !has_ext(&o.extensions) || has_ext(&o.exclude_extensions) {
             return Ok(false);
@@ -1068,6 +1071,11 @@ pub fn tree_query(
     let info = platform::entry_info(&root)?;
     let query = Query::new(&root, opts)?;
     if opts.min_depth == 0 {
+        // A named hidden item can produce a provider error or no output with -Name.
+        ensure!(
+            !(opts.powershell_order && opts.skip_win_hidden && info.is_hidden),
+            "Explicit hidden item requires PowerShell"
+        );
         query.record(Path::new(""), &info, 0, &[], || {
             Ok(std::fs::read_dir(&root)?.next().is_none())
         })?;

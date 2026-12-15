@@ -307,6 +307,7 @@ function readGci(raw: string[], p: Platform, cwd: string, silent: boolean) {
       if (!t.wildcard) continue;
       if (names) supported(!recursive && !filter);
       else if (recursive) supported(!o.name_globs && !exclude && (file || t.wildcard === "*"));
+      else supported(!filter || !o.name_globs);
     }
   }
   const source: Source = {

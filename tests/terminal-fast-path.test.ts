@@ -454,6 +454,80 @@ test("rg overrides apply before hidden and Git filters, except on explicit files
   ]) await compare(cmd, !cmd.includes("--sort"));
 });
 
+test("rg respects flag precedence, trailing matches, late NULs and explicit hidden searches", async t => {
+  if (!hasBinary("rg")) return t.skip("rg not installed");
+  const cwd = await fixture(t);
+  const compare = compareWalk(t, cwd);
+  await writeFile(join(cwd, "lines.txt"), "first\nhit here\nhit again\nlast\n");
+  for (const flags of ["-x -w", "-w -x", "-A 1 -C 0", "-B 0 -C 2", "-C 2 -B 0", "-m 1 -A 1"])
+    await compare("rg -n " + flags + " hit lines.txt");
+  await mkdir(join(cwd, ".git"));
+  await writeFile(join(cwd, ".git", "HEAD"), "ref: refs/heads/main\n");
+  await compare("rg --files --hidden", true);
+  await compare("rg --hidden -l refs", true);
+  await writeFile(join(cwd, "late.bin"), "x".repeat(9000) + "\nhit\n\0");
+  await compare("rg -l hit .", true, "shell");
+});
+
+test("fd distinguishes compound extensions, dotfiles and directory-relative exclusions", async t => {
+  if (!hasBinary("fd")) return t.skip("fd not installed");
+  const cwd = await fixture(t);
+  const compare = compareWalk(t, cwd);
+  for (const path of ["a.test.ts", ".ts", "UPPER.TS", ".git/HEAD", "vendor/a.ts", "pkg/vendor/b.ts"]) {
+    await mkdir(dirname(join(cwd, path)), { recursive: true });
+    await writeFile(join(cwd, path), "");
+  }
+  for (const cmd of ["fd -e test.ts", "fd -e .test.ts", "fd -H -e ts", "fd -H", "fd -t f -E 'vendor/**'"])
+    await compare(cmd, true);
+  await compare("fd '\\D+\\.ts$'", true, "shell");
+  await compare("fd -i '\\D+\\.ts$'", true);
+  if (win) {
+    await compare("fd -p -g '*.ts' pkg/vendor", true, "shell");
+    await compare("fd -p -g '**/a*'", true, "shell");
+  }
+});
+
+test("PowerShell resolves provider filters and recursive file paths before enumeration", { skip: !win }, async t => {
+  const cwd = await fixture(t);
+  await writeFile(join(cwd, "src", "alpha.ts"), "");
+  await writeFile(join(cwd, "hidden.txt"), "");
+  execFileSync("attrib.exe", ["+H", join(cwd, "hidden.txt")]);
+  const compare = compareWalk(t, cwd);
+  for (const spec of [
+    "-Recurse alpha.ts", "-Directory alpha.ts", "-LiteralPath alpha.ts -Filter '*.md'",
+    "-Hidden alpha.ts", "-Include '*' -Filter '*' 'RE*'",
+  ]) await compare("gci " + spec + " | select -ExpandProperty FullName", false, "shell");
+  await compare("gci -File -Include '*' | select -ExpandProperty FullName");
+  await compare("gci -File -Include '*' -LiteralPath . | select -ExpandProperty FullName");
+  await compare("gci hidden.txt -Name", false, "shell");
+  await compare("gci hidden.txt -Force -Name");
+  await compare("gci -Recurse -LiteralPath alpha.ts | select -ExpandProperty FullName");
+});
+
+test("PowerShell pipelines keep full item identities, fractional bounds and group order", { skip: !win }, async t => {
+  const cwd = await fixture(t);
+  await writeFile(join(cwd, "src", "alpha.ts"), "x");
+  await writeFile(join(cwd, "z.Ts"), "hit\nhit\ntail\n");
+  const compare = compareWalk(t, cwd);
+  for (const cmd of [
+    "gci -Recurse -File | sort -Unique | select -ExpandProperty FullName",
+    "gci -File | select Name,@{N='Length';E={$_.Length/1KB}} | where Length -gt 0 | select -ExpandProperty Name",
+    "gci -File | select Name,@{N='Length';E={$_.Length/1KB}} | where { $_.Length -lt 1 } | select -ExpandProperty Name",
+    "gci -File | sort Name -Descending | group Extension -NoElement | select -ExpandProperty Name",
+    "gci | group Length -NoElement | select -ExpandProperty Name",
+    "gci -File | select -ExpandProperty Extension | sort -Unique -Top 2",
+    "sls -Path z.Ts -Pattern hit -List -Context 0,1",
+  ]) await compare(cmd);
+
+  const tied = join(cwd, "tied");
+  await mkdir(tied);
+  const unique = "gci tied -File | sort Extension -Unique | measure Length -Sum | select -ExpandProperty Sum";
+  for (let i = 1; i <= 20; i++) {
+    await writeFile(join(tied, String(i).padStart(2, "0") + (i % 3 ? ".ts" : ".js")), "x".repeat(i));
+    if (i === 3 || i === 10 || i === 20) await compare(unique);
+  }
+});
+
 test("PowerShell path expansion, pattern arrays and two-ended selection agree with the shell", { skip: !win }, async t => {
   const cwd = await fixture(t);
   const compare = compareWalk(t, cwd);

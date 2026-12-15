@@ -162,7 +162,9 @@ export async function outputRows(
       } else rows = textSort(strings(rows), s);
       continue;
     }
-    if (s.op === "sort") {
+    // PowerShell's bounded unique sort doesn't equal sorting, deduping and slicing.
+    // Keep the upstream walk and let the PowerShell renderer run that stage.
+    if (s.op === "sort" && !(s.unique && (s.top !== undefined || s.bottom !== undefined))) {
       const sortKeys = s.keys?.length ? s.keys : s.key ? [s.key] : [];
       const keyed = rows.map((row) => {
         if (sortKeys.length) {
@@ -173,11 +175,8 @@ export async function outputRows(
           case "text":
             value = row.value;
             break;
-          case "object":
-            value = "";
-            break;
           case "entry":
-            value = row.name;
+            value = row.path;
             break;
         }
         return { row, vals: [value] };
@@ -209,20 +208,28 @@ export async function outputRows(
             return 0;
           };
           keyed.sort((a, b) => cmpTuple(a.vals, b.vals));
-          let ordered = keyed;
-          if (s.unique) {
-            const deduped: typeof keyed = [];
-            for (const item of keyed) {
-              const prev = deduped.at(-1);
-              if (!prev || cmpTuple(prev.vals, item.vals) !== 0) deduped.push(item);
-            }
-            ordered = deduped;
+          // Sort-Object uses .NET Array.Sort. Its three-element swap network
+          // and partitions above the 16-element insertion sort can reorder ties.
+          // A different survivor can change a later projection or sum.
+          const next = stages[i + 1];
+          const sliced = next?.op === "select" &&
+            (next.first !== undefined || next.last !== undefined || next.skip !== undefined || next.skipLast !== undefined);
+          const unstable = keyed.length === 3 || keyed.length > 16;
+          const ambiguous = unstable && (s.unique || sliced) && keyed.some((item, j) => {
+            const prev = keyed[j - 1];
+            return prev && cmpTuple(prev.vals, item.vals) === 0 &&
+              (item.row.kind !== "text" || prev.row.kind !== "text" || item.row.value !== prev.row.value);
+          });
+          if (!ambiguous) {
+            const ordered = s.unique
+              ? keyed.filter((item, j) => !j || cmpTuple(keyed[j - 1]!.vals, item.vals) !== 0)
+              : keyed;
+            let out = ordered.map((item) => item.row);
+            if (s.top !== undefined) out = out.slice(0, s.top);
+            if (s.bottom !== undefined) out = s.bottom === 0 ? [] : out.slice(-s.bottom);
+            rows = out;
+            continue;
           }
-          let out = ordered.map((item) => item.row);
-          if (s.top !== undefined) out = out.slice(0, s.top);
-          if (s.bottom !== undefined) out = s.bottom === 0 ? [] : out.slice(-s.bottom);
-          rows = out;
-          continue;
         }
       }
     }

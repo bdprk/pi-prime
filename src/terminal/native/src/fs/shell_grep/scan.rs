@@ -238,7 +238,9 @@ pub(super) fn scan(
                 bail!("Long line requires shell streaming");
             }
             let chunk = &work[..split];
-            if o.binary_fallback && memchr::memchr(0, chunk).is_some() {
+            // A late NUL can change rg's output even after a match. Its behavior
+            // depends on read boundaries and mode, so let rg handle that file set.
+            if (o.binary_fallback || o.lf_only) && memchr::memchr(0, work).is_some() {
                 bail!("Binary file requires shell handling");
             }
 
@@ -492,10 +494,9 @@ impl<'a> FusedGrep<'a> {
                 .unwrap_or_else(|| {
                     (!self.opts.include_hidden
                         && (info.name.as_encoded_bytes().starts_with(b".") || info.is_hidden))
-                        || rules.as_ref().is_some_and(|r| {
-                            info.name == ".git"
-                                || r.ignored(&self.root.join(&child), info.traversable())
-                        })
+                        || rules
+                            .as_ref()
+                            .is_some_and(|r| r.ignored(&self.root.join(&child), info.traversable()))
                 })
             {
                 continue;
@@ -743,8 +744,9 @@ pub fn shell_grep(
     // Indexed single-workspace path (trigram-pruned candidates)
     let workspace = super::super::workspace::workspace_root(&root);
     let root_in_git = workspace.join(".git").exists();
-    // The normal index omits ignored files that explicit rg globs may restore.
+    // The index omits .git and ignored files that explicit rg globs may restore.
     let trigram_eligible = o.rg_globs.is_empty()
+        && !(o.require_git && o.include_hidden)
         && o.respect_gitignore
         && !o.invert_match
         && o.max_depth.is_none()

@@ -150,7 +150,7 @@ export async function grepRows(
     for (const [i, row] of g.rows.entries()) {
       const path = info.isDirectory() ? resolve(t.path, row.path) : t.path;
       if (s.style === "sls") {
-        if (!row.is_match) continue;
+        if (!row.is_match || (o.max_per_file === 1 && lastPath === path)) continue;
         const r: Extract<Row, { kind: "match" }> = {
           kind: "match",
           path,
@@ -335,5 +335,9 @@ export function noElementGroups(rows: Row[], key: string, culture?: ShellCulture
       groups.set(id, { kind: "group", name, value, count: 1 });
     }
   }
-  return [...groups.values()].sort((a, b) => compareValues(a.value ?? null, b.value ?? null));
+  return [...groups.values()].sort((a, b) => {
+    // Group-Object puts entries without the property after the keyed groups.
+    if (a.value == null || b.value == null) return Number(a.value == null) - Number(b.value == null);
+    return compareValues(a.value, b.value);
+  });
 }

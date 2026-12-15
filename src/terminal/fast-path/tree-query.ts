@@ -195,6 +195,7 @@ function pushTree(
     !postFiltered &&
     s?.op === "group" &&
     s.field === "Extension" &&
+    !o.sort_by &&
     source.style === "gci" &&
     !source.names &&
     o.limit === undefined &&
@@ -426,6 +427,13 @@ export async function tree(
     const info = await lstat(t.path);
     supported(!info.isSymbolicLink() || source.style === "find");
     if (source.style === "fd") supported(info.isDirectory());
+    if (windows && source.style === "gci" && !info.isDirectory()) {
+      // A file passed to -Path can be a recursive search pattern. The provider
+      // also applies different attribute and name filters on a named item.
+      supported(source.plainChildren || t.literal);
+      const opts = source.options;
+      supported(!source.attrFilter && !source.impossible && opts.entry_kind !== "ps_dirs" && !opts.all_name_globs);
+    }
     if (source.impossible) continue;
     const options = { ...o, path_prefix: t.display };
     if (remainingBudget !== undefined) {
@@ -443,7 +451,9 @@ export async function tree(
       !t.literal &&
       info.isDirectory() &&
       options.name_globs?.length &&
-      !options.name_globs.some((g) => matchesGlob(basename(t.path).toLowerCase(), g.pattern.toLowerCase()))
+      // With -Include the provider first filters the directory itself.
+      (source.options.entry_kind === "ps_files" ||
+        !options.name_globs.some((g) => matchesGlob(basename(t.path).toLowerCase(), g.pattern.toLowerCase())))
     )
       continue;
     if (t.wildcard) {

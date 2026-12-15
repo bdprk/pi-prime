@@ -426,7 +426,10 @@ impl LineState<'_> {
         } else {
             line
         };
-        let hit = self.out.count < self.per_file && self.m.matches(subject) != self.o.invert_match;
+        // A match in trailing context still affects rg's separator and
+        // Select-String's display, but must not restart the context window.
+        let matched = self.m.matches(subject) != self.o.invert_match;
+        let hit = self.out.count < self.per_file && matched;
         if hit {
             self.out.count += 1;
             if self.list && self.o.require_utf8 {
@@ -444,7 +447,8 @@ impl LineState<'_> {
             self.trailing = self.number.saturating_add(self.o.after_context);
         }
         if hit || self.number <= self.trailing {
-            self.out.push(self.label, self.number, line, hit, self.o)?;
+            self.out
+                .push(self.label, self.number, line, matched, self.o)?;
         } else if self.o.before_context > 0 {
             push_before(
                 &mut self.before,
