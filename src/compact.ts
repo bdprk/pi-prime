@@ -91,7 +91,7 @@ async function readConfig(signal: AbortSignal): Promise<CompactConfig> {
 	return { enabled, provider, model, thinking: level, serviceTier: optionalString("serviceTier", config.serviceTier), openRouterRouting, experiment };
 }
 
-function compactionPayload(payload: unknown, api: Api, tighten: boolean, serviceTier?: string, routing?: Record<string, unknown>, provider?: string): unknown {
+function compactionPayload(payload: unknown, { api, provider }: Model<Api>, tighten: boolean, { serviceTier, openRouterRouting }: CompactConfig): unknown {
 	if (!isRecord(payload)) return payload;
 	const responses = api === "openai-responses" || api === "azure-openai-responses" || api === "openai-codex-responses";
 	let result = payload;
@@ -111,7 +111,7 @@ function compactionPayload(payload: unknown, api: Api, tighten: boolean, service
 	if (serviceTier && supportsServiceTier && payload.service_tier === undefined) {
 		result = { ...result, service_tier: serviceTier };
 	}
-	return routing ? { ...result, provider: { ...routing } } : result;
+	return provider === "openrouter" && openRouterRouting ? { ...result, provider: { ...openRouterRouting } } : result;
 }
 
 function parseDraft(text: string): { summary: string; remember: string[]; forget: number[] } {
@@ -361,7 +361,6 @@ async function summarizeDraft(options: {
 	ctx: ExtensionContext;
 	requestModel: Model<Api>;
 	config: CompactConfig;
-	routing: Record<string, unknown> | undefined;
 	signal: AbortSignal;
 	summaryMaxChars: number;
 	tighten?: boolean;
@@ -369,12 +368,12 @@ async function summarizeDraft(options: {
 	notify: (message: string) => void;
 	onUsage: (usage: Usage) => void;
 }): Promise<string> {
-	const { ctx, requestModel, config, routing, signal, summaryMaxChars, tighten = false, parts, notify, onUsage } = options;
+	const { ctx, requestModel, config, signal, summaryMaxChars, tighten = false, parts, notify, onUsage } = options;
 	signal.throwIfAborted();
 	const systemPrompt = `${config.experiment ? REFERENCE_PROMPT : HANDOFF_PROMPT}\nKeep the handoff within ${summaryMaxChars} characters.\n${tighten ? "Return only the rewritten handoff." : CONSTRAINT_PROMPT}`;
-	const onPayload = (payload: unknown) =>
-		compactionPayload(payload, requestModel.api, tighten, config.serviceTier, routing, requestModel.provider);
-	const wireBytes = Buffer.byteLength(JSON.stringify(onPayload({})));
+	// The SDK resolves virtual models before this hook. Route the actual request.
+	const onPayload = (payload: unknown, model: Model<Api>) => compactionPayload(payload, model, tighten, config);
+	const wireBytes = Buffer.byteLength(JSON.stringify(onPayload({}, requestModel)));
 	const source = packSource(parts, MAX_INPUT_BYTES - Buffer.byteLength(systemPrompt) - wireBytes - FRAMING_BYTES, !!config.experiment);
 	const context = normalizeContext({ systemPrompt, messages: [{ role: "user", content: source, timestamp: Date.now() }] });
 	const sessionId = uuidv7();
@@ -388,7 +387,6 @@ async function summarizeDraft(options: {
 			const res = await ctx.modelRegistry.streamSimple(requestModel, context, {
 				// SimpleStreamOptions represents disabled reasoning by omitting the option.
 				...(level !== "off" && { reasoning: level }),
-				...(config.serviceTier && requestModel.provider !== "google-ai-ultra" && { samplingParams: { service_tier: config.serviceTier } }),
 				maxTokens: Math.min(MAX_OUTPUT_TOKENS, requestModel.maxTokens > 0 ? requestModel.maxTokens : MAX_OUTPUT_TOKENS),
 				maxRetries: 0, // retryAssistantCall owns the retry budget for the whole draft.
 				signal, cacheRetention: "none", sessionId, onPayload,
@@ -451,28 +449,24 @@ export default function compact(pi: ExtensionAPI): void {
 			notify(`Compaction unavailable (${label}: ${error instanceof Error ? error.message : String(error)}); falling back to the active model.`);
 		};
 		let config: CompactConfig;
-		let targetModel: typeof ctx.model;
+		let requestModel: typeof ctx.model;
 		try {
 			config = await readConfig(signal);
 			signal.throwIfAborted();
 			if (!config.enabled) return;
 			if (config.provider && config.model) {
 				label = `${config.provider}/${config.model}`;
-				targetModel = ctx.modelRegistry.find(config.provider, config.model);
-				if (!targetModel) throw new Error("model not found");
+				requestModel = ctx.modelRegistry.find(config.provider, config.model);
+				if (!requestModel) throw new Error("model not found");
 			} else {
-				targetModel = ctx.model;
-				if (!targetModel) return;
-				label = `${targetModel.provider}/${targetModel.id}`;
+				requestModel = ctx.model;
+				if (!requestModel) return;
+				label = `${requestModel.provider}/${requestModel.id}`;
 			}
 		} catch (error) {
 			return fallback(error);
 		}
 
-		const routing = targetModel.provider === "openrouter" ? config.openRouterRouting : undefined;
-		const requestModel = routing
-			? { ...targetModel, compat: { ...targetModel.compat, openRouterRouting: { ...routing } } }
-			: targetModel;
 		let usage: Usage | undefined;
 		let usageInCompaction = false;
 		const recordUsage = (next: Usage) => {
@@ -494,7 +488,7 @@ export default function compact(pi: ExtensionAPI): void {
 			let summaryMaxChars = availableChars - constraintFooter(saved).length;
 
 			const draftText = await summarizeDraft({
-				ctx, requestModel, config, routing, signal, summaryMaxChars,
+				ctx, requestModel, config, signal, summaryMaxChars,
 				parts: handoffSource(event, rows, saved, citations), notify, onUsage: recordUsage,
 			});
 			const draft = parseDraft(draftText);
@@ -509,7 +503,7 @@ export default function compact(pi: ExtensionAPI): void {
 				const targetChars = Math.max(1, Math.floor(summaryMaxChars * 0.9));
 				try {
 					const revised = await summarizeDraft({
-						ctx, requestModel, config, routing, signal, summaryMaxChars, tighten: true,
+						ctx, requestModel, config, signal, summaryMaxChars, tighten: true,
 						parts: [`<draft-handoff>\n${summary}\n</draft-handoff>
 
 Rewrite this draft as a complete handoff within ${targetChars} characters. Condense low-priority history and recoverable detail first; preserve current requests, constraints, still-relevant questions and options, decision attribution, the scope of successful and failed findings, verification and next actions.

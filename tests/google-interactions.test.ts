@@ -106,7 +106,7 @@ async function register(registration: typeof google = google): Promise<Provider>
 
 test("bundled Pi loads both Google modules with only the public virtual SDK", async t => {
 	const dir = await tempDir(t);
-	for (const name of ["google.ts", "google-interactions-api.ts", "utils.ts"]) await copyFile(new URL("../src/" + name, import.meta.url), join(dir, name));
+	for (const name of ["google.ts", "google-interactions-api.ts", "provider-catalog.ts", "utils.ts"]) await copyFile(new URL("../src/" + name, import.meta.url), join(dir, name));
 	await cp(new URL("../src/google-interactions", import.meta.url), join(dir, "google-interactions"), { recursive: true });
 	const entry = join(dir, "google.ts");
 	const jiti = createJiti(entry, { tryNative: false, moduleCache: false, virtualModules: {
@@ -256,7 +256,8 @@ test("wire steps retain only verified same-origin or same-model thoughts, coales
 	];
 	const body = await payload({ messages });
 	assert.equal(body.system_instruction, "First\n\nSecond");
-	const ids = body.input.slice(8, 11).map((step: any) => step.id);
+	const unsigned = { type: "thought", signature: "skip_thought_signature_validator" };
+	const ids = body.input.slice(9, 12).map((step: any) => step.id);
 	assert.equal(new Set(ids).size, 3);
 	for (const id of ids) assert.match(id, /^[a-zA-Z0-9_-]{1,64}$/);
 	const missing = (id: string) => ({ type: "function_result", call_id: id, name: "read", is_error: true, result: [text("No result provided")] });
@@ -265,8 +266,8 @@ test("wire steps retain only verified same-origin or same-model thoughts, coales
 		{ type: "thought", signature: "eA==" }, { type: "thought", signature: "AY89a18tFAnVDb0ig_7rIyoV", summary: [text("url-safe")] },
 		{ type: "model_output", content: [text("a"), text("b")] }, call("local", "read"), output("after"),
 		{ type: "function_result", call_id: "local", name: "read", is_error: true, result: [text("one\ntwo"), wireImage] },
-		...ids.map((id: string) => call(id, "read")), { type: "function_result", call_id: ids[1], name: "read", result: [text("")] },
-		missing(ids[0]), missing("valid-call"), input("next"), call("orphan", "read"), missing("orphan"),
+		unsigned, ...ids.map((id: string) => call(id, "read")), { type: "function_result", call_id: ids[1], name: "read", result: [text("")] },
+		missing(ids[0]), missing("valid-call"), input("next"), unsigned, call("orphan", "read"), missing("orphan"),
 	]);
 	assert.deepEqual((await payload({ messages })).input, body.input);
 });
@@ -276,8 +277,8 @@ test("null content, non-vision placeholders and deferred sibling tool images fol
 		receipt("a", [image, image]), receipt("b", [text("caption"), image]), user("go")];
 	const body = await payload({ messages }, { ...model, input: ["text"] });
 	assert.deepEqual(body.input[0], input("(image omitted: model does not support images)"));
-	assert.deepEqual(body.input[3].result, [text("(tool image omitted: model does not support images)")]);
-	assert.deepEqual(body.input[4].result, [text("caption\n(tool image omitted: model does not support images)")]);
+	assert.deepEqual(body.input[4].result, [text("(tool image omitted: model does not support images)")]);
+	assert.deepEqual(body.input[5].result, [text("caption\n(tool image omitted: model does not support images)")]);
 	for (const id of ["gemini-3-flash-preview", "gemma-4-31b-it", "gemini-2.5-flash"]) {
 		const { input: steps } = await payload({ messages }, { ...catalog(id), input: ["text", "image"] });
 		if (id.startsWith("gemini-2")) {
@@ -287,9 +288,9 @@ test("null content, non-vision placeholders and deferred sibling tool images fol
 				{ type: "user_input", content: [text("Tool result image:"), wireImage, wireImage, wireImage] }, input("go"),
 			]);
 		} else {
-			assert.deepEqual(steps[3].result, [wireImage, wireImage]);
-			assert.deepEqual(steps[4].result, [text("caption"), wireImage]);
-			assert.equal(steps.length, 6);
+			const results = steps.filter((step: { type: string }) => step.type === "function_result");
+			assert.deepEqual(results.map((step: { result: unknown }) => step.result), [[wireImage, wireImage], [text("caption"), wireImage]]);
+			assert.deepEqual(steps.at(-1), input("go"));
 		}
 	}
 	const empty = await payload({ messages: [{ role: "system", content: null }, { role: "user" }, assistant([]),

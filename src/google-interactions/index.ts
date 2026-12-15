@@ -160,8 +160,8 @@ function streamInteraction(model: ChatModel, context: TranscriptContext, options
 					if (continued && reader?.rejectedContinuation) claimed = undefined;
 					if (session && sessions.get(session.id) === session.slot && epochOf(session.id) === epoch && payloadMatchesPlan
 						&& output.responseId && (stopReason === "stop" || stopReason === "toolUse")) {
-						// Only steps actually returned by Google belong to the saved prefix. The
-						// tool results for an assistant function_call are input to the next turn.
+						// Hash the same replay representation as transcriptSteps, including
+						// unsigned-call markers. Tool results belong to the next turn.
 						const outSteps = assistantSteps(model, origin, output, id => id);
 						const nextHash = hasher.copy();
 						for (const step of outSteps) feedStep(nextHash, step);

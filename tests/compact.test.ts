@@ -197,7 +197,7 @@ test("Responses requests merge strict output with existing text options and resp
 		assert.equal(first.model, model);
 		assert.equal(first.options.maxTokens, 16384);
 		for (const call of f.calls) {
-			assert.deepEqual(call.options.samplingParams, { service_tier: "ultrafast" });
+			assert.equal(call.options.samplingParams, undefined);
 			assert.equal(call.options.maxRetries, 0);
 			assert.equal(call.payload({ service_tier: "priority" }).service_tier, "priority");
 		}
@@ -267,9 +267,13 @@ test("OpenRouter gets only configured routing on both passes and preserves its c
 	await f.success();
 	assert.equal(f.calls.length, 2);
 	for (const call of f.calls) {
-		assert.notEqual(call.model, model);
-		assert.deepEqual(call.model.compat, { ...model.compat, openRouterRouting: routing });
-		assert.deepEqual(call.model.cost, model.cost);
+		assert.equal(call.model, model);
+		const ultra = { ...model, api: "google-interactions" as const, provider: "google-ai-ultra" };
+		const actual = call.options.onPayload!({}, ultra) as Record<string, unknown>;
+		assert.equal(actual.provider, undefined);
+		assert.equal(actual.service_tier, undefined);
+		assert.equal("response_format" in actual, call === f.calls[0]);
+		if (call === f.calls[0]) assert.deepEqual(actual.response_format, { type: "text", mime_type: "application/json", schema });
 	}
 	const common = { model: model.id, provider: routing, service_tier: "flex" };
 	assert.deepEqual(f.calls[0].payload({ model: model.id }), { ...common, response_format: { type: "json_schema", json_schema: format } });

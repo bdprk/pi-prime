@@ -50,11 +50,13 @@ function validThoughtSignature(signature: string | undefined): signature is stri
 export function assistantSteps(model: ChatModel, targetOrigin: string, message: AssistantMessage, normalizeId: (id: string) => string): Step[] {
 	const same = sameInteractionOrigin(model, targetOrigin, message);
 	const steps: Step[] = [];
+	let signed = false;
 	for (const block of message.content ?? []) {
 		switch (block.type) {
 			case "thinking": {
 				const signature = block.thinkingSignature;
 				if (!same || !validThoughtSignature(signature)) break;
+				signed = true;
 				const summary = wireText(block.thinking ?? "");
 				steps.push({ type: "thought", signature, ...(summary.text && { summary: [summary] }) });
 				break;
@@ -68,6 +70,12 @@ export function assistantSteps(model: ChatModel, targetOrigin: string, message: 
 				break;
 			}
 			case "toolCall":
+				// Follow Pi's Interactions adapter when replaying unsigned tool calls,
+				// including calls imported by a model switch in the middle of a turn.
+				if (!signed && (geminiMajorVersion(model) ?? 0) >= 3) {
+					steps.push({ type: "thought", signature: "skip_thought_signature_validator" });
+					signed = true;
+				}
 				steps.push({ type: "function_call", id: same ? block.id : normalizeId(block.id), name: block.name, arguments: block.arguments ?? {} });
 				break;
 		}

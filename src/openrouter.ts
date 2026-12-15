@@ -1,5 +1,6 @@
-import { getModels, InMemoryCredentialStore, type Api, type FetchFunction, type Model, type StreamOptions } from "@earendil-works/pi-ai/compat";
-import { ModelRuntime, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getModels, type Api, type FetchFunction, type Model, type StreamOptions } from "@earendil-works/pi-ai/compat";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { providerCatalog } from "./provider-catalog.ts";
 import timers from "node:timers/promises";
 
 // OpenRouter's Messages API accepts inline tool definitions. Reuse Pi's native
@@ -67,8 +68,10 @@ async function reservationRetryDelay(response: Response): Promise<number | undef
 // Request-scoped transport: Pi keeps its normal handling for every other status.
 // Only explicit temporary reservation errors qualify, with at most three waits
 // totalling six minutes. Never reduce the model's tokens or reasoning to fit.
-export function openRouterFetch(options: Pick<StreamOptions, "fetch" | "signal" | "maxRetries"> = {}): FetchFunction {
+export function openRouterFetch(options: Pick<StreamOptions, "fetch" | "signal" | "maxRetries" | "maxRetryDelayMs"> = {}): FetchFunction {
 	const fetch = options.fetch ?? globalThis.fetch;
+	const limit = Math.min(options.maxRetries ?? 3, 3);
+	const maxDelay = options.maxRetryDelayMs || Infinity;
 	let retries = 0, waited = 0;
 	return async (input, init) => {
 		const signal = options.signal ?? init?.signal ?? (input instanceof Request ? input.signal : undefined) ?? undefined;
@@ -76,8 +79,8 @@ export function openRouterFetch(options: Pick<StreamOptions, "fetch" | "signal" 
 			signal?.throwIfAborted();
 			const response = await fetch(input instanceof Request ? input.clone() : input, init);
 			if (response.status !== 402) return response;
-			const wait = options.maxRetries === 0 || retries >= 3 ? undefined : await reservationRetryDelay(response);
-			if (wait === undefined || waited + wait > 360_000) {
+			const wait = retries < limit ? await reservationRetryDelay(response) : undefined;
+			if (wait === undefined || wait > maxDelay || waited + wait > 360_000) {
 				// Prevent native retries of credit errors or a spent reservation budget,
 				// including servers that return x-should-retry: true for all failures.
 				const headers = new Headers(response.headers);
@@ -91,11 +94,10 @@ export function openRouterFetch(options: Pick<StreamOptions, "fetch" | "signal" 
 	};
 }
 
-export default async function openRouter(pi: ExtensionAPI): Promise<void> {
+export default async function openRouter(pi: ExtensionAPI, catalog = providerCatalog()): Promise<void> {
 	// The SDK supplies the personalized catalog. The host applies its credentials,
 	// stored models and models.json overrides when it registers this provider.
-	const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
-	const provider = runtime.getProvider("openrouter");
+	const provider = (await catalog).getProvider("openrouter");
 	if (!provider) throw new Error("Built-in OpenRouter provider is unavailable.");
 	pi.registerProvider({
 		...provider,

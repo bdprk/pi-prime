@@ -23,6 +23,7 @@ test("bundled Pi loads OpenRouter using only Jiti's virtual SDK modules", async 
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	const entry = join(dir, "openrouter.ts");
 	await copyFile(new URL("../src/openrouter.ts", import.meta.url), entry);
+	await copyFile(new URL("../src/provider-catalog.ts", import.meta.url), join(dir, "provider-catalog.ts"));
 	const jiti = createJiti(entry, { tryNative: false, moduleCache: false, virtualModules: {
 		"@earendil-works/pi-ai/compat": await import("@earendil-works/pi-ai/compat"),
 		"@earendil-works/pi-ai/providers/all": await import("@earendil-works/pi-ai/providers/all"),
@@ -87,6 +88,17 @@ test("only structured temporary 402 retries; body, effort and successful respons
 	let calls = 0;
 	await openRouterFetch({ maxRetries: 0, fetch: async () => { calls++; return limited(); } })("https://openrouter.ai");
 	assert.equal(calls, 1);
+});
+
+test("reservation retries respect Pi's smaller retry and per-wait budgets", async () => {
+	for (const [options, expected] of [[{ maxRetries: 1 }, 2], [{ maxRetries: 2 }, 3], [{ maxRetryDelayMs: 1 }, 1], [{ maxRetryDelayMs: 0 }, 4]] as const) {
+		let calls = 0;
+		const fetch = openRouterFetch({ ...options, fetch: async () => { calls++; return limited({}, { "retry-after": "0.002" }); } });
+		const response = await fetch("https://openrouter.ai");
+		assert.equal(calls, expected);
+		assert.equal(response.status, 402);
+		assert.equal(response.headers.get("x-should-retry"), "false");
+	}
 });
 
 test("reservation retries stop after three retries or six minutes, and cancellation interrupts waits", async t => {

@@ -2,6 +2,7 @@ import { getReadmePath, type ExtensionAPI } from "@earendil-works/pi-coding-agen
 import modelSelector from "./model-selector.ts";
 import tps from "./tps.ts";
 import openRouter from "./openrouter.ts";
+import { providerCatalog } from "./provider-catalog.ts";
 import google from "./google.ts";
 import compact from "./compact.ts";
 import tuiRedaction from "./tui-redaction.ts";
@@ -22,10 +23,11 @@ export default async function piPrime(pi: ExtensionAPI): Promise<void> {
 	modelSelector(pi);
 	tuiRedaction(pi);
 	compact(pi);
-	await openRouter(pi).catch(error => {
+	const catalog = providerCatalog();
+	await openRouter(pi, catalog).catch(error => {
 		console.warn("[pi-prime] OpenRouter transport enhancements could not initialize. Pi's provider remains available:", error);
 	});
-	await google(pi).catch(error => {
+	await google(pi, catalog).catch(error => {
 		console.warn("[pi-prime] Google Interactions API provider could not initialize. Pi's provider remains available:", error);
 	});
 	tps(pi);

@@ -1,5 +1,6 @@
-import { getApiProvider, InMemoryCredentialStore, registerApiProvider, type AnyModel, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai/compat";
-import { ModelRuntime, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getApiProvider, registerApiProvider, type AnyModel, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai/compat";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { providerCatalog } from "./provider-catalog.ts";
 import {
 	GOOGLE_INTERACTION_ENTRY_TYPE, GOOGLE_INTERACTIONS_API, restoreGoogleInteractionHistory, stream, streamSimple,
 	takePublishedGoogleInteraction, type GoogleInteractionsOptions,
@@ -33,9 +34,8 @@ function isEntryOnCurrentBranch(sm: SessionReader, targetId: string): boolean {
 	return false;
 }
 
-export default async function google(pi: ExtensionAPI): Promise<void> {
-	const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
-	const provider = runtime.getProvider("google");
+export default async function google(pi: ExtensionAPI, catalog = providerCatalog()): Promise<void> {
+	const provider = (await catalog).getProvider("google");
 	if (!provider) throw new Error("Built-in Google provider is unavailable.");
 	// Pi registers its own "google-interactions" API for google-ai-ultra (:createPerUserQuota OAuth).
 	// Keep Pi's built-in entry untouched when present; our "google" provider dispatches API-key /interactions directly.
