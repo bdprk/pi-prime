@@ -193,7 +193,9 @@ export async function openRegularForRead(path: string, action: "read" | "edit") 
 			const error = Object.assign(new Error(`EISDIR: illegal operation on a directory, read '${path}'`), { code: "EISDIR" });
 			throw error;
 		}
-		return { handle, stats };
+		// The same handle identifies a file across drive spellings and directory links.
+		const fileKey = stats.ino === 0n ? path : `ino:${stats.dev}:${stats.ino}`;
+		return { handle, stats, fileKey };
 	} catch (error) {
 		await handle.close().catch(() => {});
 		throw error;

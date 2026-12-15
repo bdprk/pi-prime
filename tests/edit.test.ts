@@ -109,6 +109,32 @@ test("retries recheck every match and roll forward to a fresh id on another fail
 	assert.equal(await f.read(), "1\n2\nIII");
 });
 
+test("retry cannot silently extend a complete replacement to a later closing match", async t => {
+	const f = await observedFile(t, "top\nA\nbody\nend\nB\nbody\nend");
+	await f.see();
+	const id = await retryId(f.change({ oldText: "top", newText: "new" }, { oldText: "A", through: "end", newText: "done" }), 1);
+	const retry = { id, oldText: "A\nbody\nend" };
+	assert.throws(() => f.prepare({ retry }), /through/);
+	assert.throws(() => f.prepare({ retry: { ...retry, through: "end", atLine: 2 } }), /atLine/);
+	const prepared = f.prepare({ retry: { ...retry, atLine: 2 } });
+	assert.deepEqual(prepared.edits[1], { oldText: retry.oldText, newText: "done", atLine: 2 });
+	await f.run("edit", prepared);
+	assert.equal(await f.read(), "new\ndone\nB\nbody\nend");
+});
+
+test("read coverage and retries follow the same file through a directory alias", async t => {
+	const f = await observedFile(t, "one\ntwo\nthree");
+	const alias = join(f.ctx.cwd, "alias");
+	await symlink(f.ctx.cwd, alias, "junction");
+	const path = join(alias, "sample.txt");
+	await f.run("read", { path });
+	const id = await retryId(f.change({ oldText: "one", newText: "ONE" }, { oldText: "two", atLine: 3, newText: "TWO" }), 1);
+	const ready = f.prepare({ retry: { id, through: "three" }, path });
+	assert.deepEqual(ready.edits[1], { oldText: "two", through: "three", newText: "TWO" });
+	await f.run("edit", ready);
+	assert.equal(await f.read(), "ONE\nTWO");
+});
+
 test("retry ids cannot cross files, file changes, history resets or concurrent calls", async t => {
 	const file = "one\ntwo\nthree";
 	const f = await observedFile(t, file);

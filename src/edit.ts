@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createEditToolDefinition, generateDiffString, generateUnifiedPatch, type EditToolDetails, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { retryFields, type EditHistory } from "./edit-history.ts";
+import { retryFields, toLF, type EditHistory } from "./edit-history.ts";
 import { decodeUtf8Text, mutateFile, openRegularForRead, resolveFilePath, validateWritePath, validateWriteText, writeTextFile, type FileMutationOutcome } from "./file-contract.ts";
 
 const replacement = Type.Object({
@@ -31,8 +31,6 @@ class MatchError extends Error {
 		this.index = index;
 	}
 }
-
-const toLF = (text: string) => text.replace(/\r\n?/g, "\n");
 
 const MAX_LOCATE_BYTES = 2_000_000;
 const MAX_LOCATE_FILE_LINES = 25_000;
@@ -527,7 +525,7 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 				throw new Error("Invalid retry. The request changed during approval. This call made no changes.");
 			}
 			if (args.retry) {
-				const revised = Check(retrySchema, args.retry) && seen?.revise(args.retry, absolute);
+				const revised = Check(retrySchema, args.retry) && seen?.revise(args.retry);
 				if (!revised || !isDeepStrictEqual(edits, revised)) throw new Error("Invalid retry batch. This call made no changes.");
 				edits = revised;
 			}
@@ -544,7 +542,7 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 			else path = path.replace(/^@/, "");
 			return mutateFile(absolute, async () => {
 				signal?.throwIfAborted();
-				const { handle, stats } = await openRegularForRead(absolute, "edit");
+				const { handle, stats, fileKey } = await openRegularForRead(absolute, "edit");
 				let bytes: Buffer;
 				try {
 					bytes = await handle.readFile();
@@ -559,18 +557,18 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 				}
 				if (retryId !== undefined) {
 					if (!active) throw new Error("The retry expired. This call made no changes.");
-					active.consume(retryId, bytes);
+					active.consume(retryId, fileKey, bytes);
 				}
 				let before: string, after: string;
 				const bom = bytes.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? "\uFEFF" : "";
 				try {
 					before = decodeUtf8Text(bytes, path).slice(bom.length);
-					const covered = hasSpan ? active?.coverage(absolute, bytes) : undefined;
+					const covered = hasSpan ? active?.coverage(fileKey, bytes) : undefined;
 					after = replaceExact(before, edits, path, !!bom, covered);
 				} catch (error) {
 					let hint = "";
 					if (error instanceof MatchError) {
-						const id = active?.saveDraft(absolute, bytes, edits, error.index);
+						const id = active?.saveDraft(fileKey, bytes, edits, error.index);
 						if (id) hint = `Retry edits[${error.index}] with the same path and retry:{"id":"${id}"} plus changed fields inside retry. Omit edits. All ${edits.length} replacements will be rechecked.\n`;
 					}
 					throw new Error(`${hint}${(error as Error).message} This call made no changes.`, { cause: error });

@@ -154,7 +154,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 			let hasUnscannedLines = false;
 			const guard = preview.getStore();
 			const seen = guard ? undefined : history?.();
-			let sourcePath = "", sampleStart = 0;
+			let sampleStart = 0;
 			const line = args.offset ?? 1, endLine = line + (args.limit ?? Infinity);
 			const totalLines = () => newlines + Number(bytes > 0 && last !== 10);
 			// Keep a bounded raw sample of the requested range to check the text Pi actually returns.
@@ -166,10 +166,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				for (let start = 0; start < chunk.length;) {
 					const newline = chunk.indexOf(10, start), stop = newline < 0 ? chunk.length : newline + 1;
 					if (newlines + 1 >= line && newlines + 1 < endLine) {
-						if (!sampleBytes) {
-							sourcePath = path;
-							sampleStart = bytes - chunk.length + start;
-						}
+						if (!sampleBytes) sampleStart = bytes - chunk.length + start;
 						if (args.forEdit && (newlines + 1 - line >= DEFAULT_MAX_LINES || sampleBytes + stop - start > DEFAULT_MAX_BYTES + 1)) {
 							throw editLimitError();
 						}
@@ -259,7 +256,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				if (truncation?.truncated || truncation?.firstLineExceedsLimit) throw editLimitError();
 				const block = editBlock(raw, line, args.path);
 				const part = { type: "text" as const, text: JSON.stringify(block) };
-				seen?.stage(id, sourcePath, sampleStart, raw, part.text, block);
+				seen?.stage(id, opened!.fileKey, sampleStart, raw, part.text, block);
 				return { ...result, content: [part], structuredContent: block };
 			}
 			if (!bytes) return { ...result, content: [{ type: "text", text: "[Empty file: 0 bytes]" }], structuredContent: "" };
@@ -312,7 +309,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 				displayText += notice;
 			}
 			const part = { type: "text" as const, text: displayText };
-			if (!truncation?.firstLineExceedsLimit && valid) seen?.stage(id, sourcePath, sampleStart, visible, part.text, structuredText);
+			if (!truncation?.firstLineExceedsLimit && valid) seen?.stage(id, opened!.fileKey, sampleStart, visible, part.text, structuredText);
 			return { ...result, content: [part], structuredContent: structuredText };
 		},
 	});

@@ -128,7 +128,7 @@ When one match in a batch fails, the error may include a retry ID for that item.
 await tools.edit({ path: "config.ini", retry: { id, atLine: 4 } })
 ```
 
-Omitted fields keep their original values. The whole batch goes through permission checks and exact matching again. A different file or changed contents invalidate the retry. IDs are single-use and local to the current session branch. Pi-prime keeps up to eight failed batches (256 KiB each) in memory and clears them on compaction. Without an ID, resubmit the complete batch.
+Set `atLine` or `through` to switch between those modes. Other omitted fields keep their original values. If a new `oldText` already includes the saved closing text, specify `atLine` for complete lines, repeat `through` to select a later closing match, or resend the complete batch. The whole batch goes through permission checks and exact matching again. A different file or changed contents invalidate the retry. IDs are single-use and local to the current session branch. Pi-prime keeps up to eight failed batches (256 KiB each) in memory and clears them on compaction. Without an ID, resubmit the complete batch.
 
 File tools validate UTF-8, check for UTF-16, NUL bytes and reserved Windows names, and support image `autoResize`. Paged reads show where to continue. Failed edits can suggest duplicate or near matches.
 
