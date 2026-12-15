@@ -189,7 +189,7 @@ impl Session {
             "original_bytes": pending.original_bytes,
             "pending_stdin_bytes": state.pending_stdin_bytes,
             "exit_code": state.exit_code,
-            "failure": state.failure.as_deref().map(|err| bounded(err, MAX_ERROR_CHARS)),
+            "failure": state.failure.take().as_deref().map(|err| bounded(err, MAX_ERROR_CHARS)),
             "output_closed": state.readers == 0,
             "log_available": state.log.has_writer(),
             "log_truncated": state.log.truncated(),

@@ -522,6 +522,25 @@ test("unread flood is bounded and referenced evidence survives shutdown", async 
   finally { await rm(dirname(logPath), { recursive: true, force: true }); }
 });
 
+test("close queued during natural exit reports the same root status as a later close", async t => {
+  const runtime = new TerminalRuntime();
+  t.after(() => runtime.dispose());
+  const request = runtime["request"].bind(runtime);
+  let queued: Promise<string> | undefined;
+  let id = 0;
+  runtime["request"] = operation => {
+    if (operation.op === "close" && !queued) {
+      id = operation.session_id;
+      queued = runtime.close(id);
+    }
+    return request(operation);
+  };
+  const result = await runtime.exec({ cwd, cmd: node("process.exit(0)"), yield_time_ms: 10000 });
+  assert.equal(result.exit_code, 0);
+  assert.equal(await queued, "root_exited");
+  assert.equal(await runtime.close(id), "root_exited");
+});
+
 test("terminal capacity never evicts a live command", async () => {
   const runtime = new TerminalRuntime();
   try {

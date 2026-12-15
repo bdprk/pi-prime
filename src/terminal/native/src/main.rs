@@ -628,6 +628,25 @@ mod tests {
     }
 
     #[test]
+    fn poll_drains_each_failure_once() -> Result<()> {
+        #[cfg(windows)]
+        let tree = win::JobObject::create()?;
+        #[cfg(unix)]
+        let tree = unix::ProcessGroup::new(i32::MAX as u32)?;
+        let session = Session {
+            state: Arc::default(),
+            backend: Backend::Pipe(Arc::new(tree)),
+            readers: vec![],
+        };
+        for message in ["Output log: write failed", "wait failed"] {
+            session.state.lock().unwrap().failure = Some(message.into());
+            assert_eq!(session.poll()["failure"], message);
+            assert!(session.poll()["failure"].is_null());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn preserved_tree_rejects_termination_before_exit_code_is_published() -> Result<()> {
         #[cfg(windows)]
         let tree = Arc::new(win::JobObject::create()?);

@@ -810,19 +810,21 @@ export class TerminalRuntime {
     };
   }
 
+  private completedCloseStatus(id: number): TerminalCloseStatus {
+    const completed = this.completed.get(id);
+    if (!completed) throw this.unknownSession(id);
+    return completed.exitCode === null ? "already_closed" : "root_exited";
+  }
+
   async close(id: number): Promise<TerminalCloseStatus> {
     const session = this.sessions.get(id);
-    if (!session) {
-      const completed = this.completed.get(id);
-      if (completed) return completed.exitCode === null ? "already_closed" : "root_exited";
-      throw this.unknownSession(id);
-    }
+    if (!session) return this.completedCloseStatus(id);
     // Wake the collector so it can retain drained bytes and release the lock
     // before the native session and its log disappear.
     session.closing = true;
     this.notify(id);
     return withLock(this.locks, id, undefined, async () => {
-      if (!this.sessions.has(id)) return "already_closed";
+      if (!this.sessions.has(id)) return this.completedCloseStatus(id);
       try { return await this.closeLocked(session); }
       finally { session.closing = false; }
     });
