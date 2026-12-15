@@ -22,6 +22,7 @@ test("generated terminal differential", async t => {
     "empty.ts": "",
     ".git/HEAD": "ref: refs/heads/main\n",
     ".gitignore": "ignored.ts\n",
+    ".ts": "dotfile",
     ".hidden.ts": "x",
     "ignored.ts": "ignored",
     "src/alpha.test.ts": "a",
@@ -41,8 +42,10 @@ test("generated terminal differential", async t => {
   async function check(command: string[] | string, unordered = false) {
     const cmd = typeof command === "string" ? command :
       command.map(arg => /[*?]/.test(arg) ? quote(arg) : arg).join(" ");
+    // A redirected pwsh on Windows can otherwise replace non-ASCII paths with question marks.
     const [bin, ...args] = typeof command !== "string" ? command : windows
-      ? [shellPath(), "-NoProfile", "-NonInteractive", "-Command", command]
+      ? [shellPath(), "-NoProfile", "-NonInteractive", "-Command",
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n" + command]
       : [shellPath(), "-c", command];
     await t.test(cmd, async () => {
       const ref = spawnSync(bin, args, { cwd, encoding: "utf8", windowsHide: true, timeout: 10_000 });
@@ -66,25 +69,29 @@ test("generated terminal differential", async t => {
   }
 
   // Exercise both orders of every flag pair, including conflicting and overlapping flags.
-  const flags = ["-x", "-w", "-A 1", "-B 0", "-C 2", "-m 1"];
-  if (full) flags.push("-n", "-N", "-F", "-i", "-S", "-s", "-l", "-c", "-v", "-m 2", "-B 1", "-C 0", "-A 0");
+  const flags = ["-x", "-w", "-A 0", "-A 1", "-B 0", "-B 1", "-C 0", "-C 2", "-m 1"];
+  if (full) flags.push("-n", "-N", "-F", "-i", "-S", "-s", "-l", "-c", "-v", "-m 2");
   for (const [pattern, file] of [["hit", "sample.txt"], ["assert", "edit.test.ts"], ["fn", "main.rs"]]) {
     for (const a of flags) for (const b of flags) {
       if (a !== b) await check(["rg", ...a.split(" "), ...b.split(" "), pattern, file]);
     }
   }
 
+  const fdFilters = [["-e", "test.ts"], ["-e", "ts"], ["-E", "vendor/**"], ["-g", "*.ts"]];
+  if (full) fdFilters.push(["-e", ".test.ts"], ["-S", "+1b"], ["--min-depth", "2"], ["-E", "vendor"]);
   for (const visibility of [[], ["--hidden"], ["--no-ignore"], ["--hidden", "--no-ignore"]]) {
     for (const filter of [[], ["-g", "*.ts"], ["--max-depth", "2"]]) {
       await check(["rg", "--files", ...visibility, ...filter], true);
     }
-    for (const filter of [["-e", "test.ts"], ["-e", "ts"], ["-E", "vendor/**"], ["-g", "*.ts"]]) {
+    for (const filter of fdFilters) {
       await check(["fd", "-t", "f", ...visibility, ...filter], true);
     }
   }
 
   if (windows) {
-    for (const scope of ["-File", "-File -Recurse"]) {
+    const scopes = ["-File", "-File -Recurse"];
+    if (full) scopes.push("-File -Recurse -Filter *.ts", "-File -Recurse -Include *.ts");
+    for (const scope of scopes) {
       const source = "gci " + scope;
       for (const op of ["-lt 1", "-gt 0", "-ge 1", "-le 1"]) {
         await check(source + " | select Name,@{N='Length';E={$_.Length/1KB}} | where Length " + op +
@@ -95,6 +102,11 @@ test("generated terminal differential", async t => {
       }
     }
   } else {
+    for (const flag of ["-i", "-w", "-c", "-m 1"]) {
+      for (const [term, file] of [["hit", "sample.txt"], ["assert", "edit.test.ts"]]) {
+        await check(["grep", "-rn", ...flag.split(" "), term, file]);
+      }
+    }
     for (const root of [".", "src"]) {
       for (const filter of ["-name '*.ts'", "-size +0c", "-name '*.test.ts'"]) {
         await check("find " + root + " -type d -name vendor -prune -o -type f " + filter + " -print", true);

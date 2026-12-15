@@ -82,9 +82,11 @@ jobs:
           fd --version
 
       - name: Build native helper and run test suite
+        id: suite
         run: npm test
 
       - name: Compare accelerated commands with the installed tools
+        if: ${{ !cancelled() && steps.suite.outcome != 'skipped' }}
         env:
           PI_PRIME_DIFFERENTIAL_FULL: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
         run: npm run test:differential

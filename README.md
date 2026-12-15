@@ -260,8 +260,11 @@ git clone https://github.com/l1ngzi/pi-prime.git
 cd pi-prime && npm install && pi install .
 npm run check                                                   # TypeScript type-checking
 cargo test --locked --manifest-path src/terminal/native/Cargo.toml
-npm test                                                        # Rebuilds bin/ and runs full suite
+npm test                                                        # Rebuilds bin/ and runs the test suite
+npm run test:differential                                       # Requires rg and fd on PATH
 ```
+
+[CI](.github/workflows/ci.yml) compares accelerated commands with installed tools on Windows, Linux, and macOS. Run CI manually for the larger set of flag combinations, or set `PI_PRIME_DIFFERENTIAL_FULL=1` locally before running `npm run test:differential`. Each test name is the command to reproduce.
 
 </details>
 

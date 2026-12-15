@@ -347,7 +347,7 @@ test("runtime compares native output and exit codes to a clean real shell on the
     );
   if (hasBinary("rg"))
     cmds.push("rg --files -g '*.ts' | sort", "rg -n -F needle alpha.ts", "rg absent alpha.ts");
-  if (hasBinary("fd")) cmds.push("fd -t f -e ts | sort", "fd -a -t d");
+  if (hasBinary("fd")) cmds.push("fd -t f -e ts | sort");
   for (const cmd of cmds)
     await t.test(cmd, async () => {
       process.env.PI_PRIME_FAST_PATH = "0";
@@ -477,7 +477,7 @@ test("fd distinguishes compound extensions, dotfiles and directory-relative excl
     await mkdir(dirname(join(cwd, path)), { recursive: true });
     await writeFile(join(cwd, path), "");
   }
-  for (const cmd of ["fd -e test.ts", "fd -e .test.ts", "fd -H -e ts", "fd -H", "fd -t f -E 'vendor/**'"])
+  for (const cmd of ["fd -a -t d", "fd -e test.ts", "fd -e .test.ts", "fd -H -e ts", "fd -H", "fd -t f -E 'vendor/**'"])
     await compare(cmd, true);
   await compare("fd '\\D+\\.ts$'", true, "shell");
   await compare("fd -i '\\D+\\.ts$'", true);

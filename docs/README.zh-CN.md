@@ -260,8 +260,11 @@ git clone https://github.com/l1ngzi/pi-prime.git
 cd pi-prime && npm install && pi install .
 npm run check                                                   # TypeScript 类型检查
 cargo test --locked --manifest-path src/terminal/native/Cargo.toml
-npm test                                                        # 重新编译 bin/ 并运行全套测试
+npm test                                                        # 重新编译 bin/ 并运行测试
+npm run test:differential                                       # 需要 PATH 中有 rg 和 fd
 ```
+
+[CI](../.github/workflows/ci.yml) 在 Windows、Linux 和 macOS 上对照加速结果与系统中安装的工具。手动运行 CI 会测试更多参数组合。本地可以先设置 `PI_PRIME_DIFFERENTIAL_FULL=1` 再运行 `npm run test:differential`。每条测试的名称就是对应的命令。
 
 </details>
 
