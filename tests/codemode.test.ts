@@ -2163,9 +2163,15 @@ test("codemode cleans up waiter and activeCollectors when initial onUpdate throw
     const dHealthySeen = new Promise<void>(r => { resolveDHealthy = r; });
     const dAbort = new AbortController();
 
-    const asyncRejectWait = tool.execute("async-reject-wait-d", {
+    const waitD = {
       code: `// @options: {"job_id": ${JSON.stringify(jobIdD)}, "yield_time_ms": 5000}\n// wait`,
-    }, dAbort.signal, async () => {
+    };
+    let initialRejectCalls = 0;
+    const initialRejectWait = tool.execute("async-reject-initial-d", waitD, dAbort.signal, async () => {
+      initialRejectCalls++;
+      throw new Error("async view rejected initial progress");
+    }, ctx as never);
+    const asyncRejectWait = tool.execute("async-reject-wait-d", waitD, dAbort.signal, async () => {
       asyncRejectCalls++;
       if (asyncRejectCalls === 1) {
         resolveDInitial();
@@ -2174,9 +2180,7 @@ test("codemode cleans up waiter and activeCollectors when initial onUpdate throw
       resolveDSecond();
       throw new Error("async view rejected mid-stream");
     }, ctx as never);
-    const healthyCollectD = tool.execute("healthy-collect-d", {
-      code: `// @options: {"job_id": ${JSON.stringify(jobIdD)}, "yield_time_ms": 5000}\n// wait`,
-    }, undefined, () => {
+    const healthyCollectD = tool.execute("healthy-collect-d", waitD, undefined, () => {
       healthyDUpdates++;
       if (healthyDUpdates === 1) resolveDHealthy();
     }, ctx as never);
@@ -2189,7 +2193,8 @@ test("codemode cleans up waiter and activeCollectors when initial onUpdate throw
     dStep2.release();
     await dStep3.started;
     dAbort.abort(new Error("close async observer wait"));
-    const cancelledWaitD = await asyncRejectWait;
+    const [cancelledWaitD] = await Promise.all([asyncRejectWait, initialRejectWait]);
+    assert.equal(initialRejectCalls, 1, "the initial progress update also handles rejected promises");
     assert.equal(cancelledWaitD.isError, undefined, textOf(cancelledWaitD));
     dStep3.release();
     const resultD = await healthyCollectD;

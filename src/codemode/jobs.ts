@@ -135,11 +135,9 @@ export interface BackgroundJob {
 	unreportedUsage?: Usage;
 	state: JobState;
 	settled: boolean;
-	settledError?: unknown;
-	hasSettledError: boolean;
+	foregroundFailure?: { error: unknown };
 	finalResult?: AgentToolResult<unknown>;
 	collected: boolean;
-	done: Promise<AgentToolResult<unknown>>;
 }
 
 export interface JobTombstone {
@@ -266,45 +264,31 @@ export function runningStatusResult(job: BackgroundJob, options: { waitCancelled
 	};
 }
 
-/** Wait for job settlement without attaching a permanent .then() handler to job.done. */
+/** A timed-out poll must release its listener even if the script never finishes. */
 export function waitForJob(
 	job: BackgroundJob,
 	waitMs: number,
 	signal?: AbortSignal,
 ): Promise<{ kind: "settled"; value: AgentToolResult<unknown> } | { kind: "timeout" } | { kind: "aborted" } | { kind: "reset"; reason: string }> {
-	if (job.resetReason) return Promise.resolve({ kind: "reset", reason: job.resetReason });
-	if (job.settled) {
-		if (job.hasSettledError) return Promise.reject(job.settledError);
-		return Promise.resolve({ kind: "settled", value: job.finalResult! });
-	}
-	if (signal?.aborted) return Promise.resolve({ kind: "aborted" });
 	return new Promise((resolve, reject) => {
-		let finished = false;
-		const cleanup = () => {
+		const settle = () => {
+			if (job.resetReason) resolve({ kind: "reset", reason: job.resetReason });
+			else if (job.foregroundFailure) reject(job.foregroundFailure.error);
+			else resolve({ kind: "settled", value: job.finalResult! });
+		};
+		if (job.resetReason || job.settled) return settle();
+		if (signal?.aborted) return resolve({ kind: "aborted" });
+
+		const finish = (reason?: "timeout" | "aborted") => {
 			clearTimeout(timer);
 			job.settleWaiters.delete(onSettled);
 			signal?.removeEventListener("abort", onAbort);
+			if (reason) resolve({ kind: reason });
+			else settle();
 		};
-		const onSettled = () => {
-			if (finished) return;
-			finished = true;
-			cleanup();
-			if (job.resetReason) resolve({ kind: "reset", reason: job.resetReason });
-			else if (job.hasSettledError) reject(job.settledError);
-			else resolve({ kind: "settled", value: job.finalResult! });
-		};
-		const onAbort = () => {
-			if (finished) return;
-			finished = true;
-			cleanup();
-			resolve({ kind: "aborted" });
-		};
-		const timer = setTimeout(() => {
-			if (finished) return;
-			finished = true;
-			cleanup();
-			resolve({ kind: "timeout" });
-		}, Math.ceil(Math.max(0, waitMs)));
+		const onSettled = () => finish();
+		const onAbort = () => finish("aborted");
+		const timer = setTimeout(() => finish("timeout"), Math.ceil(Math.max(0, waitMs)));
 		job.settleWaiters.add(onSettled);
 		signal?.addEventListener("abort", onAbort, { once: true });
 	});

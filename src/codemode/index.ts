@@ -28,6 +28,40 @@ import { formatOutput, formatTerminalCall } from "./render.ts";
 const CALL_PREVIEW_COUNT = 8;
 const PROGRESS_FRAME_MS = 50;
 
+// A progress observer can return a promise even though Pi's callback type is void.
+// Detach a failed view without blocking the script or its other observers.
+function notifyWaiter(waiter: JobWaiter, partial: AgentToolResult<unknown>) {
+	const sent: unknown = waiter.onUpdate?.(partial);
+	if (sent) Promise.resolve(sent).catch(() => { waiter.onUpdate = undefined; });
+}
+
+function jobProgress(job: BackgroundJob) {
+	let progressTimer: ReturnType<typeof setTimeout> | undefined;
+	const publish = (partial: AgentToolResult<unknown>, deferred = false) => {
+		for (const waiter of [...job.waiters]) {
+			try {
+				notifyWaiter(waiter, partial);
+			} catch (error) {
+				if (!job.detached && !deferred) throw error;
+				waiter.onUpdate = undefined;
+			}
+		}
+	};
+	const update: AgentToolUpdateCallback<unknown> = partial => {
+		const details = partial.details as CodemodeToolDetails | undefined;
+		if (!Array.isArray(details?.calls)) return publish(partial);
+		job.lastDetails = details;
+		if (details.calls.length <= CALL_PREVIEW_COUNT || partial.content.length) return publish(partial);
+		if (progressTimer || !job.waiters.some(waiter => waiter.onUpdate)) return;
+		// Flush the newest snapshot even if the next operation blocks.
+		progressTimer = setTimeout(() => {
+			progressTimer = undefined;
+			if (!job.settled && !job.resetReason) publish({ content: [], details: job.lastDetails }, true);
+		}, PROGRESS_FRAME_MS);
+	};
+	return { update, stop: () => clearTimeout(progressTimer) };
+}
+
 function cloneJobDetails(job: BackgroundJob): CodemodeToolDetails {
 	return { calls: job.lastDetails.calls.map(call => ({ ...call })) };
 }
@@ -333,7 +367,7 @@ export default function codemode(pi: ExtensionAPI): void {
 		job.waiters.push(waiter);
 		job.activeCollectors++;
 		try {
-			onUpdate?.({ content: [], details: cloneJobDetails(job) });
+			notifyWaiter(waiter, { content: [], details: cloneJobDetails(job) });
 			const waited = await waitForJob(job, parsed.yieldTimeMs, signal);
 			if (waited.kind === "reset" || job.epoch !== sessionEpoch) {
 				return {
@@ -403,35 +437,18 @@ export default function codemode(pi: ExtensionAPI): void {
 		if (admission === "timeout") return timedOutBeforeStart();
 		if (admission === "busy") return formatBusyWorkersResult(epoch);
 
-		let slotHeld = true;
-		const freeSlot = () => {
-			if (!slotHeld) return;
-			slotHeld = false;
-			slots.release();
+		const preflightFailure = () => {
+			if (signal?.aborted || sessionEpoch !== epoch) return abortBeforeStartMessage(sessionEpoch !== epoch);
+			if (hardDeadline !== undefined && performance.now() >= hardDeadline) return timedOutBeforeStart();
 		};
-		const abortedBeforeStart = () => abortBeforeStartMessage(sessionEpoch !== epoch);
 
-		let receipt!: Receipt;
-		let job!: BackgroundJob;
-		let nested: ExtensionToolContext | undefined;
-		let liveUpdate!: AgentToolUpdateCallback<unknown>;
-		let progressTimer: ReturnType<typeof setTimeout> | undefined;
-		let onForegroundAbort: (() => void) | undefined;
-		let isolatedTool!: ToolDefinition;
-		let wrappedCode!: string;
+		let prepared: { job: BackgroundJob; executor: ToolDefinition; code: string; context: ExtensionToolContext } | undefined;
 		try {
-			if (signal?.aborted || sessionEpoch !== epoch) {
-				freeSlot();
-				return abortedBeforeStart();
-			}
-			if (hardDeadline !== undefined && performance.now() >= hardDeadline) {
-				freeSlot();
-				return timedOutBeforeStart();
-			}
-			receipt = { direct: buildDirectToolSet(ctx), calls: [], completedSessions: new Set() };
-			const jobId = `cm_${++nextJobNumber}`;
-			job = {
-				id: jobId,
+			const failure = preflightFailure();
+			if (failure) return failure;
+			const receipt: Receipt = { direct: buildDirectToolSet(ctx), calls: [], completedSessions: new Set() };
+			const job: BackgroundJob = {
+				id: `cm_${++nextJobNumber}`,
 				epoch,
 				startedAt,
 				timeoutMs: parsed.timeoutMs,
@@ -449,111 +466,45 @@ export default function codemode(pi: ExtensionAPI): void {
 				pendingStoreEntries: [],
 				state: "running",
 				settled: false,
-				hasSettledError: false,
 				collected: false,
-				done: undefined as unknown as Promise<AgentToolResult<unknown>>,
 			};
-			nested = ctx?.tools ? discoveryContext(ctx, receipt, job, recordOrphanUsage) : undefined;
-			const publish = (partial: AgentToolResult<unknown>, deferred = false) => {
-				for (const waiter of [...job.waiters]) {
-					if (!job.detached && !deferred) {
-						waiter.onUpdate?.(partial);
-						continue;
-					}
-					const cb = waiter.onUpdate;
-					if (!cb) continue;
-					try {
-						const maybePromise: unknown = cb(partial);
-						if (maybePromise && typeof (maybePromise as PromiseLike<unknown>).then === "function") {
-							Promise.resolve(maybePromise).catch(() => {
-								if (waiter.onUpdate === cb) waiter.onUpdate = undefined;
-							});
-						}
-					} catch {
-						waiter.onUpdate = undefined;
-					}
-				}
-			};
-			liveUpdate = partial => {
-				const details = partial.details as CodemodeToolDetails | undefined;
-				if (!Array.isArray(details?.calls)) return publish(partial);
-				job.lastDetails = details;
-				if (details.calls.length <= CALL_PREVIEW_COUNT || partial.content.length) return publish(partial);
-				if (progressTimer || !job.waiters.some(waiter => waiter.onUpdate)) return;
-				// Flush the newest snapshot even if the next operation blocks.
-				progressTimer = setTimeout(() => {
-					progressTimer = undefined;
-					if (!job.settled && !job.resetReason) publish({ content: [], details: job.lastDetails }, true);
-				}, PROGRESS_FRAME_MS);
-			};
-			onForegroundAbort = () => {
-				if (!job.detached) {
-					job.cancelRequested = true;
-					job.controller.abort(signal?.reason ?? new Error("Execution aborted"));
-				}
-			};
-			isolatedTool = createIsolatedExecutor(job);
-			signal?.addEventListener("abort", onForegroundAbort, { once: true });
-			if (signal?.aborted || sessionEpoch !== epoch) {
-				signal?.removeEventListener("abort", onForegroundAbort);
-				freeSlot();
-				return abortedBeforeStart();
-			}
-			// Compute remaining hard timeout AFTER all host preparation (tool enumeration, executor creation).
-			let remainingTimeoutMs: number | undefined;
-			if (hardDeadline !== undefined) {
-				remainingTimeoutMs = hardDeadline - performance.now();
-				if (remainingTimeoutMs <= 0) {
-					signal?.removeEventListener("abort", onForegroundAbort);
-					freeSlot();
-					return timedOutBeforeStart();
-				}
-			}
-			const effectiveForwardCode = buildForwardCode(parsed, remainingTimeoutMs);
-			wrappedCode = wrapScript(effectiveForwardCode, nested, pi);
-			if (signal?.aborted || sessionEpoch !== epoch) {
-				signal?.removeEventListener("abort", onForegroundAbort);
-				freeSlot();
-				return abortedBeforeStart();
-			}
-			if (hardDeadline !== undefined && performance.now() >= hardDeadline) {
-				signal?.removeEventListener("abort", onForegroundAbort);
-				freeSlot();
-				return timedOutBeforeStart();
-			}
-		} catch (error) {
-			if (onForegroundAbort) signal?.removeEventListener("abort", onForegroundAbort);
-			freeSlot();
-			throw error;
+			const nested = ctx?.tools ? discoveryContext(ctx, receipt, job, recordOrphanUsage) : undefined;
+			const executor = createIsolatedExecutor(job);
+			// Tool discovery and wrapping use part of the script's time budget.
+			const remaining = hardDeadline === undefined ? undefined : hardDeadline - performance.now();
+			if (remaining !== undefined && remaining <= 0) return timedOutBeforeStart();
+			const code = wrapScript(buildForwardCode(parsed, remaining), nested, pi);
+			const beforeLaunch = preflightFailure();
+			if (beforeLaunch) return beforeLaunch;
+			prepared = { job, executor, code, context: nested ?? ctx };
+		} finally {
+			if (!prepared) slots.release();
 		}
 
+		const { job, executor, code, context } = prepared;
+		const progress = jobProgress(job);
+		const onForegroundAbort = () => {
+			job.cancelRequested = true;
+			job.controller.abort(signal?.reason ?? new Error("Execution aborted"));
+		};
+		signal?.addEventListener("abort", onForegroundAbort, { once: true });
 		runningJobs.add(job);
-		job.done = (async () => {
+		const executeScript = async () => {
 			try {
-				const raw = await isolatedTool.execute(
-					id,
-					{ ...input, code: wrappedCode },
-					job.controller.signal,
-					liveUpdate,
-					nested ?? ctx,
-				);
-				const finalized = await finalizeScriptResult(raw, input.code, receipt, ctx);
+				const raw = await executor.execute(id, { ...input, code }, job.controller.signal, progress.update, context);
+				const finalized = await finalizeScriptResult(raw, input.code, job.receipt, ctx);
 				job.finalResult = finalized;
 				job.state = job.cancelRequested ? "cancelled" : finalized.isError ? "failed" : "completed";
-				job.settled = true;
-				return finalized;
 			} catch (error) {
 				// Preserve synchronous/pre-start rejections while still in foreground; convert late
 				// background failures into a failed tool result so they never cause unhandled rejections.
+				job.state = "failed";
 				if (!job.detached) {
-					job.settledError = error;
-					job.hasSettledError = true;
-					job.state = "failed";
-					job.settled = true;
-					throw error;
+					job.foregroundFailure = { error };
+					return;
 				}
 				const message = error instanceof Error ? error.message : String(error);
-				const failed: AgentToolResult<unknown> = {
+				job.finalResult = {
 					content: [
 						{ type: "text", text: `Script failed\nWall time ${formatWallSeconds(job.startedAt)} seconds\nOutput:\n` },
 						{ type: "text", text: `Script error:\n${message}` },
@@ -561,12 +512,9 @@ export default function codemode(pi: ExtensionAPI): void {
 					details: cloneJobDetails(job),
 					isError: true,
 				};
-				job.finalResult = failed;
-				job.state = "failed";
-				job.settled = true;
-				return failed;
 			} finally {
-				clearTimeout(progressTimer);
+				job.settled = true;
+				progress.stop();
 				runningJobs.delete(job);
 				if (job.collected) {
 					recordOrphanUsage(addUsage(job.finalResult?.usage, job.unreportedUsage), job.epoch);
@@ -575,31 +523,29 @@ export default function codemode(pi: ExtensionAPI): void {
 				}
 				for (const wake of [...job.settleWaiters]) wake();
 				job.settleWaiters.clear();
-				freeSlot();
+				slots.release();
 				pruneSettledJobs();
 			}
-		})();
-		// Prevent unhandled rejections if a detached job fails after the foreground call already returned.
-		job.done.catch(() => {});
+		};
+		void executeScript();
 
+		const finishForeground = (result: AgentToolResult<unknown>) => {
+			const usage = addUsage(result.usage, job.unreportedUsage);
+			job.unreportedUsage = undefined;
+			return attachPendingSessionUsage(usage ? { ...result, usage } : result, epoch);
+		};
 		const remainingMs = Math.max(0, foregroundDeadline - performance.now());
 		try {
 			const outcome = remainingMs > 0 || job.settled || Boolean(job.resetReason)
 				? await waitForJob(job, remainingMs, signal)
 				: { kind: "timeout" as const };
 			if (outcome.kind === "settled") {
-				if (onForegroundAbort) signal?.removeEventListener("abort", onForegroundAbort);
-				job.waiters.length = 0;
 				job.collected = true;
 				flushPendingStoreEntries(job, true);
-				const mergedUsage = addUsage(outcome.value.usage, job.unreportedUsage);
-				job.unreportedUsage = undefined;
-				return attachPendingSessionUsage(mergedUsage ? { ...outcome.value, usage: mergedUsage } : outcome.value, epoch);
+				return finishForeground(outcome.value);
 			}
 			// If the session/branch reset while we were waiting, do not register this job in the new session.
 			if (outcome.kind === "reset" || job.epoch !== sessionEpoch) {
-				if (onForegroundAbort) signal?.removeEventListener("abort", onForegroundAbort);
-				job.waiters.length = 0;
 				job.collected = true;
 				job.pendingStoreEntries.length = 0;
 				return {
@@ -615,15 +561,9 @@ export default function codemode(pi: ExtensionAPI): void {
 			if (signal?.aborted || job.cancelRequested) {
 				job.cancelRequested = true;
 				job.pendingStoreEntries.length = 0;
-				if (onForegroundAbort) signal?.removeEventListener("abort", onForegroundAbort);
 				const settled = await waitForJob(job, CANCEL_SETTLE_GRACE_MS, undefined);
-				job.waiters.length = 0;
 				job.collected = true;
-				if (settled.kind === "settled") {
-					const mergedUsage = addUsage(settled.value.usage, job.unreportedUsage);
-					job.unreportedUsage = undefined;
-					return attachPendingSessionUsage(mergedUsage ? { ...settled.value, usage: mergedUsage } : settled.value, epoch);
-				}
+				if (settled.kind === "settled") return finishForeground(settled.value);
 				const mergedUsage = job.unreportedUsage;
 				job.unreportedUsage = undefined;
 				return attachPendingSessionUsage({
@@ -638,17 +578,16 @@ export default function codemode(pi: ExtensionAPI): void {
 			}
 			// Foreground budget elapsed: transition cleanly to background and return resumable handle.
 			job.detached = true;
-			if (onForegroundAbort) signal?.removeEventListener("abort", onForegroundAbort);
-			job.waiters.length = 0;
 			jobs.set(job.id, job);
 			pruneSettledJobs();
 			return attachPendingSessionUsage(runningStatusResult(job), epoch);
 		} catch (error) {
-			if (onForegroundAbort) signal?.removeEventListener("abort", onForegroundAbort);
-			job.waiters.length = 0;
 			job.collected = true;
 			job.pendingStoreEntries.length = 0;
 			throw error;
+		} finally {
+			signal?.removeEventListener("abort", onForegroundAbort);
+			job.waiters.length = 0;
 		}
 	};
 
