@@ -31,11 +31,15 @@ pub struct ShellGrepOptions {
     pub include_hidden: bool,
     pub max_depth: Option<usize>,
     pub ignore_case: bool,
+    pub smart_case: bool,
     pub literal: bool,
     pub word_regexp: bool,
     pub line_regexp: bool,
     // Default ripgrep treats only LF as the terminator, even on Windows.
     pub lf_only: bool,
+    // Direct native output preserves the original CR before each LF. Object
+    // pipelines instead need the line contents without either terminator.
+    pub preserve_cr: bool,
     pub invert_match: bool,
     pub before_context: usize,
     pub after_context: usize,
@@ -64,10 +68,12 @@ impl Default for ShellGrepOptions {
             include_hidden: false,
             max_depth: None,
             ignore_case: false,
+            smart_case: false,
             literal: false,
             word_regexp: false,
             line_regexp: false,
             lf_only: false,
+            preserve_cr: false,
             invert_match: false,
             before_context: 0,
             after_context: 0,
@@ -101,13 +107,64 @@ pub struct ShellGrepResult {
     pub rows: Vec<ShellGrepRow>,
     pub truncated: bool,
 }
+// rg -S inspects literals, not the spelling of the regex. For instance,
+// \W is not a capital letter, while \x41 is, even inside a bracketed class.
+fn smart_ignore_case(pattern: &str, literal: bool) -> Result<bool> {
+    use regex_syntax::ast::{self, Ast, ClassSetItem, Visitor};
+    if literal {
+        return Ok(!pattern.chars().any(char::is_uppercase));
+    }
+    #[derive(Default)]
+    struct Case {
+        literal: bool,
+        upper: bool,
+    }
+    impl Case {
+        fn record(&mut self, c: char) {
+            self.literal = true;
+            self.upper |= c.is_uppercase();
+        }
+    }
+    impl Visitor for Case {
+        type Output = bool;
+        type Err = anyhow::Error;
+        fn finish(self) -> Result<bool> {
+            Ok(self.literal && !self.upper)
+        }
+        fn visit_pre(&mut self, node: &Ast) -> Result<()> {
+            if let Ast::Literal(lit) = node {
+                self.record(lit.c);
+            }
+            Ok(())
+        }
+        fn visit_class_set_item_pre(&mut self, item: &ClassSetItem) -> Result<()> {
+            match item {
+                ClassSetItem::Literal(lit) => self.record(lit.c),
+                ClassSetItem::Range(range) => {
+                    self.record(range.start.c);
+                    self.record(range.end.c);
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+    let ast = ast::parse::Parser::new().parse(pattern)?;
+    ast::visit(&ast, Case::default())
+}
+
 pub(super) enum Matcher<'a> {
     Fixed(Box<memchr::memmem::Finder<'a>>),
-    Regex { line: Regex, buffer: Option<Regex> },
+    Regex {
+        line: Regex,
+        buffer: Option<Regex>,
+        ignore_case: bool,
+    },
 }
 impl<'a> Matcher<'a> {
     pub(super) fn new(pattern: &'a str, o: &ShellGrepOptions) -> Result<Self> {
-        if o.literal && !o.ignore_case && !o.word_regexp && !o.line_regexp {
+        let ignore_case = o.ignore_case || (o.smart_case && smart_ignore_case(pattern, o.literal)?);
+        if o.literal && !ignore_case && !o.word_regexp && !o.line_regexp {
             return Ok(Self::Fixed(Box::new(memchr::memmem::Finder::new(pattern))));
         }
         let mut expr = if o.literal {
@@ -122,7 +179,7 @@ impl<'a> Matcher<'a> {
             expr = format!(r"\A(?:{expr})\z");
         }
         let mut builder = RegexBuilder::new(&expr);
-        builder.case_insensitive(o.ignore_case);
+        builder.case_insensitive(ignore_case);
         let line = builder.build()?;
         // Absolute anchors and inline flag overrides can match an isolated line
         // even when the multiline expression cannot match the containing buffer.
@@ -143,7 +200,11 @@ impl<'a> Matcher<'a> {
                     .build()?,
             )
         };
-        Ok(Self::Regex { line, buffer })
+        Ok(Self::Regex {
+            line,
+            buffer,
+            ignore_case,
+        })
     }
     pub(super) fn matches(&self, line: &[u8]) -> bool {
         match self {
@@ -335,9 +396,12 @@ pub(in crate::fs) fn decode_utf16_lossy(
     Some(even)
 }
 
-pub(super) fn strip_eol(raw: &[u8]) -> &[u8] {
-    raw.strip_suffix(b"\n")
-        .map_or(raw, |s| s.strip_suffix(b"\r").unwrap_or(s))
+fn strip_eol(raw: &[u8], preserve_cr: bool) -> &[u8] {
+    match raw.strip_suffix(b"\n") {
+        Some(s) if preserve_cr => s,
+        Some(s) => s.strip_suffix(b"\r").unwrap_or(s),
+        None => raw,
+    }
 }
 
 pub(super) fn push_before(
@@ -394,7 +458,13 @@ pub(super) fn fast_skip_chunk(
             let end = memchr::memchr(b'\n', rest).map_or(rest.len(), |i| i + 1);
             let (raw_line, tail) = rest.split_at(end);
             cur_no += 1;
-            push_before(before, before_bytes, cur_no, strip_eol(raw_line), o)?;
+            push_before(
+                before,
+                before_bytes,
+                cur_no,
+                strip_eol(raw_line, o.preserve_cr),
+                o,
+            )?;
             rest = tail;
         }
     }
@@ -419,13 +489,8 @@ impl LineState<'_> {
     pub(super) fn on_line(&mut self, raw_line: &[u8]) -> Result<bool> {
         check_cancel(self.cancel)?;
         self.number += 1;
-        let line = strip_eol(raw_line);
-        // Keep the terminal row free of CRLF even when the regex must see CR.
-        let subject = if self.o.lf_only {
-            raw_line.strip_suffix(b"\n").unwrap_or(raw_line)
-        } else {
-            line
-        };
+        let line = strip_eol(raw_line, self.o.preserve_cr);
+        let subject = strip_eol(raw_line, self.o.lf_only);
         // A match in trailing context still affects rg's separator and
         // Select-String's display, but must not restart the context window.
         let matched = self.m.matches(subject) != self.o.invert_match;

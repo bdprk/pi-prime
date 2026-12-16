@@ -39,6 +39,34 @@ fn bom_crlf_and_regex_anchors_match_in_buffered_and_streaming_files() {
 }
 
 #[test]
+fn direct_output_preserves_cr_in_matches_and_context_across_chunks() {
+    let t = Temp::new();
+    let run = AtomicBool::new(false);
+    let o = ShellGrepOptions {
+        lf_only: true,
+        preserve_cr: true,
+        before_context: 1,
+        after_context: 1,
+        ..Default::default()
+    };
+    let m = Matcher::new("needle", &o).unwrap();
+    for prefix in [0, CHUNK_BYTES - b"\nbefore\r\n".len()] {
+        let mut bytes = vec![b'x'; prefix];
+        bytes.extend_from_slice(b"\nbefore\r\nneedle\r\nafter\n");
+        let path = t.write("mixed", bytes);
+        let result = scan(&path, "mixed", None, &o, &m, &run).unwrap();
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            ["before\r", "needle\r", "after"]
+        );
+    }
+}
+
+#[test]
 fn ripgrep_matches_cr_before_lf_without_leaking_it_into_display_rows() {
     let t = Temp::new();
     let run = AtomicBool::new(false);

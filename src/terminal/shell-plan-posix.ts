@@ -1,7 +1,7 @@
 import type { DuOptions, ShellGrepOptions, TreeQueryOptions } from "./fs-types.ts";
 import { numberArg, paths, type Platform, supported, wildcard, word } from "./shell-lexer.ts";
 import { target, type Source, type Target } from "./shell-plan.ts";
-import { and, basicRegex, combine, escaped, findExpression, glob } from "./shell-predicates.ts";
+import { and, basicRegex, combine, escaped, findExpression, fnmatchGlob, glob } from "./shell-predicates.ts";
 
 export function parseFind(
   a: string[],
@@ -169,7 +169,8 @@ export function parseGrep(
     require_utf8: true,
     binary_fallback: !rg,
     decode_bom: rg,
-    lf_only: rg,
+    // POSIX grep and rg both treat CR as data, even before LF.
+    lf_only: rg || p !== "win32",
   };
   let recurse = rg;
   let pattern: string | undefined;
@@ -177,7 +178,6 @@ export function parseGrep(
   // We only accelerate recursive grep. macOS grep prefixes even a single
   // explicit file in this mode, unless the user requests -h.
   let filename = !rg && p === "darwin" ? true : undefined;
-  let smart = false;
   let context: number | undefined;
   let positional = false;
   let basic = cmd === "grep";
@@ -250,7 +250,7 @@ export function parseGrep(
         const key = (
           { include: "include_globs", exclude: "exclude_globs", "exclude-dir": "exclude_dirs" } as const
         )[filter[1] as "include"];
-        (o[key] ??= []).push(filter[2] ?? next());
+        (o[key] ??= []).push(fnmatchGlob(filter[2] ?? next()));
         continue;
       }
       const flags = v.slice(1);
@@ -283,18 +283,19 @@ export function parseGrep(
             break;
           case "i":
             o.ignore_case = true;
-            smart = false;
+            o.smart_case = false;
             break;
           case "s":
             if (rg) {
               o.ignore_case = false;
-              smart = false;
+              o.smart_case = false;
             } else {
               o.ignore_errors = true;
             }
             break;
           case "S":
-            smart = true;
+            o.ignore_case = false;
+            o.smart_case = true;
             break;
           case "w":
             o.word_regexp = true;
@@ -317,13 +318,18 @@ export function parseGrep(
             o.binary_fallback = false;
             break;
           case "l":
+            supported(rg || p === "linux" || o.mode !== "count");
             o.mode = "files_with_matches";
             break;
           case "L":
+            supported(p === "linux" || o.mode !== "count");
             o.mode = "files_without_match";
             break;
           case "c":
-            o.mode = "count";
+            // GNU grep gives listing precedence. Defer conflicting flags
+            // to the local implementation elsewhere. rg uses the last mode.
+            supported(rg || p === "linux" || !o.mode || o.mode === "count");
+            if (rg || !o.mode) o.mode = "count";
             break;
           case "e":
             supported(pattern === undefined);
@@ -360,12 +366,14 @@ export function parseGrep(
     }
   }
   supported(recurse && (files || pattern !== undefined));
+  // An extended-mode comment can swallow rg's enclosing regex group and
+  // produce a syntax error even though the standalone pattern would compile.
+  if (rg && !o.literal && pattern?.includes("#")) supported(!/\(\?[imsRUu-]*x/.test(pattern));
   // In rg, -A and -B override their side of -C regardless of argument order.
   if (rg && context !== undefined) {
     o.before_context ??= context;
     o.after_context ??= context;
   }
-  if (smart) o.ignore_case = pattern === pattern?.toLowerCase();
   if (basic && !o.literal && pattern !== undefined) pattern = basicRegex(pattern);
   const source: Source = files
     ? { op: "tree", style: "rg-files", options: q, ...(sortPath ? { sortPath: true } : {}) }
@@ -752,11 +760,13 @@ export function parseFd(
       opts.name_regex = f;
     }
   }
-  // A trailing /** excludes descendants, leaving the directory itself visible.
-  opts.exclude_dir_globs = excludes.filter((v) => !v.endsWith("/**")).map((v) => glob(v));
-  opts.all_name_globs = excludes.filter((v) => !v.includes("/")).map((v) => glob(v, true, true));
-  opts.path_globs = excludes.filter((v) => v.includes("/")).map((v) => glob(v, true, true));
+  // fd uses ignore-style overrides. In particular, /name is rooted at the
+  // search directory and name/ should prune directories but keep regular files.
   const explicitPaths = searchPaths.length ? searchPaths : pathArgs;
+  // fd anchors path overrides to the first root, while the native walker
+  // currently applies them independently to each target.
+  supported(explicitPaths.length < 2 || !excludes.some(v => v.includes("/")));
+  if (excludes.length) opts.rg_globs = excludes.map((v) => glob("!" + v));
   // fd's full-path glob uses the spelling of the search root and native separators.
   if (full && globMode && p === "win32")
     supported(!pattern?.includes("/") && !explicitPaths.some((path) => path.includes("/")));

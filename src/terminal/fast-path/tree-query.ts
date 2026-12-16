@@ -22,6 +22,7 @@ import {
   fileRow,
   MAX_LOG_BYTES,
   measure,
+  nativeLines,
   propertySort,
   psExtension,
   windows,
@@ -255,6 +256,7 @@ function buildTreeSpill(
   expandFullName: boolean,
   logPath: string,
   maxOutputBytes: number,
+  lineEnding: string,
 ): SpillOptions {
   const dir_suffix = source.style === "fd" ? sep : "";
   const base = {
@@ -262,7 +264,7 @@ function buildTreeSpill(
     max_output_bytes: maxOutputBytes,
     max_log_bytes: MAX_LOG_BYTES,
     dir_suffix,
-    eol,
+    eol: lineEnding,
   };
   if (expandFullName || source.absolute) return { ...base, use_root_prefix: true, sep };
   if (source.style === "gci" && source.names) return { ...base, use_root_basename: true, sep };
@@ -435,7 +437,7 @@ export async function tree(
       supported(!source.attrFilter && !source.impossible && opts.entry_kind !== "ps_dirs" && !opts.all_name_globs);
     }
     if (source.impossible) continue;
-    const options = { ...o, path_prefix: t.display };
+    const options = { ...o, path_prefix: source.style === "fd" ? undefined : t.display };
     if (remainingBudget !== undefined) {
       options.skip = 0;
       options.limit = options.limit !== undefined ? Math.min(options.limit, remainingBudget) : remainingBudget;
@@ -497,7 +499,9 @@ export async function tree(
       continue;
     }
     const spillLogPath = canSpill ? join(ctx.outputDirectory, `spill-${randomUUID()}.log`) : undefined;
-    if (spillLogPath) options.spill = buildTreeSpill(source, t, expandFullName, spillLogPath, maxOutputBytes);
+    if (spillLogPath) {
+      options.spill = buildTreeSpill(source, t, expandFullName, spillLogPath, maxOutputBytes, nativeLines(plan) ? "\n" : eol);
+    }
     let result;
     try {
       result = await ctx.fs().treeQuery(t.path, options, ctx.signal);

@@ -713,6 +713,13 @@ pub fn shell_grep(
     );
     check_cancel(cancel)?;
     let matcher = Matcher::new(pattern, o)?;
+    let ignore_case = matches!(
+        &matcher,
+        Matcher::Regex {
+            ignore_case: true,
+            ..
+        }
+    );
     let root = fs::canonicalize(path)?;
     let dir = root.is_dir();
     let includes = Excludes::new(&o.include_globs)?;
@@ -757,7 +764,7 @@ pub fn shell_grep(
         && !o.reject_links;
 
     if trigram_eligible && (!o.require_git || root_in_git) {
-        let plan = trigram::plan_query(pattern, o.literal, o.ignore_case);
+        let plan = trigram::plan_query(pattern, o.literal, ignore_case);
         if let Some((entries, backend)) = manager.warm_candidates_or_start(
             &root,
             path,
@@ -808,8 +815,7 @@ pub fn shell_grep(
     } else {
         None
     };
-    let warm_plan =
-        trigram_eligible.then(|| trigram::plan_query(pattern, o.literal, o.ignore_case));
+    let warm_plan = trigram_eligible.then(|| trigram::plan_query(pattern, o.literal, ignore_case));
     FusedGrep {
         rg_globs,
         saw_candidate: AtomicBool::new(false),

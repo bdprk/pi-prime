@@ -72,6 +72,7 @@ export class FsRuntime {
   private closed?: Promise<void>;
   private startupTimer?: NodeJS.Timeout;
   private ready = false;
+  private grepOptions: string[] = [];
   private stopped = false;
   private failure?: FsBridgeError;
   private nextId = 0;
@@ -98,6 +99,7 @@ export class FsRuntime {
         if (msg.event === "ready") {
           if (this.ready || this.stopped) return;
           clearTimeout(this.startupTimer);
+          this.grepOptions = msg.grepOptions ?? [];
           this.shellCulture = msg.shellCulture;
           if (process.platform === "win32" && this.shellCulture) {
             this.shellCulture.formatLocale ??= this.shellCulture.uiLocale;
@@ -177,7 +179,19 @@ export class FsRuntime {
         reject(signal!.reason);
       };
       const req: Pending = {
-        send: () => this.send({ id, ...op }),
+        send: () => {
+          // An externally supplied helper can silently ignore unknown fields.
+          // Decline only searches that need these options, like any unsupported plan.
+          if (op.op === "shell_grep") {
+            for (const flag of ["smart_case", "preserve_cr"] as const) {
+              if (op[flag] && !this.grepOptions.includes(flag)) {
+                req.reject(new Error("Native helper lacks support for " + flag));
+                return;
+              }
+            }
+          }
+          this.send({ id, ...op });
+        },
         resolve: (result) => {
           cleanup();
           resolve(result as T);

@@ -7,9 +7,9 @@ import { wallSeconds, type TerminalOutput } from "./runtime.ts";
 import { supported } from "./shell-lexer.ts";
 import { planFastPath, type ShellPlan } from "./shell-plan.ts";
 import type { Row } from "./shell-render.ts";
-import { customIgnores, expandsInBash, MAX_LOG_BYTES, windows, type Context } from "./fast-path/eval.ts";
+import { customIgnores, expandsInBash, MAX_LOG_BYTES, nativeLines, windows, type Context } from "./fast-path/eval.ts";
 import { outputRows } from "./fast-path/output.ts";
-import { disk, grepRows } from "./fast-path/sources.ts";
+import { disk, grepRows, strings } from "./fast-path/sources.ts";
 import { tree } from "./fast-path/tree-query.ts";
 
 export { planFastPath } from "./shell-plan.ts";
@@ -90,6 +90,7 @@ export async function tryExecuteFastPath(
     }
     ctx.signal?.throwIfAborted();
     const maxOutputBytes = Math.min(MAX_OUTPUT_BYTES, (ctx.maxTokens ?? 8000) * 4);
+    const native = nativeLines(plan);
     const stages = [...plan.stages];
     let rows: Row[],
       code = 0,
@@ -126,11 +127,18 @@ export async function tryExecuteFastPath(
       }
     } else if (plan.source.op === "du") rows = await disk(plan, plan.source, ctx);
     else {
+      // Unix pipes pass CR through to grep, sort, etc. PowerShell consumes
+      // lines, and Git for Windows grep converts CRLF to LF itself.
+      if (plan.source.style !== "sls" && (!windows || (native && plan.source.style === "rg"))) {
+        plan.source.options.preserve_cr = true;
+      }
       const result = await grepRows(plan, plan.source, plan.targets, ctx, stages, true);
       rows = result.rows;
       code = result.code;
     }
-    const result = await outputRows(rows, stages, member, plan, ctx);
+    const result = native
+      ? { text: rows.length ? strings(rows).join("\n") + "\n" : "", code: 0 }
+      : await outputRows(rows, stages, member, plan, ctx);
     let diagnostic = "";
     if ((plan.source.style === "where" || plan.source.style === "dir") && code === 1 && !plan.silent)
       diagnostic = await noMatchMessage(plan.source.style, plan.cwd, ctx.signal);

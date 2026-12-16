@@ -323,10 +323,13 @@ fn dispatch_requests(
 }
 
 pub fn run_bridge() -> Result<()> {
+    let grep_options = ["smart_case", "preserve_cr"];
     #[cfg(windows)]
-    emit(json!({"event":"ready", "shellCulture":platform::shell_culture()}));
+    emit(
+        json!({"event":"ready", "grepOptions":grep_options, "shellCulture":platform::shell_culture()}),
+    );
     #[cfg(not(windows))]
-    emit(json!({"event":"ready"}));
+    emit(json!({"event":"ready", "grepOptions":grep_options}));
     let manager = WorkspaceManager::new()?;
     let disk = DiskPools::new()?;
     let active = Mutex::new(HashMap::<u64, Arc<AtomicBool>>::new());

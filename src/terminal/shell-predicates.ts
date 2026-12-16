@@ -19,6 +19,28 @@ export const glob = (pattern: string, case_sensitive = true, negate = false): Gl
   case_sensitive,
   negate,
 });
+// find and grep use fnmatch. After shell quoting, braces are literal there
+// but introduce alternatives in globset. Leave character classes intact.
+export function fnmatchGlob(pattern: string): string {
+  if (!/[{}]/.test(pattern)) return pattern;
+  supported(!pattern.includes("\\"));
+  let result = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i]!;
+    if (c !== "[") {
+      result += c === "{" || c === "}" ? `[${c}]` : c;
+      continue;
+    }
+    let start = i + 1;
+    if (pattern[start] === "!" || pattern[start] === "^") start++;
+    if (pattern[start] === "]") start++; // literal first member, as in []{}]
+    const end = pattern.indexOf("]", start);
+    supported(end >= 0 && !pattern.slice(start, end).includes("["));
+    result += pattern.slice(i, end + 1);
+    i = end;
+  }
+  return result;
+}
 const text = (field: string, filter: GlobFilter, regex = false, exact?: string): Predicate =>
   exact !== undefined ? { op: "text", field, filter, regex, exact } : { op: "text", field, filter, regex };
 const negate = (term: Predicate): Predicate => ({ op: "not", term });
@@ -470,7 +492,7 @@ export function findExpression(raw: string[], platform: Platform, now = Date.now
       const re = field[2] === "regex";
       return text(
         field[2] === "name" ? "name" : "shell_path",
-        glob(re ? "^(?:" + basicRegex(pat, "|(){}") + ")$" : pat, !field[1]),
+        glob(re ? "^(?:" + basicRegex(pat, "|(){}") + ")$" : fnmatchGlob(pat), !field[1]),
         re,
       );
     }

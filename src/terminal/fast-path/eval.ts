@@ -21,6 +21,12 @@ export const windows = process.platform === "win32";
 export const eol = windows ? "\r\n" : "\n";
 export const MAX_LOG_BYTES = 16 * 1024 * 1024;
 
+// Direct native tools write LF even on Windows. A PowerShell stage takes
+// ownership of formatting, including the line endings, when it consumes rows.
+export function nativeLines(plan: ShellPlan): boolean {
+  return !plan.member && !plan.stages.length && ["rg", "rg-files", "fd", "grep"].includes(plan.source.style);
+}
+
 function onPath(name: string, cwd: string): boolean {
   const env = process.env.PATH ?? "";
   return env.split(delimiter).some((d) => {
