@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -94,20 +95,46 @@ test("live Node reports keep independent totals, causes and suite counts", async
   const captured = Array.from({ length: 12 }, (_, i) => `ok ${i + 1} - captured by failing parser, row ${i}`);
   await writeFile(join(cwd, "captured.test.mjs"), script(14) + `
     test("unexpected child output", () => {
-      console.error("noise".repeat(700));
-      console.error(${JSON.stringify(captured.join("\n"))});
-      console.error("noise".repeat(700));
+      const noise = "noise".repeat(700);
+      console.error([noise, ${JSON.stringify(captured.join("\n"))}, noise].join("\\n"));
       throw new Error("invalid record");
     });
   `);
+  const checkCaptured = (raw: string, view: { summary: string; text: string }) => {
+    // A stderr write can split a run, leaving real passes below the minimum
+    // run length. Account for every such row before any budget truncation.
+    const wide = foldTerminalOutput(raw, "test", budget);
+    assert.ok(wide && !wide.truncated);
+    const count = (summary: string) => Number(/^Folded (\d+) passing tests;/.exec(summary)?.[1]);
+    const remaining = wide.text.split("\n").filter(line => /^(?:✔|ok \d+ -) round trip through/.test(line));
+    assert.equal(count(wide.summary) + remaining.length, 14);
+    assert.equal(count(view.summary), count(wide.summary));
+    for (const text of [raw, wide.text, view.text]) {
+      assert.deepEqual(text.split("\n").filter(s => s.includes("captured by failing parser")), captured);
+      assert.match(text, /^[ℹ#] fail 1$/m);
+      assert.match(text, /invalid record/);
+    }
+  };
+  await t.test("replay real stderr at every TAP line boundary", () => {
+    const ref = spawnSync(process.execPath, ["--test", "--test-reporter=tap", `${isolation}=none`, "captured.test.mjs"],
+      { cwd, encoding: "utf8", windowsHide: true, timeout: 10_000 });
+    assert.equal(ref.status, 1, ref.stderr);
+    assert.match(ref.stdout, /^# pass 14$/m);
+    assert.ok(plainText(ref.stderr).includes(captured.join("\n")));
+    const lines = plainText(ref.stdout).trimEnd().split("\n");
+    for (let i = 0; i <= lines.length; i++) {
+      const raw = [...lines.slice(0, i), plainText(ref.stderr).trimEnd(), ...lines.slice(i)].join("\n");
+      const view = foldTerminalOutput(raw, "test", 2048);
+      assert.ok(view && Buffer.byteLength(view.text) <= 2048, `stderr after line ${i}`);
+      checkCaptured(raw, view);
+      if (i === 0 || i === 1 || i === lines.length) assert.match(view.summary, /^Folded 14 passing tests;/);
+    }
+  });
   for (const format of ["spec", "tap"]) {
     const prefix = `node --test --test-reporter=${format} `;
     await t.test(`${format} retains captured records between noisy stderr lines`, async () => {
       const { raw, view } = await run(`${prefix}${format === "tap" ? isolation + "=none " : ""}captured.test.mjs`, 512, 1);
-      assert.match(view.summary, /^Folded 14 passing tests; preserved failure diagnostics/);
-      for (const text of [raw, view.text]) {
-        assert.deepEqual(text.split("\n").filter(s => s.includes("captured by failing parser")), captured);
-      }
+      checkCaptured(raw, view);
     });
     await t.test(`${format} followed by a second, successful run`, async () => {
       const { raw, view } = await run(`${prefix}alpha.test.mjs; ${prefix}beta.test.mjs`, 1024, 0);

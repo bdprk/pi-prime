@@ -1519,9 +1519,13 @@ function checkNodeReport(
 
 function parseTestSpans(lines: string[]) {
   let hasJestSummary = false, pytestEnd = -1;
+  let tapVersion = false, tapSuites = false, tapFailed = false;
   for (const [i, line] of lines.entries()) {
     if (JEST_VITEST_SUMMARY_RE.test(line.trim())) hasJestSummary = true;
     if (PYTEST_SUMMARY_RE.test(line)) pytestEnd = i;
+    if (/^TAP version \d+$/.test(line)) tapVersion = true;
+    if (/^# suites \d+$/.test(line)) tapSuites = true;
+    if (/^# fail [1-9]\d*$/.test(line)) tapFailed = true;
   }
   const spans: TestSpan[] = [];
   let reportStart = 0, tapHeader = -1;
@@ -1659,6 +1663,14 @@ function parseTestSpans(lines: string[]) {
         }
       }
       if (safeYaml) {
+        // Node attaches metadata to its own results. When stdout and stderr
+        // share a terminal, a bare "ok" can arrive anywhere, even after the
+        // totals. Never fold it into a Node run solely because of its position.
+        if (tapVersion && tapSuites && next === okIdx + 1) {
+          spans.push({ kind: tapFailed ? "failure" : "other", start: i, end: next, count: 0 });
+          i = next;
+          continue;
+        }
         const count = suite ? 0 : 1;
         spans.push({ kind: "pass", start: i, end: next, count });
         i = next;
