@@ -1,275 +1,224 @@
 # pi-prime (π′)
 
-[English](../README.md) · **简体中文**
+[English](https://github.com/l1ngzi/pi-prime/blob/main/README.md)
 
-**用 Rust 和 TypeScript 增强 [Pi](https://pi.dev) 的核心能力，支持独立代码审核，零运行时 npm 依赖。**
-
-同模型 **70.6% 通过率**（原生 Pi 为 61.3%，22 家排第 1，每题成本比 Claude Code 低 41%）· 三平台公开 CI 对 Claude Code **29/29**、对 Codex CLI **20/21**。
+pi-prime 是一键安装的 [Pi](https://pi.dev) 扩展，提供零依赖、低侵入的 Coding Agent 底座核心升级，并允许您以此为基础个性化您自己的 Agent。
 
 ```bash
 pi install npm:pi-prime
 ```
 
-<p align="left">
-  <img alt="pi-prime (π′) 铅字封面" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/pi-prime-masthead.jpg" width="680">
-</p>
-
-> **设计理念**　日常工作在一个会话里完成。你或主代理需要[独立审核](#独立审核)时，审核官才会介入，检查代码并把发现带回原会话。
-
----
-
-## 同模型端到端基准（Frontier Harness v1.1）
-
-在 **[Frontier Harness v1.1](https://frontierharness.org)**（`62` 道终端工程题 × `4` 次运行 = `248` 次评估，同一基座模型 `deepseek-flash`，`thinking: max`）上，纯底座无外挂的 `pi-prime` 取得 **70.6%** 通过率（`175/248`，比原生 Pi **+9.3 pp**）、全榜**最低单题解决成本（`$0.169`，比 Claude Code 低 41%）**、**99.2%** Prompt Cache 命中率（第 1）与 **71% 超时降幅**（`7` vs `24`）。
-
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/frontier-harness-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/frontier-harness-light.png">
-    <img alt="Frontier Harness v1.1 基准对比：pi-prime 对比 21 个官方 harness" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/frontier-harness-light.png" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/film-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/film-zh-light.png">
+    <img alt="THE BEST YOU CAN GET. Until you build your own." src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/film-zh-light.png">
   </picture>
 </p>
 
-<details>
-<summary>完整榜单数据与评测口径说明</summary>
-
-| Harness | 通过率 (`n=248`) | 单次成本 | 单题解决成本 | 超时数 |
-|---|---:|---:|---:|---:|
-| **`pi-prime`** | **70.6%** (175/248)<sup>1</sup> | $0.119 | **$0.169** | **7** |
-| ZCode *（官方第 1）* | 69.0% (171/248) | $0.153 | $0.222 | 16 |
-| Claude Code *（官方第 2）* | 68.1% (169/248) | $0.194 | $0.285 | 23 |
-| Codex CLI *（官方第 3）* | 67.3% (167/248) | $0.160 | $0.237 | 14 |
-| Pi *（原生，官方第 14）* | 61.3% (152/248) | $0.129 | $0.210 | 24 |
-| OpenCode *（官方第 15，单次最省）* | 61.3% (152/248) | **$0.108** | $0.177 | 17 |
-
-- **评测集与模型**：`frontier-harness-eval@v1.1.0`（45 道 TB-2.1 + 17 道 TB-4，每题 4 次 = 248 trials），`deepseek-flash`（`thinking: max`），关闭联网与桌面工具（`web_tools: false`、`computer_use: false`）。
-- **分项与缓存**：TB-2.1 **87.2%**（`157/180` vs 原生 Pi `77.2%`），TB-4 **26.5%**（`18/68` vs `19.1%`），Prompt Cache 命中率 **99.2%**（22 家第 1）。
-- **统一计价**：全部按 Frontier Harness 公开费率（非命中 `$0.30/M`、缓存命中 `$0.007/M`、输出 `$1.20/M`）与 2026 年 11 月官方 21 家榜单快照同口径重算。
-- **保守计分（<sup>1</sup>）**：含 2 次 Modal 沙盒 OOM 按 `0` 分计（剔除后为 **71.1%**，`175/246`）。本轮在更名前以 `better-pi` 跑于 Pi 1.5.2（官方快照原生 Pi 为 1.4.0）。
-
-</details>
-
----
-
-## 三平台公开 CI 同台实测（vs. Claude Code & Codex CLI）
-
-在 GitHub Actions 公开标准机器（`windows-latest`、`ubuntu-latest`、`macos-latest`）上基于 `microsoft/vscode`（`22401` 个跟踪文件），直接安装三家未修改的 npm 正式发布版，在统一本地 0.2 ms mock LLM 闭环中以竞品最快免审批/免沙盒模式实测（5 轮热运行中位数，全程 0 报错）。
-
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/harness-compare-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/harness-compare-light.png">
-    <img alt="pi-prime 对比 Claude Code 与 Codex CLI 三平台公开 GitHub Actions 实测" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/harness-compare-light.png" width="100%">
+    <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/introduce-yourself-still.png">
+    <img alt="介绍" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/introduce-yourself.webp">
   </picture>
 </p>
 
-| 对照对象 | 三平台公开 CI 成绩 | 核心亮点 | 公开实锤 |
-|---|---|---|---|
-| **Claude Code** `2.1.337` | **29/29 全胜不败** | 对比原生 `Grep` 最高 **37.3×**、原生 `Glob` 最高 **25.0×**，`\r` 进度噪声少 **30×** | [Run 48348955690](https://github.com/l1ngzi/pi-prime/actions/runs/48348955690) |
-| **Codex CLI** `0.175.0` | **20/21 更快** | Windows 最高 **91.5×** / macOS **13.8×** / Linux **11.5×**，`\r` 噪声少 **136×** *（macOS `du` 为 `0.9×`，139 vs 130 ms，Codex 略快）* | [Run 48348955690](https://github.com/l1ngzi/pi-prime/actions/runs/48348955690) |
-| **原生系统 Shell**（`pwsh` / `bash`） | **26/26 全部更快** | Windows 最高 **219×** / Linux **79.3×** / macOS **42.9×** · 退出码与输出行数 100% 一致 · `1.8 ms` TUI 实时脱敏（0 泄漏） | [Run 48332582230](https://github.com/l1ngzi/pi-prime/actions/runs/48332582230) |
+## FrontierHarness Arena Lite
 
-<details>
-<summary>测试方法与公开流水线说明</summary>
+在与 Claude Code、Codex CLI、Antigravity CLI、OpenCode、原生 Pi、ZCode 等 [22 组官方基线](https://arena.frontierharness.org/)的比较中，pi-prime 用**最低的成本**、**最快的速度**，取得了**最高的通过率——[92%](https://arena.frontierharness.org/review/#run-70)**。官方基线中，OpenCode v2 以 **89%** 的通过率居首。
 
-- **三家同台流水线**（[`.github/workflows/benchmark-harnesses.yml`](../.github/workflows/benchmark-harnesses.yml)）：现场从 npm 安装 `pi-prime@0.1.20`、`@openai/codex@0.175.0`（`--dangerously-bypass-approvals-and-sandbox`）与 `@anthropic-ai/claude-code@2.1.337`（`--dangerously-skip-permissions --tools Bash,Grep,Glob`）。每项任务单独起干净会话（1 次预热 + 5 次计时），对称测量 `tool_call → tool_result` 真实耗时。
-- **`5000` 次 `\r` 进度条噪声（原始输出 270 KB）**：`pi-prime` 折叠后仅向模型回传 **75 B**（约 19 tokens）；Claude Code 撑爆输出上限写盘 265 KB 并回传 **2235–2263 B**；Codex CLI 回传 **10213 B** 原始 `\r` 刷新并触发 67733-token 截断警告。
-- **Shell 透明快路径流水线**（[`.github/workflows/benchmark.yml`](../.github/workflows/benchmark.yml)）：同命令对比原生 `pwsh` / `bash` / `grep` / `find` / `du` / `rg`，校验完整溢出日志的行数与退出码一致性，并实测 TUI 脱敏耗时（49 KB / 200 API Key + 200 JWT 耗时 `1.78–2.46 ms`，0 泄漏）。
-
-</details>
-
----
-
-## pi-prime 提供的能力
-
-| 层级 | 真实任务里的直接收益 |
-|---|---|
-| **[独立审核](#独立审核)** | 用 `/review` 检查待提交的改动，也可指定提交或版本范围。审核官可以在临时 Git 副本中实测，返回附带文件和行号的报告。 |
-| **原生持久终端** | Rust ConPTY / PTY 会话跨 `/reload` 保留。常用搜索、目录查询和简单命令走原生快路径，Windows 还可利用 `$MFT` 和 USN 索引。终端自动折叠重复输出，保留完整日志，检查失败时可附带报错附近的源码。 |
-| **无损严格文件 I/O** | 精确编辑保留混合换行符与 UTF-8 BOM。用 `atLine` 区分重复文本，用 `through` 替换读过的整段内容，批量编辑失败时用 `retry` 单独补正出错的那一项。 |
-| **自适应 Code Mode 与 Tool Search** | 无缝接管内置扩展：GPT 系自动走 `codemode: only`，其他模型保留直调工具，默认 12 秒前台等待超预算自动转后台并交回可续取 `job_id` 句柄，附带 QuickJS 源码行号诊断与嵌套调用恢复日志。 |
-| **精简压缩与会话回查** | 交接摘要保留目标、决定和下一步。`session_recall` 可在当前分支找回已保存的用户约束和原文段落，也能按工具名或执行结果筛选回执。 |
-| **Provider 与 Prompt Cache 可靠性** | 注入 cgroup 感知的 CPU/内存提示；修复 OpenRouter Claude inline tools 与临时 `402` 重试；与 Pi 内置 `google-ai-ultra` 登录完全兼容；API Key 版 Gemini Interactions 跨 `tool_search`、对话中 `system_input`、`/resume` 与断流重连全程保前缀缓存。 |
-| **TUI 体验与实时视觉脱敏** | 升级 `/model`（`Ctrl+L`）支持全局搜索、Pi `rank`/`label` 排序展示、收藏、拖拽排序与按模型持久化 thinking level，底栏实时 `≈ tok/s`；渲染层自动遮蔽密钥/JWT/私钥/凭据，绝不改动模型输入与落盘日志。 |
-
-<details>
-<summary>编辑长代码块和修正失败的批量编辑</summary>
-
-用 `read` 读过整段内容后，`edit` 可以用 `oldText` 指定准确的开头，用 `through` 指定准确的结尾，替换范围包含首尾两段。开头在文件中必须唯一，结尾在开头之后必须唯一。此时省略 `atLine`。例如读完一整节配置后，可以这样删除它。
-
-```js
-await tools.edit({ path: "config.ini", edits: [{ oldText: "[legacy]\n", through: "# end legacy\n", newText: "" }] })
-```
-
-pi-prime 在内存中保留有限数量的近期读取指纹。只有 Pi 在插件处理后成功交付原始文本和结构化结果，才会记录已读范围。漏读、原文有变化、切换会话分支或压缩后，按提示重读相应范围即可。短文本仍可直接精确替换，无需事先读取。
-
-开启 `forEdit: true` 后，`read` 返回 `{ atLine, oldText }`，不含分页提示。下面的代码只替换第 80 到 199 行里的 `legacyApi`，其他位置的同名文本保持不变。
-
-```js
-const path = "src/example.ts"
-const block = await tools.read({ path, offset: 80, limit: 120, forEdit: true })
-await tools.edit({ path, edits: [{ ...block, newText: block.oldText.replaceAll("legacyApi", "modernApi") }] })
-```
-
-`limit` 表示最多读取的行数，遇到文件末尾就停止。选区超过读取上限或无法按 UTF-8 无损解码时，调用会报错。读写使用同一路径。除非选区以空行结尾，`forEdit` 会把最后一个换行留在文件里。要核对文件末尾的换行，用不带 `limit` 的普通读取。`edit` 写入前会再次核对指定位置的原文。
-
-如果省略 `atLine` 且 `oldText` 命中多处，整批编辑都会取消。错误消息最多给出五个可复用的候选块，每行一个 JSON 对象。例如，两个配置段的超时值相同时，可能会看到下面两个候选。
-
-```jsonl
-{"atLine":1,"oldText":"[download]\ntimeout = 30"}
-{"atLine":3,"oldText":"[login]\ntimeout = 30"}
-```
-
-要改登录超时，选第二块，在 `newText` 里保留 `[login]`。如果重试前两个配置段互换了位置，标题校验会阻止这次写入。`edit` 在前后各两行内寻找能区分目标的最短上下文。没有列出目标或仍有歧义时，先用 `read` 查看附近原文。
-
-批量编辑中某一项匹配失败时，错误消息可附带这一项的重试 ID。假如原来的 `oldText` 是完整一行 `timeout = 30`，核实要改的正是第 4 行后，只需传回 ID 和要修正的行号。
-
-```js
-await tools.edit({ path: "config.ini", retry: { id, atLine: 4 } })
-```
-
-传入 `atLine` 或 `through` 就能切换定位方式，其余省略的字段保留原值。如果新的 `oldText` 已经包含上次的结尾，整行替换可指定 `atLine`，要继续匹配后面的结尾就再次指定 `through`，也可以重新提交整批编辑。工具会把整批编辑重新交给权限插件检查，再逐项精确匹配。换了文件或文件内容有变化时拒绝重试。ID 仅在当前会话分支内有效，用一次就失效。内存中最多保留 8 批，每批最多 256 KiB，压缩上下文时清空。没有 ID 时请重新提交整批编辑。
-
-文件工具校验 UTF-8，检查 UTF-16、NUL 字节和 Windows 保留名，支持图片 `autoResize`。分页读取会提示续读位置，编辑失败时可提示重复或近似匹配。
-
-</details>
-
-<details>
-<summary>检查失败时附带报错附近的源码</summary>
-
-构建、类型检查或测试失败时，`exec_command` 和最后一次 `write_stdin` 轮询可以附带最多 3 段源码，共计不超过 4 KiB。支持纯文本 TypeScript 诊断、JS 调用栈、Rust 测试 panic 和只显示一行源码的 Rust 编译错误。摘录取自当前文件，编译器打印的源码行必须仍与文件相符。展开终端卡片即可查看。
-
-包脚本的相对路径按最近的 `package.json` 定位。Cargo 则会检查 crate 和工作区的根目录。遇到多个同名候选文件或无法确定起点的命令时，跳过相对路径，仍可摘录项目内的绝对路径。Rust 警告不占摘录名额。
-
-每段摘录都通过 Pi 的嵌套 `read` 获取，沿用已有权限检查。自动摘录不计入 `through` 编辑所需的读取范围。只读取项目内的普通源码文件。交互式终端、中断的命令、已截断的输出和只请求状态时都会跳过。Code Mode 把摘录单独放在 `source_context` 中，命令的 `output`、退出码和日志保持原样。
-
-</details>
-
-<details>
-<summary>查看六项升级总览分享海报（4:5 英文版画海报）</summary>
+### 每次通过，耗时比其余最佳 (ZCode) 少 59%
 
 <p align="center">
-  <img alt="pi-prime 70.6% 通过率与六项核心升级总览海报" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/pi-prime-upgrades-poster.png" width="520">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/score-portrait-zh-dark.png">
+    <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/score-portrait-zh-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/score-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/score-zh-light.png">
+    <img alt="FrontierHarness Arena Lite。pi-prime 通过率为 92%，平均每次通过耗时 6 分 50 秒。22 组基线中，最快的 ZCode 用时 16 分 45 秒，OpenCode v2 通过率最高，为 89%。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/score-zh-light.png">
+  </picture>
 </p>
 
-</details>
+### 每次通过，成本比其余最佳 (OpenCode v1) 低 12%
 
----
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/cost-portrait-zh-dark.png">
+    <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/cost-portrait-zh-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/cost-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/cost-zh-light.png">
+    <img alt="通过率与每次通过成本。pi-prime 的成绩为 92%、4.02 美分。基线前沿依次为 OpenCode v1（80%、4.56 美分）、ZCode（88%、4.95 美分）和 OpenCode v2（89%、5.63 美分）。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/cost-zh-light.png">
+  </picture>
+</p>
 
-## 独立审核
+> \* DeepSeek-V4.1-Flash-1017
 
-运行 `/review` 检查已暂存、未暂存和未跟踪的改动是否引入回归。工作区干净时请指定目标，例如 `/review 检查最近一次提交有没有破坏分页逻辑`。主代理也可调用 `review({ intent })`。
-
-<details>
-<summary>审核范围、模型选择和会话保存</summary>
-
-一名独立审核官接收审核目的和仓库概况，不继承主线程聊天记录。它可以在临时 Git 副本里查历史、写复现脚本、运行测试。主线程收到附带文件位置的报告，自行查证并按用户授权处理。单独请求审核不会授权修复。交互审核期间按 Esc 或输入 `/review cancel` 可取消。原工作区在审核期间发生变化时需要重新审核。
-
-- 默认沿用当前模型和思考等级。设置 `PI_PRIME_REVIEW_MODEL=provider/model:level` 对两个入口均生效，也可以用 `/review --model=provider/model:level 审核目的` 单次指定。虚拟模型路由、传输和重试沿用 Pi 的设置。
-- 默认关闭 MCP。`PI_PRIME_REVIEW_MCP` 接受 Pi 全局 `mcp.json` 中的服务名或精确的 `服务名/工具名`，多个条目用英文逗号分隔。只填服务名会放行该服务公开的全部工具。全局配置通过工具名或通配符隐藏的工具仍然不可用。
-- 指定的对比分支或标签在审核期间移动时，需要重新审核。其他引用发生变化时，报告会附上变动前后的 Git 对象 ID。
-- 准备副本时，审核官可以先根据仓库概况思考，所有工具都要等副本校验通过后才能执行。若副本准备失败，首轮模型请求仍可能产生用量。若只启用 HTTP MCP 服务，Pi 会在后台连接，工具可能在首轮请求后才出现。若包含 stdio 服务，Pi 会等副本校验通过再启动 MCP 和审核。
-- 长审核使用审核模型和 Pi 原生自动压缩。每次审核的 JSONL 记录单独保存在主会话目录下的 `reviews/<主会话 ID>/`，可能包含源码和命令输出。请把会话文件放在仓库外，或让 Git 忽略它们。若 Git 能看到主会话或审核会话文件，审核会在首次调用模型前停止。使用 `--no-session` 时审核会话也只保存在内存中。
-- 请使用可信的仓库和模型服务。副本借用原仓库的 Git 对象，工作文件、暂存区和引用各自独立。审核期间请保持原仓库可用。**Shell 仍然拥有当前用户的系统权限**。被 Git 忽略的依赖可能缺失，链接、已填充的子模块及特殊 Git 配置可能导致副本准备失败。
-
-</details>
-
-## 安装与配置
-
-- **Pi 支持范围**　仅测试并支持最新稳定版 Pi。本次发布针对 `@earendil-works/pi-coding-agent` `1.10.0`，可用 `pi update --self` 更新 Pi。
-- **环境要求**　Node.js `>=22.19.0` · Windows 需 PowerShell 7（`pwsh`），Linux/macOS 需 `bash`。Rust/Cargo 可选，6 个平台的预编译产物自带 `SHA256SUMS.txt` 校验。
-- **不改配置临时试用**　`pi -e npm:pi-prime` · **固定版本标签**　`pi install git:github.com/l1ngzi/pi-prime@v0.1.32`。
-- **消除内置扩展替换提示**：在 `pi config` 的 **Built-in** 中关闭 `codemode` 和 `tool-search`（或在 `~/.pi/agent/settings.json` 的 `extensions` 中加入 `"-builtin:codemode", "-builtin:tool-search"`）。
+## 核心特性
 
 <details>
-<summary>精简压缩配置（`~/.pi/agent/pi-prime-compact.json`）</summary>
+<summary><strong>持久化 Rust 终端与高速文件系统</strong> — 跨 <code>/reload</code> 不掉线，高频搜索与列目录最高快 91.5×</summary>
 
-压缩触发阈值沿用 Pi 默认设置，默认使用当前会话模型与 `medium` 思考级别。如需指定专用压缩模型：
+**持久化 Rust 终端**：常驻 Rust 守护进程接管跨平台 PTY / ConPTY 会话，`/reload` 后开发服务器、交互会话与完整日志不丢失，用 `/terminal` 随时接回。
 
-```json
-{
-  "provider": "openai",
-  "model": "gpt-6.2-sol",
-  "thinking": "medium"
-}
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/persistent-terminal-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/persistent-terminal-zh-light.png">
+    <img alt="持久化 Rust 终端示意图：Pi 执行 /reload 重载时，底层 Rust 守护进程与 PTY / ConPTY 会话持续运行不中断，重载后可通过 /terminal 无缝接回。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/persistent-terminal-zh-light.png">
+  </picture>
+</p>
+
+**高速文件系统**：常用搜索、目录枚举与简单命令透明走原生 Rust 快路径（Windows 支持 NTFS MFT / USN 与非提权并行查询），免去反复拉起 Shell。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-zh-light.png">
+    <img alt="高速文件系统对比图：在 microsoft/vscode 仓库（22401 个文件）的 5 次热运行中位耗时对比。Windows 列出全部文件 66.98 ms 对比 Codex CLI 6126.02 ms（91.5×）；Windows 精准搜索 17.47 ms 对比 Codex CLI 759.09 ms（43.5×）；macOS 递归 grep 267.30 ms 对比 Codex CLI 3572.14 ms（13.4×）；Linux 精准搜索 7.68 ms 对比 Claude Code 102.33 ms（13.3×）。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-zh-light.png">
+  </picture>
+</p>
+
+[查看高速文件系统完整专项评测明细 →](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.zh-CN.md)
+
+</details>
+
+<details>
+<summary><strong>Smart Fold</strong> — 折叠冗余测试与刷屏日志，1000 条测试从约 10700 token 压到不到 300</summary>
+
+面向模型自动折叠大批量通过的测试、重复轮询帧和进度条刷屏，把真正的报错留在视野正中；完整原始日志仍留在磁盘上，TUI 中按 `Ctrl+O` 可随时展开原文。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/smart-fold-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/smart-fold-zh-light.png">
+    <img alt="Smart Fold 示意图：1000 个测试中仅有第 500 项失败时，原始约 10700 token 的日志被折成 3 行，仅向模型发送约 266 token，节省 97%。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/smart-fold-zh-light.png">
+  </picture>
+</p>
+
+- **测试、轮询与进度条去噪**：重复通过记录和轮询输出自动折叠；5000 次进度条刷新仅回传 **75 B**（Claude Code 2235–2263 B，Codex CLI 10213 B）。
+- **报错自带源码**：构建、类型检查或测试失败时直接附带出错位置附近的真实源码，省掉一轮读文件。
+
+</details>
+
+<details>
+<summary><strong>Smart Edit</strong> — 联动 Smart Read，支持行号锚点、首尾范围替换与单步重试</summary>
+
+`read` 与 `edit` 在同一会话分支里共享已读记录与行号定位：先按需读出干净片段，再以极低输出 token 精准改写长代码块，避免同名误改或整批重发。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/smart-edit-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/smart-edit-zh-light.png">
+    <img alt="Smart Edit 联动示意图：左侧 Smart Read 通过 forEdit 返回无分页噪音的 atLine 和 oldText 并记录读取指纹；右侧 Smart Edit 基于读取结果提供 atLine 按行锁定、through 首尾锚点替换长块与 retry 单步修正。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/smart-edit-zh-light.png">
+  </picture>
+</p>
+
+- **Smart Read 标记读取**：`forEdit: true` 直接返回干净的 `{ atLine, oldText }` 块，同时记录已读范围指纹并校验 UTF-8 与路径边界。
+- **Smart Edit 精准写入**：同名文本用 `atLine` 锁行，已读长代码块用 `oldText` + `through` 替换免复述全文；遇歧义返回最短区分候选块，批量编辑单条失败时只传 `retry` ID 与修正行号即可复核落盘。
+
+</details>
+
+<details>
+<summary><strong>Compact &amp; Recall</strong> — 结构化交接与编号约束继承，压缩后仍可按需找回原话</summary>
+
+普通压缩是一次性的有损总结，多轮之后往往丢掉早先的硬要求和细节。`pi-prime` 把压缩做成结构化交接、独立约束记忆与按需回溯三层联动，长任务越跑越稳。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/compact-recall-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/compact-recall-zh-light.png">
+    <img alt="Compact & Recall 示意图：长会话分支压缩为结构化 summary 与编号继承的 remember/forget 约束；压缩后自动激活 session_recall，可随时按关键词或角色从原分支找回精确原话。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/compact-recall-zh-light.png">
+  </picture>
+</p>
+
+- **约束不随压缩漂移**：通过结构化 `summary` + `remember / forget` 维护带编号的用户规则，跨多轮压缩自动继承，只有你明确推翻时才会移除。
+- **平时零开销，压缩后即用**：`session_recall` 默认隐藏不占上下文，分支发生压缩后自动激活，可按关键词、发言角色、失败的工具回执或引用编号（`[@n]`）调回原文；也支持在配置里指定专用压缩模型。
+
+</details>
+
+<details>
+<summary><strong>独立隔离审查（<code>/review</code>）</strong> — 隔离主会话上下文，在临时 Git 副本里实测复现</summary>
+
+```text
+/review                                        # 审查当前已暂存、未暂存与未跟踪改动
+/review 检查最近一次提交有没有破坏分页逻辑        # 指定审查目标（工作区干净时也可用）
+/review --model=provider/model:high 查边界条件   # 单次指定独立审核模型与思考等级
+/review cancel                                 # 中止当前审核（或按 Esc）
 ```
 
-`provider` 与 `model` 需成对配置（`thinking` 支持 `off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）；可选 `serviceTier`（如 `"ultrafast"`、`"flex"`）、`openRouterRouting`（如 `{"zdr":true}`），或设 `"enabled": false` 切回 Pi 原生压缩。
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/isolated-review-zh-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/isolated-review-zh-light.png">
+    <img alt="独立隔离审查示意图：主会话通过 /review 分叉出隔离聊天记录的全新审核会话，在临时 Git 副本里写脚本并实测，最后将带文件名和行号的报告汇回主会话。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/isolated-review-zh-light.png">
+  </picture>
+</p>
 
-压缩后，用 `session_recall({query: '"Phase 2" 测试', role: "user"})` 搜索用户原文。定位段落时会优先考虑引号里的短语，其他关键词也能命中。要求和示例分散在不同章节时，同一条结果可以同时显示两处原文，并标明中间省略的字符范围。想看省略的部分，用该条的 `entryId`，把省略范围的起点填入 `offset`。
-
-`session_recall({toolName: "edit", isError: true})` 可以按记录的状态找出失败的编辑，也可以只按工具名或执行结果筛选。结果按当前分支可见的回执计数。一条回执可能包含多次匹配的嵌套调用，Pi 会记录其状态，但参数和输出可能不完整。用返回的 offset 继续翻页，用 `entryId` 查看回执原文。
-
-用 `session_recall({constraints: true})` 查看已保存的用户约束。默认摘要即可使用原文搜索和回执筛选。
-
-**可选的摘要引用**　在压缩配置中添加 `"experiment": "references"`，当 `session_recall` 可用时，模型就能在摘要中引用原文。看到 `[@3]` 时，用 `session_recall({ref: 3})` 按需打开原文，较长的 Markdown 请求可以直接定位到章节。引用编号在当前分支内保持不变。原文被修改后，旧引用失效，可用关键词查找更新后的内容。
-
-</details>
-
-<details>
-<summary>Windows NTFS `$MFT` 服务（`pi-prime-fs-svc`）</summary>
-
-Windows 交互式 TUI 启动时自动安装或升级只读 `$MFT` + USN 服务（需要时弹 UAC；无头/RPC 模式跳过，绝不降级更新版本或抢占其他账号的服务）。取消 UAC 时，非提权并行 `NtQueryDirectoryFile` 引擎照常工作。
-
-在 `~/.pi/agent/pi-prime-terminal.json`（或 `PI_PRIME_TERMINAL_CONFIG`）中关闭启动自动安装：
-
-```json
-{
-  "mftService": false
-}
-```
-
-运行 `/terminal fs uninstall` 可卸载服务。默认命名管道仅限当前安装用户且要求 Medium+ 完整性级别；传入 `--strict-acl` 或设 `PI_PRIME_MFT_STRICT_ACL=1` 可启用逐子目录 ACL 校验。
+- **双隔离不污染**：审核会话看不到主对话历史，只在临时 Git 副本里写复现脚本并运行测试，不改动当前工作区；审核期间原工作区若有变更会自动提示重审。
+- **双入口与安全边界**：既可手动输入 `/review`，也可由主代理调用 `review` 工具；可用环境变量 `PI_PRIME_REVIEW_MODEL` 固定审核模型，单独请求审核不会越权改代码。
 
 </details>
 
 <details>
-<summary>可选环境变量</summary>
+<summary><strong>交互与底座增强</strong> — 新版 <code>/model</code> 选择器、实时 TPS、TUI 密钥脱敏与高缓存命中</summary>
 
-| 变量 | 说明 |
+把日常高频用到的 TUI 交互和底层服务商细节一并打磨顺手，不打扰原有工作流。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/model-picker-dark.gif">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/model-picker-light.gif">
+    <img alt="在 Pi 中搜索并收藏模型，将思考等级设为 high，再移动到收藏列表顶部。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/model-picker-light.gif">
+  </picture>
+</p>
+
+输入 `/model` 打开选择器，直接打字即可跨服务商模糊搜索：
+
+| 按键 | 操作 |
 |---|---|
-| `PI_PRIME_COMPACT_CONFIG` | 指定精简压缩的 JSON 配置文件路径。 |
-| `PI_PRIME_REVIEW_MODEL` | 指定审核模型和思考等级（`provider/model:level`），默认沿用当前选择。 |
-| `PI_PRIME_REVIEW_MCP` | 指定审核官可用的全局 MCP 服务名或 `服务名/工具名`，用英文逗号分隔。默认关闭。 |
-| `PI_PRIME_TERMINAL_CONFIG` | 指定终端配置文件（`pi-prime-terminal.json`）路径。 |
-| `PI_PRIME_MFT_SERVICE` | 设为 `0` 关闭 Windows 启动时的 `$MFT` 服务自动安装。 |
-| `PI_PRIME_REDACT_TUI` | 设为 `0` 关闭 TUI 工具输出的实时视觉脱敏。 |
-| `PI_PRIME_FAST_PATH` | 设为 `0` 关闭 `exec_command` 内部的透明原生快路径路由。 |
-| `PI_PRIME_ARTIFACTS_DIR` | 终端日志与 codemode 恢复报告目录（非活跃 14 天自动清理）。 |
-| `PI_PRIME_TERMINAL_BIN` | 指定已有 `pi-prime-terminal` 可执行文件路径（跳过下载，缺失则报错）。 |
-| `PI_PRIME_RELEASE_BASE_URL` | 自定义 HTTPS 镜像（本地测试支持 loopback HTTP），需含二进制与 `SHA256SUMS.txt`。 |
-| `PI_PRIME_BUILD_FROM_SOURCE` | 安装时设为 `1`，跳过预编译下载改用本地 Cargo 构建。 |
-| `PI_PRIME_FORCE_INSTALL` | 设为 `1` 忽略版本缓存强制重装。 |
-| `PI_PRIME_SKIP_NATIVE_INSTALL` | 设为 `1` 跳过 `postinstall`，保留 Pi 原生 shell 工具。 |
+| `Enter` | 切换到当前选中的模型 |
+| `Ctrl+S` | 设为默认模型（默认键位） |
+| `Ctrl+D` | 收藏或取消收藏当前模型 |
+| `→` / `↑↓` / `←` | 在已收藏模型上按 `→` 进入思考等级，`↑↓` 调整，`←` 返回 |
+| `Alt+↑` / `Alt+↓` | 调整收藏列表顺序（也支持拖拽排序） |
+| `Esc` | 返回上一级或关闭选择器 |
+
+- **底栏实时 TPS 指示器**：在 Pi 原生底栏实时显示每秒输出速率（覆盖正文、思考与工具调用，中英文分别估算），响应快慢一目了然。
+- **TUI 显示层自动脱敏**：共享屏幕或录屏时，界面自动遮蔽 API Key、JWT、私钥与敏感环境变量值；脱敏仅作用于显示层，不破坏模型输入与磁盘完整日志。
+- **Code Mode 与服务商底座增强**：脚本超 12 秒自动转后台并用 `job_id` 取回或取消，支持动态工具发现与 QuickJS 报错行号定位；同时涵盖 OpenRouter 临时 `402` 重试、Gemini 提示前缀缓存保持（Arena Lite 实测缓存命中率 98.44%）及 Linux cgroup 资源限额感知。
 
 </details>
 
 <details>
-<summary>pnpm / Bun 跳过安装脚本处理与本地开发</summary>
+<summary><strong>Harness 指令与提示词工程</strong> — 针对 GPT-6.2 Sol、GPT-6.2 Astra 与 Gemini 4 Neon 定点调校的极简高密度准则</summary>
 
-如 `pnpm` 或 `bun` 跳过了 `postinstall`，手动执行一次即可：
+`pi-prime` 的 Harness instructions 与提示词工程主要针对 **GPT-6.2 Sol**、**GPT-6.2 Astra** 和 **Gemini 4 Neon**（及同代更新的 GPT-6 / Gemini 4 系列模型）做过定点优化，放弃动辄数千 token 的保姆式长清单，改用极简、高信息密度的工程原则：
+
+- **三条核心准则**：只注入“范围内完整交付与权限守卫”“以现有证据出发、主动设计区分性验证与证伪”“在真实使用入口端到端核验结果”三条原则，把上下文留给代码与问题本身。
+- **模型适配的工具策略**：对 GPT 系列自动启用 Code Mode 的 `only` 模式以减少多步往返，其他模型（如 Gemini、Claude、DeepSeek 等）同时保留直接工具调用与 Code Mode，在 Arena Lite 实测中对其他现代推理模型同样有效。
+- **低侵入、可定制**：不绑死提示词，你随时可以在项目指令或自定义扩展中叠加自己的工作流规则；对于推理与指令遵循能力较弱的早期模型，建议按需补充更细化的步骤约束。
+
+> \* 提示：这套指令面向真实世界的工程交付——跑通测试只是底线，模型还会兼顾整体架构、可维护性与对人类友好的代码质量，因此日常任务中可能带来稍长的耗时或更高的单次成本
+
+</details>
+
+## 安装与更新
+
+<details>
+<summary><strong>安装要求、临时试用与更新</strong> — Node.js 22.19+、Windows PowerShell 7、可选 NTFS 索引服务</summary>
+
+使用最新稳定版 [Pi](https://pi.dev) 和 Node.js 22.19.0 或更新版本。Windows 需要 PowerShell 7（`pwsh`），Linux 和 macOS 使用 `bash`。
 
 ```bash
-node <package-dir>/scripts/install-native.mjs
+pi install npm:pi-prime                # 安装扩展
+pi -e npm:pi-prime                     # 不安装，单次临时试用
+pi update --extension npm:pi-prime     # 更新扩展
 ```
 
-本地开发与校验：
-
-```bash
-git clone https://github.com/l1ngzi/pi-prime.git
-cd pi-prime && npm install && pi install .
-npm run check                                                   # TypeScript 类型检查
-cargo test --locked --manifest-path src/terminal/native/Cargo.toml
-npm test                                                        # 重新编译 bin/ 并运行测试
-npm run test:differential                                       # 需要 PATH 中有 rg 和 fd
-```
-
-[CI](../.github/workflows/ci.yml) 在 Windows、Linux 和 macOS 上对照加速结果与系统中安装的工具。手动运行 CI 会测试更多参数组合。本地可以先设置 `PI_PRIME_DIFFERENTIAL_FULL=1` 再运行 `npm run test:differential`。每条测试的名称就是对应的命令。
-
-手动运行 CI 时勾选 `build_binaries`，可以构建并验证全部六个发布文件，不会触发发布。同一台 Mac 负责运行测试、打包已测过的 Apple Silicon 版本和交叉编译 Intel 版本。
+Windows 首次交互启动时，安装可选的只读 NTFS 索引服务可能弹出 UAC 提示；取消后，普通权限的并行目录查询仍照常可用。
 
 </details>
 
 ---
 
-[更新日志](../CHANGELOG.md) · 基于 [Apache-2.0](../LICENSE) 开源 · 上游声明见 [NOTICE](../NOTICE) 与 [THIRD-PARTY-NOTICES.txt](../THIRD-PARTY-NOTICES.txt) *（Windows 终端实现包含衍生自 OpenAI Codex Apache-2.0 与 WezTerm ConPTY MIT 的代码）*。
+[更新日志](https://github.com/l1ngzi/pi-prime/blob/main/CHANGELOG.md) · [Apache-2.0](https://github.com/l1ngzi/pi-prime/blob/main/LICENSE) · [版权声明](https://github.com/l1ngzi/pi-prime/blob/main/NOTICE) · [第三方许可](https://github.com/l1ngzi/pi-prime/blob/main/THIRD-PARTY-NOTICES.txt)
