@@ -1,20 +1,14 @@
-# pi-prime (π′)
-
-[简体中文](https://github.com/l1ngzi/pi-prime/blob/main/docs/README.zh-CN.md)
-
-pi-prime is a one-command [Pi](https://pi.dev) extension that delivers zero-dependency, low-intrusion core upgrades to your coding agent foundation, while letting you personalize your own agent on top of it.
+<div align="center">
+  <img alt="pi-prime" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/icon.png" width="96">
+  <h1>pi-prime</h1>
+  <p><strong>THE BEST YOU CAN GET.</strong> <em>Until you build your own.</em></p>
+  <p>A one-command <a href="https://pi.dev">Pi</a> extension that delivers zero-dependency, low-intrusion core upgrades to your coding agent foundation, while letting you personalize your own agent on top of it.<br>All source code and tests are fully open source—issue reports, reproductions, and feedback are always welcome.</p>
+  <p><a href="https://github.com/l1ngzi/pi-prime/blob/main/docs/README.zh-CN.md">简体中文</a> · <a href="https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.md">Filesystem Benchmarks</a> · <a href="https://github.com/l1ngzi/pi-prime/blob/main/LICENSE">Apache-2.0</a></p>
+</div>
 
 ```bash
 pi install npm:pi-prime
 ```
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/film-en-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/film-en-light.png">
-    <img alt="THE BEST YOU CAN GET. Until you build your own." src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/film-en-light.png">
-  </picture>
-</p>
 
 <p align="center">
   <picture>

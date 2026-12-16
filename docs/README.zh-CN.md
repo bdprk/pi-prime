@@ -1,20 +1,14 @@
-# pi-prime (π′)
-
-[English](https://github.com/l1ngzi/pi-prime/blob/main/README.md)
-
-pi-prime 是一键安装的 [Pi](https://pi.dev) 扩展，提供零依赖、低侵入的 Coding Agent 底座核心升级，并允许您以此为基础个性化您自己的 Agent。
+<div align="center">
+  <img alt="pi-prime" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/icon.png" width="96">
+  <h1>pi-prime</h1>
+  <p><strong>THE BEST YOU CAN GET.</strong> <em>Until you build your own.</em></p>
+  <p>一键安装的 <a href="https://pi.dev">Pi</a> 扩展，提供零依赖、低侵入的 Coding Agent 底座核心升级，并允许您以此为基础个性化您自己的 Agent。<br>代码与全部测试完全开源，欢迎反馈问题、分享复现结果或直接参与改进。</p>
+  <p><a href="https://github.com/l1ngzi/pi-prime/blob/main/README.md">English</a> · <a href="https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.zh-CN.md">高速文件系统评测</a> · <a href="https://github.com/l1ngzi/pi-prime/blob/main/LICENSE">Apache-2.0</a></p>
+</div>
 
 ```bash
 pi install npm:pi-prime
 ```
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/film-zh-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/film-zh-light.png">
-    <img alt="THE BEST YOU CAN GET. Until you build your own." src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/film-zh-light.png">
-  </picture>
-</p>
 
 <p align="center">
   <picture>
