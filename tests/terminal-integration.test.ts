@@ -157,6 +157,9 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     const preview = new ToolExecutionComponent("exec_command", "preview", {}, undefined, definition, ui, cwd);
     assert.equal(definition.label, windows ? "PowerShell" : "Bash");
     assert.match(definition.description, windows ? /PowerShell 7/ : /bash/i);
+    assert.match(definition.description, /yield_time_ms=0.*managed by this session/);
+    assert.match(definition.description, /outlive the session/);
+    assert.match(definition.description, windows ? /Start-Process/ : process.platform === "linux" ? /setsid/ : /nohup/);
     assert.match(definition.promptSnippet!, windows ? /PowerShell/ : /bash/i);
     assert.match(JSON.stringify(definition.parameters), windows ? /PowerShell script/ : /bash script/i);
     const prompt = windows ? "PS>" : "$";

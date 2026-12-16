@@ -101,6 +101,9 @@ export default function betterTerminal(pi: ExtensionAPI): void {
   }
   const windows = process.platform === "win32";
   const shell = windows ? "PowerShell" : "Bash";
+  const server = windows
+    ? "Start-Process server -WindowStyle Hidden -RedirectStandardOutput server.log -RedirectStandardError server.err"
+    : `${process.platform === "linux" ? "setsid" : "nohup"} server </dev/null >server.log 2>&1 &`;
   let runtime: TerminalRuntime | undefined;
   let ended = false;
   const get = async (signal?: AbortSignal) => {
@@ -127,7 +130,8 @@ export default function betterTerminal(pi: ExtensionAPI): void {
     description: [
       `Run ${windows ? "PowerShell 7" : "Bash"} commands with a clean shell profile.`,
       "Each exec_command starts a fresh shell; variables and cwd changes stay in that session. Use workdir for each command or write_stdin to continue an existing interactive session.",
-      "Use cmd for a one-off command, yield_time_ms=0 to start a background job, or tty=true for an interactive program.",
+      "Use tty=true for interactive programs. Set yield_time_ms=0 to return promptly while the command stays managed by this session.",
+      `For a server or daemon that must outlive the session, use \`${server}\` with tty=false, let the launcher exit normally, and check readiness separately.`,
       "A finished command succeeds when exit_code is 0; a nonzero exit_code reports failure. A session_id means it is still running; collect more output with write_stdin. Output combines stdout and stderr as received.",
     ].join("\n"),
     promptSnippet: `Run ${shell} commands and start terminal sessions`,
