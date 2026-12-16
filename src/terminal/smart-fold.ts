@@ -36,10 +36,6 @@ const READER_CMDS = new Set([
   "findstr",
   "select-string",
   "sls",
-]);
-
-const PIPE_CONSUMER_CMDS = new Set([
-  ...READER_CMDS,
   "jq",
   "awk",
   "sed",
@@ -204,23 +200,35 @@ function splitByToken(tokens: readonly string[], sep: string | ReadonlySet<strin
   return parts;
 }
 
-function isInlineNodeEval(baseCmd: string, args: readonly string[]): boolean {
-  if (baseCmd !== "node") return false;
-  for (const arg of args) {
+const NODE_VALUE_FLAGS = new Set([
+  "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+  "--env-file", "--env-file-if-exists", "--tsconfig", "--test-reporter", "--test-reporter-destination",
+  "--test-name-pattern", "--test-skip-pattern", "--test-concurrency", "--test-timeout", "--test-shard",
+  "--input-type", "--test-isolation", "--experimental-test-isolation", "--disable-warning",
+  "--watch-path", "--inspect-port", "--redirect-warnings", "--diagnostic-dir", "--title",
+]);
+
+const NODE_INLINE_RE = /^(?:-[ep]|--(?:eval|print)(?:=|$))/;
+
+// Node stops interpreting options at the entry point. An argument named
+// --test after a script or consumed by a loader is not a test invocation.
+function nodeIntent(args: readonly string[]): "test" | "reader" | null {
+  let test = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
     if (arg === "--") break;
-    if (
-      arg === "-e" ||
-      arg === "--eval" ||
-      arg.startsWith("--eval=") ||
-      arg === "-p" ||
-      arg === "--print" ||
-      arg.startsWith("--print=") ||
-      arg === "-"
-    ) {
-      return true;
+    if (!arg.startsWith("-")) {
+      // An unknown option may have consumed this word. Never infer --test
+      // beyond it, but still reject a possible inline reader in a compound command.
+      if (!test && args.slice(i + 1).some(a => NODE_INLINE_RE.test(a))) return "reader";
+      break;
     }
+    if (arg === "-" || NODE_INLINE_RE.test(arg)) return "reader";
+    if (["--help", "--version", "-v", "--check", "-c"].includes(arg)) return null;
+    if (NODE_VALUE_FLAGS.has(arg)) i++;
+    else if (arg === "--test") test = true;
   }
-  return false;
+  return test ? "test" : null;
 }
 
 const GIT_GLOBAL_VALUE_FLAGS = new Set([
@@ -404,22 +412,6 @@ function isTestCommand(cmdLower: string, args: readonly string[]): boolean {
       return true;
     }
     return false;
-  }
-
-  if (PACKAGE_RUNNERS.has(cmdLower)) {
-    let i = 0;
-    while (i < lower.length && (lower[i] === "-y" || lower[i] === "--yes" || lower[i] === "--no-install")) {
-      i++;
-    }
-    const tool = lower[i];
-    if (!tool) return false;
-    if (JS_TEST_RUNNERS.has(tool)) return true;
-    if (tool === "tsx" || tool === "node") return lower.slice(i + 1).includes("--test");
-    return false;
-  }
-
-  if (cmdLower === "tsx" || cmdLower === "node") {
-    return lower.includes("--test");
   }
 
   if (cmdLower === "cargo") {
@@ -1097,9 +1089,33 @@ function inspectCommandStage(
   const rawArgs = argv.slice(1);
 
   if (NAVIGATION_CMDS.has(cmdLower)) return true;
-  if (isInlineNodeEval(baseCmd, args)) return false;
+  if (PACKAGE_RUNNERS.has(baseCmd)) {
+    let i = 0;
+    while (i < args.length) {
+      const flag = args[i]!;
+      if (flag === "-p" || flag === "--package") i += 2;
+      else if (["-y", "--yes", "--no-install"].includes(flag) || flag.startsWith("--package=")) i++;
+      else break;
+    }
+    const tool = args[i]?.toLowerCase();
+    if (tool === "node" || tool === "tsx" || tool === "bun" || JS_TEST_RUNNERS.has(tool)) {
+      return inspectCommandStage(rawArgs.slice(i), platform, depth, isConsumerStage, targetSummary);
+    }
+  }
+  if (baseCmd === "node" || baseCmd === "tsx") {
+    const intent = nodeIntent(args);
+    if (intent === "reader") return false;
+    if (intent === "test") targetSummary.sawTest = true;
+    return commitSummary();
+  }
+  if (baseCmd === "bun" && args[0]?.startsWith("-") && nodeIntent(args) === "reader") return false;
+  if (PYTHON_BINS.has(baseCmd)) {
+    for (const arg of args) {
+      if (arg === "-m" || arg === "--" || !arg.startsWith("-")) break;
+      if (arg === "-" || /^-[bBdEiIOPqRsSuvx]*c/.test(arg)) return false;
+    }
+  }
   if (isReaderInvocation(baseCmd, args)) return false;
-  if (isConsumerStage && PIPE_CONSUMER_CMDS.has(baseCmd)) return false;
 
   const shellLaunch = inspectShellLauncher(baseCmd, args, rawArgs, platform, depth, isConsumerStage);
   if (shellLaunch === "reject") return false;
@@ -1209,39 +1225,77 @@ function sliceUtf8Head(text: string, maxBytes: number): string {
   return buf.subarray(0, cut).toString("utf8");
 }
 
-function sliceUtf8Tail(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return "";
-  const buf = Buffer.from(text, "utf8");
-  if (buf.length <= maxBytes) return text;
-  let start = buf.length - maxBytes;
-  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++;
-  return buf.subarray(start).toString("utf8");
-}
-
 // ---------- Polling / Status-Refresh Folding ----------
 
 const REFRESH_BANNER_RE = /^(?:Refreshing\b.+\bevery\s+\d+|Every\s+\d+(?:\.\d+)?s:|Checking\b.+\bevery\s+\d+)/i;
 
-const GH_CHECKS_ROW_RE = /^([^\t]+\t(?:pending|in_progress|queued|running|pass|fail)\t)(?:0|\d+(?:h\d+m\d+s|m\d+s|s))(\thttps?:\/\/\S+.*)$/i;
+const GH_CHECKS_ROW_RE = /^([^\t]+\t(?:pending|in_progress|queued|running|pass|fail)\t)(?:0|(?:(?:(\d+)h)?(\d+)m)?(\d+)s)(\thttps?:\/\/\S+.*)$/i;
+const POLL_TIME_RE = /(?<=^|\s)(?:(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})?|([01]\d|2[0-3]):([0-5]\d):([0-5]\d))(?=\s|$)/g;
+const SECOND_NS = 1_000_000_000n;
 
-function normalizePollLine(line: string): string {
-  // Only normalize spinners, clock timestamps, and the exact 4-column `gh pr checks` elapsed field (with URL column).
-  // Never normalize arbitrary ms latency values or generic numeric/duration columns (e.g., P99 or REPLICA_LAG).
-  let normalized = line
-    .replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g, "<spin>")
-    .replace(/(?<=^|\s)\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?(?=\s|$)/g, "<ts>")
-    .replace(/(?<=^|\s)\d{2}:\d{2}:\d{2}(?=\s|$)/g, "<time>")
-    .trimEnd();
-  const ghMatch = GH_CHECKS_ROW_RE.exec(normalized);
-  if (ghMatch) normalized = `${ghMatch[1]}<dur>${ghMatch[2]}`;
-  return normalized;
+interface PollKey {
+  normKey: string;
+  clocks: bigint[];
 }
 
-interface PollBlock {
+// A timestamp can be a replication watermark, an elapsed time can reset, and
+// a bare HH:MM:SS can be a duration. Track each independently of the others.
+function pollKey(input: string | string[]): PollKey {
+  const clocks: bigint[] = [];
+  function normalize(line: string): string {
+    const text = line.trimEnd().replaceAll("<", "<<").replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g, "<spin>");
+    if (!text.includes(":")) return text;
+    const normalized = text.replace(POLL_TIME_RE, (raw, date, time, fraction = "", zone = "Z", h, m, s) => {
+      if (date) {
+        const ms = Date.parse(`${date}T${time}${zone}`);
+        if (!Number.isFinite(ms)) return raw;
+        clocks.push(BigInt(ms) * 1_000_000n + BigInt(fraction.padEnd(9, "0")));
+        return `<ts:${fraction.length}:${zone}>`;
+      }
+      clocks.push(BigInt(Number(h) * 3600 + Number(m) * 60 + Number(s)));
+      return "<time>";
+    });
+    const gh = GH_CHECKS_ROW_RE.exec(normalized);
+    if (!gh) return normalized;
+    const seconds = Number(gh[2] ?? 0) * 3600 + Number(gh[3] ?? 0) * 60 + Number(gh[4] ?? 0);
+    if (!Number.isSafeInteger(seconds)) return normalized;
+    clocks.push(BigInt(seconds));
+    return `${gh[1]}<dur>${gh[5]}`;
+  }
+  const normKey = typeof input === "string" ? normalize(input) : input.map(normalize).join("\n");
+  return { normKey, clocks };
+}
+
+function continuesPollRun(before: PollKey | undefined, last: PollKey, next: PollKey): boolean {
+  if (last.normKey !== next.normKey || last.clocks.length !== next.clocks.length) return false;
+  // Only a single leading millisecond timestamp gets sampling tolerance:
+  // one tick per endpoint of a whole-second interval. Durations, secondary
+  // clocks and high-precision watermarks always require the exact step.
+  const sampled = next.clocks.length === 1 && next.normKey.startsWith("<ts:3:");
+  function cadence(step: bigint) {
+    if (!sampled) return step;
+    const rounded = (step + SECOND_NS / 2n) / SECOND_NS * SECOND_NS;
+    return rounded > 0n && step >= rounded - 2_000_000n && step <= rounded + 2_000_000n ? rounded : step;
+  }
+  return next.clocks.every((now, i) => {
+    const step = now - last.clocks[i]!;
+    return step >= 0n && (!before || cadence(step) === cadence(last.clocks[i]! - before.clocks[i]!));
+  });
+}
+
+interface PollBlock extends PollKey {
   kind: "blank" | "frame";
   lines: string[];
   exactKey: string;
-  normKey: string;
+}
+
+function pollBlock(kind: PollBlock["kind"], lines: string[]): PollBlock {
+  // Long streams are only compared line by line. Avoid normalizing them twice.
+  if (kind === "blank" || lines.length > MAX_POLL_FRAME_LINES) {
+    return { kind, lines, exactKey: "", normKey: "", clocks: [] };
+  }
+  const exactKey = lines.map(l => l.trimEnd()).join("\n");
+  return { kind, lines, exactKey, ...pollKey(lines) };
 }
 
 function parsePollBlocks(lines: string[]): PollBlock[] {
@@ -1251,7 +1305,7 @@ function parsePollBlocks(lines: string[]): PollBlock[] {
     if (!lines[i]!.trim()) {
       const blanks: string[] = [];
       while (i < lines.length && !lines[i]!.trim()) blanks.push(lines[i++]!);
-      blocks.push({ kind: "blank", lines: blanks, exactKey: "", normKey: "" });
+      blocks.push(pollBlock("blank", blanks));
       continue;
     }
     const frame: string[] = [];
@@ -1272,9 +1326,7 @@ function parsePollBlocks(lines: string[]): PollBlock[] {
         frame.push(lines[i++]!);
       }
     }
-    const exactKey = frame.map(l => l.trimEnd()).join("\n");
-    const normKey = frame.map(normalizePollLine).join("\n");
-    blocks.push({ kind: "frame", lines: frame, exactKey, normKey });
+    blocks.push(pollBlock("frame", frame));
   }
   return blocks;
 }
@@ -1306,7 +1358,8 @@ function foldPollingLines(lines: string[]): { lines: string[]; foldedCount: numb
       while (nextIdx < blocks.length && blocks[nextIdx]!.kind === "blank") nextIdx++;
       if (nextIdx >= blocks.length) break;
       const cand = blocks[nextIdx]!;
-      if (cand.lines.length <= MAX_POLL_FRAME_LINES && cand.lines.length === b.lines.length && cand.normKey === b.normKey) {
+      if (cand.lines.length <= MAX_POLL_FRAME_LINES && cand.lines.length === b.lines.length &&
+          continuesPollRun(run.at(-2), run.at(-1)!, cand)) {
         run.push(cand);
         lastFrameEnd = nextIdx + 1;
         j = nextIdx + 1;
@@ -1339,9 +1392,16 @@ function foldPollingLines(lines: string[]): { lines: string[]; foldedCount: numb
       let k = 0;
       while (k < b.lines.length) {
         const startLine = b.lines[k]!;
-        const startNorm = normalizePollLine(startLine);
+        let before: PollKey | undefined;
+        let last = pollKey(startLine);
         let end = k + 1;
-        while (end < b.lines.length && normalizePollLine(b.lines[end]!) === startNorm) end++;
+        while (end < b.lines.length) {
+          const next = pollKey(b.lines[end]!);
+          if (!continuesPollRun(before, last, next)) break;
+          before = last;
+          last = next;
+          end++;
+        }
         const count = end - k;
         if (count >= 4) {
           const allExact = b.lines.slice(k, end).every(l => l.trimEnd() === startLine.trimEnd());
@@ -1373,7 +1433,7 @@ function foldPollingLines(lines: string[]): { lines: string[]; foldedCount: numb
 
 // ---------- Test-Runner Passing-Entry Folding ----------
 
-const NODE_SPEC_PASS_RE = /^[ \t]*[✔✓][ \t]+.+\(\d+(?:\.\d+)?m?s\)[ \t]*$/;
+const NODE_SPEC_PASS_RE = /^([ \t]*)[✔✓][ \t]+(.+) \(\d+(?:\.\d+)?m?s\)[ \t]*$/;
 const RUST_PASS_RE = /^test[ \t]+\S+[ \t]+\.\.\.[ \t]+ok[ \t]*$/;
 const NEXTEST_PASS_RE = /^[ \t]*PASS[ \t]+\[[^\]]+\][ \t]+\S+/;
 const PYTEST_PASS_RE = /^\S+::\S+[ \t]+PASSED(?:[ \t]+\[[ \t]*\d+%\])?[ \t]*$/;
@@ -1382,49 +1442,117 @@ const TAP_OK_RE = /^[ \t]*ok[ \t]+\d+(?:[ \t]+-[ \t]+.*)?$/;
 const TAP_SKIP_OR_TODO_RE = /#\s*(?:SKIP|TODO)\b/i;
 const TAP_YAML_START_RE = /^([ \t]+)---[ \t]*$/;
 const TAP_YAML_SAFE_KEY_RE = /^[ \t]+(?:duration_ms|type):[ \t]*(?:'(?:test|suite)'|"(?:test|suite)"|\d+(?:\.\d+)?)[ \t]*$/;
+const TAP_SUITE_RE = /^[ \t]+type:[ \t]*['"]suite['"]/;
 const GO_RUN_RE = /^=== RUN[ \t]+(\S+)[ \t]*$/;
 const GO_PASS_RE = /^--- PASS:[ \t]+(\S+)[ \t]+\([^)]+\)[ \t]*$/;
 const JEST_VITEST_PASS_FILE_RE = /^[ \t]*PASS[ \t]+\S+/;
 const JEST_VITEST_TICK_RE = /^[ \t]*[✓✔][ \t]+\S+/;
 const JEST_VITEST_SUMMARY_RE = /^(?:Test Suites:|Test Files|Tests[ \t]+(?:\d+|.*passed))/;
 
-interface TestSpan {
-  kind: "pass" | "other";
+interface LineRange {
   start: number;
   end: number; // exclusive
+}
+
+interface TestSpan extends LineRange {
+  kind: "pass" | "file" | "failure" | "other";
   count: number;
 }
 
 const TAP_NOT_OK_RE = /^[ \t]*not ok[ \t]+\d+/;
 const RUST_FAILURES_START_RE = /^(?:failures:[ \t]*$|---- \S+ stdout ----[ \t]*$)/;
-const RUST_RESULT_RE = /^test result:/;
+const RUST_FAILURES_END_RE = /^test result: FAILED\b/;
+const PYTEST_FAILURES_RE = /^={3,} (?:FAILURES|ERRORS) ={3,}$/;
+const PYTEST_SUMMARY_RE = /^(?:={3,} (?:short test summary info|\d+ (?:failed|passed|error))|\d+ (?:failed|passed|errors?)\b.* in \d+(?:\.\d+)?s\b)/;
+const VITEST_FAILURE_RE = /^[ \t]*FAIL[ \t]{2,}\S+.* > /;
+const VITEST_SUMMARY_RE = /^[ \t]*(?:Test Files\b|⎯+.*\[\d+\/\d+\]⎯+)/;
+const FAILURE_ITEM_RE = /^([ \t]*)[✖×✕●][ \t]/;
 
-function parseTestSpans(lines: string[]): { spans: TestSpan[]; totalPasses: number } {
-  const hasJestSummary = lines.some(l => JEST_VITEST_SUMMARY_RE.test(l.trim()));
+// A command can run several reporters in succession. Check each completed
+// report against its own totals, ignoring child output in a different syntax.
+function checkNodeReport(
+  lines: string[], spans: TestSpan[], start: number, footer: number, tapHeader: number,
+  passed: number, failed: number,
+) {
+  const openings = new Map<number, string>();
+  const parents: TestSpan[] = [];
+  const spec = lines[footer]!.startsWith("ℹ");
+  let count = 0;
+  for (let i = start; i < spans.length; i++) {
+    const span = spans[i]!;
+    const line = lines[span.start]!;
+    if (span.kind === "other" && spec) {
+      const title = /^([ \t]*)▶ (.+)$/.exec(line);
+      if (title) openings.set(title[1]!.length, title[2]!);
+    }
+    if (span.kind !== "pass" && span.kind !== "file") continue;
+    const tick = spec && NODE_SPEC_PASS_RE.exec(line);
+    // A failing test can print a different reporter's records to stderr.
+    // With isolation disabled they can arrive before the TAP header itself.
+    const foreign = spec ? !tick : tapHeader >= start &&
+      (i < tapHeader || (!TAP_SUBTEST_RE.test(line) && !TAP_OK_RE.test(line)));
+    if (foreign) {
+      span.kind = failed ? "failure" : "other";
+      continue;
+    }
+    if (tick && openings.get(tick[1]!.length) === tick[2]) {
+      parents.push(span);
+      openings.delete(tick[1]!.length);
+    }
+    count += span.count;
+  }
+  // Both describe() and test() with subtests print a closing tick. Only
+  // discount matched parents when the runner confirms they were suites.
+  const suites = Number(/^ℹ suites (\d+)$/.exec(lines[footer - 1] ?? "")?.[1] ?? 0);
+  if (count > passed && count - parents.length === passed && parents.length <= suites) {
+    for (const span of parents) span.kind = "other";
+    count = passed;
+  }
+  if (count > passed) {
+    // Ambiguous same-syntax stdout. Keep this report verbatim.
+    for (let i = start; i < spans.length; i++) {
+      const span = spans[i]!;
+      if (span.kind === "pass" || span.kind === "file") span.kind = "other";
+    }
+  }
+}
+
+function parseTestSpans(lines: string[]) {
+  let hasJestSummary = false, pytestEnd = -1;
+  for (const [i, line] of lines.entries()) {
+    if (JEST_VITEST_SUMMARY_RE.test(line.trim())) hasJestSummary = true;
+    if (PYTEST_SUMMARY_RE.test(line)) pytestEnd = i;
+  }
   const spans: TestSpan[] = [];
-  let totalPasses = 0;
-  let inRustFailures = false;
+  let reportStart = 0, tapHeader = -1;
 
   let i = 0;
   while (i < lines.length) {
     const line = lines[i]!;
 
-    // 0a. Preserve Rust `failures:` / `---- <test> stdout ----` sections completely verbatim so printed test stdout
-    // (including embedded TAP `ok` or Node `✔` fixtures) is never misclassified as passing tests.
+    // Captured stdout can include a failed child report too. Only the final
+    // result before the next libtest run closes the outer failure section.
     if (RUST_FAILURES_START_RE.test(line)) {
-      inRustFailures = true;
-      spans.push({ kind: "other", start: i, end: i + 1, count: 0 });
-      i++;
+      let end = lines.length;
+      for (let j = i + 1; j < lines.length; j++) {
+        if (RUST_FAILURES_END_RE.test(lines[j]!)) end = j;
+        if (end < j && /^running \d+ tests?$/.test(lines[j]!)) break;
+      }
+      spans.push({ kind: "failure", start: i, end, count: 0 });
+      i = end;
       continue;
     }
-    if (inRustFailures) {
-      if (RUST_RESULT_RE.test(line)) inRustFailures = false;
-      spans.push({ kind: "other", start: i, end: i + 1, count: 0 });
-      i++;
+    const sectionEnd = i < pytestEnd && PYTEST_FAILURES_RE.test(line) ? PYTEST_SUMMARY_RE :
+      VITEST_FAILURE_RE.test(line) ? VITEST_SUMMARY_RE : undefined;
+    if (sectionEnd) {
+      let end = i + 1;
+      while (end < lines.length && !sectionEnd.test(lines[end]!)) end++;
+      spans.push({ kind: "failure", start: i, end, count: 0 });
+      i = end;
       continue;
     }
 
-    // 0b. Skip TAP `not ok` diagnostic YAML blocks verbatim (`not ok ...` followed by indented `---` ... `...`)
+    // Skip TAP `not ok` diagnostic YAML blocks verbatim (`not ok ...` followed by indented `---` ... `...`)
     // without letting a stray indented `---` in ordinary logs swallow the rest of the file.
     if (TAP_NOT_OK_RE.test(line)) {
       let end = i + 1;
@@ -1438,43 +1566,77 @@ function parseTestSpans(lines: string[]): { spans: TestSpan[]; totalPasses: numb
           end = y < lines.length ? y + 1 : lines.length;
         }
       }
-      spans.push({ kind: "other", start: i, end, count: 0 });
+      spans.push({ kind: "failure", start: i, end, count: 0 });
       i = end;
       continue;
     }
 
-    // 1. Node spec / Cargo test / Nextest / Pytest single-line pass.
-    if (
-      NODE_SPEC_PASS_RE.test(line)
-      || RUST_PASS_RE.test(line)
-      || NEXTEST_PASS_RE.test(line)
-      || PYTEST_PASS_RE.test(line)
-      || (hasJestSummary && (JEST_VITEST_TICK_RE.test(line) || JEST_VITEST_PASS_FILE_RE.test(line)))
-    ) {
+    // Reporters indent the body of a failed test. It can quote any other
+    // reporter, including this one. Resume at the next sibling, even in a suite.
+    const failure = FAILURE_ITEM_RE.exec(line);
+    if (failure) {
+      const indent = failure[1]!.length;
+      let end = i + 1;
+      while (end < lines.length) {
+        const col = lines[end]!.search(/\S/);
+        if (col >= 0 && col <= indent) break;
+        end++;
+      }
+      spans.push({ kind: "failure", start: i, end, count: 0 });
+      i = end;
+      continue;
+    }
+
+    const passed = /^([ℹ#]) pass (\d+)$/.exec(line);
+    const failed = passed && /^([ℹ#]) fail (\d+)$/.exec(lines[i + 1] ?? "");
+    if (passed && failed && passed[1] === failed[1]) {
+      checkNodeReport(lines, spans, reportStart, i, tapHeader, Number(passed[2]), Number(failed[2]));
+      reportStart = spans.length;
+    }
+    if (/^TAP version \d+$/.test(line)) tapHeader = spans.length;
+    if (NODE_SPEC_PASS_RE.test(line)) {
       spans.push({ kind: "pass", start: i, end: i + 1, count: 1 });
-      totalPasses++;
       i++;
       continue;
     }
 
-    // 2. Go `=== RUN Name` immediately followed by `--- PASS: Name (...)` with zero lines between.
+    // A Jest file heading can fold with its cases but is not itself a test.
+    const file = hasJestSummary && JEST_VITEST_PASS_FILE_RE.test(line) && !NEXTEST_PASS_RE.test(line);
+    if (file || RUST_PASS_RE.test(line) || NEXTEST_PASS_RE.test(line) || PYTEST_PASS_RE.test(line)
+      || (hasJestSummary && JEST_VITEST_TICK_RE.test(line))) {
+      const heading = file && JEST_VITEST_TICK_RE.test(lines[i + 1] ?? "");
+      spans.push({ kind: file && !heading ? "file" : "pass", start: i, end: i + 1, count: heading ? 0 : 1 });
+      i++;
+      continue;
+    }
+
+    // Go prints indented test logs between RUN and the result. Only an
+    // immediate PASS is foldable. Protect logged rows even if they look like TAP.
     const goRun = GO_RUN_RE.exec(line);
     if (goRun && i + 1 < lines.length) {
-      const goPass = GO_PASS_RE.exec(lines[i + 1]!);
+      let end = i + 1;
+      while (end < lines.length && /^[ \t]/.test(lines[end]!)) end++;
+      const goPass = GO_PASS_RE.exec(lines[end] ?? "");
       if (goPass && goPass[1] === goRun[1]) {
-        spans.push({ kind: "pass", start: i, end: i + 2, count: 1 });
-        totalPasses++;
-        i += 2;
+        const pass = end === i + 1;
+        spans.push({ kind: pass ? "pass" : "other", start: i, end: end + 1, count: Number(pass) });
+        i = end + 1;
+        continue;
+      }
+      if (lines[end]?.startsWith(`--- FAIL: ${goRun[1]} (`)) {
+        spans.push({ kind: "failure", start: i, end: end + 1, count: 0 });
+        i = end + 1;
         continue;
       }
     }
 
-    // 3. TAP passing block: optional `# Subtest:` + `ok N - ...` (no SKIP/TODO) + optional safe YAML block.
+    // TAP passing block: optional `# Subtest:` + `ok N - ...` (no SKIP/TODO) + optional safe YAML block.
     const hasSubtestHeader = TAP_SUBTEST_RE.test(line);
     const okIdx = hasSubtestHeader ? i + 1 : i;
     if (okIdx < lines.length && TAP_OK_RE.test(lines[okIdx]!) && !TAP_SKIP_OR_TODO_RE.test(lines[okIdx]!)) {
       let next = okIdx + 1;
       let safeYaml = true;
+      let suite = false;
       if (next < lines.length) {
         const yamlStart = TAP_YAML_START_RE.exec(lines[next]!);
         if (yamlStart) {
@@ -1486,6 +1648,7 @@ function parseTestSpans(lines: string[]): { spans: TestSpan[]; totalPasses: numb
               safeYaml = false;
               break;
             }
+            if (TAP_SUITE_RE.test(lines[y]!)) suite = true;
             y++;
           }
           if (safeYaml && y < lines.length && endRe.test(lines[y]!)) {
@@ -1496,8 +1659,8 @@ function parseTestSpans(lines: string[]): { spans: TestSpan[]; totalPasses: numb
         }
       }
       if (safeYaml) {
-        spans.push({ kind: "pass", start: i, end: next, count: 1 });
-        totalPasses++;
+        const count = suite ? 0 : 1;
+        spans.push({ kind: "pass", start: i, end: next, count });
         i = next;
         continue;
       }
@@ -1507,33 +1670,36 @@ function parseTestSpans(lines: string[]): { spans: TestSpan[]; totalPasses: numb
     i++;
   }
 
-  return { spans, totalPasses };
+  return spans;
 }
 
-function foldTestLines(lines: string[]): { lines: string[]; foldedPasses: number; hasFailures: boolean } | null {
-  const { spans, totalPasses } = parseTestSpans(lines);
-  if (totalPasses < MIN_TOTAL_PASS_ENTRIES) return null;
+function foldTestLines(lines: string[]) {
+  const spans = parseTestSpans(lines);
 
   const out: string[] = [];
-  let foldedPasses = 0;
+  const failures: LineRange[] = [];
+  let foldedPasses = 0, foldedFiles = 0;
 
   let i = 0;
   while (i < spans.length) {
     const s = spans[i]!;
-    if (s.kind !== "pass") {
+    if (s.kind !== "pass" && s.kind !== "file") {
+      const start = out.length;
       for (let r = s.start; r < s.end; r++) out.push(lines[r]!);
+      if (s.kind === "failure") failures.push({ start, end: out.length });
       i++;
       continue;
     }
     let j = i;
     let count = 0;
-    while (j < spans.length && spans[j]!.kind === "pass") {
+    while (j < spans.length && spans[j]!.kind === s.kind) {
       count += spans[j]!.count;
       j++;
     }
     if (count >= MIN_PASS_RUN) {
-      out.push(`[... ${count} passing tests folded ...]`);
-      foldedPasses += count;
+      out.push(`[... ${count} passing ${s.kind === "file" ? "test files" : "tests"} folded ...]`);
+      if (s.kind === "file") foldedFiles += count;
+      else foldedPasses += count;
     } else {
       for (let k = i; k < j; k++) {
         for (let r = spans[k]!.start; r < spans[k]!.end; r++) out.push(lines[r]!);
@@ -1542,9 +1708,11 @@ function foldTestLines(lines: string[]): { lines: string[]; foldedPasses: number
     i = j;
   }
 
-  if (foldedPasses < MIN_TOTAL_PASS_ENTRIES) return null;
-  const hasFailures = out.some(isDiagnosticLine);
-  return { lines: out, foldedPasses, hasFailures };
+  if (foldedPasses + foldedFiles < MIN_TOTAL_PASS_ENTRIES) return null;
+  const counts = [];
+  if (foldedPasses) counts.push(`${foldedPasses} passing tests`);
+  if (foldedFiles) counts.push(`${foldedFiles} passing test files`);
+  return { lines: out, counts: counts.join(" and "), failures };
 }
 
 // ---------- Diagnostic-First UTF-8 Byte Budget ----------
@@ -1552,6 +1720,8 @@ function foldTestLines(lines: string[]): { lines: string[]; foldedPasses: number
 const DIAGNOSTIC_LINE_RE = /(?:^[ \t]*(?:✖|×|✕|not ok\b|FAIL\b|FAILED\b|--- FAIL:|=== FAILURES ===|failing tests:|failures:|---- \S+ stdout ----$|thread '[^']*' (?:\(\d+\) )?panicked at\b|error(?:\[E\d+\]|\s+TS\d+)?:|panicked at|Traceback \(most recent call last\)|AssertionError|ERR_ASSERTION)|[ \t]+\.\.\.[ \t]+FAILED[ \t]*$|\bAssertionError\b|\bERR_ASSERTION\b|\bFAILURES\b)/;
 const RUST_PANIC_HEADER_RE = /^(?:---- \S+ stdout ----$|thread '[^']*' (?:\(\d+\) )?panicked at\b)/;
 const SUMMARY_LINE_RE = /^(?:ℹ |# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|test result:|Test Suites:|Test Files|Tests[ \t]+|={3,} short test summary|Ran \d+ tests?|\d+ passed\b|\d+ failed\b|ok[ \t]+\S+[ \t]+\d|FAIL[ \t]+\S+[ \t]+\d)/;
+const RESULT_COUNT_RE = /^(?:[ℹ#] (?:pass|fail) \d+$|test result:|Test Suites:|Test Files\b|Tests[ \t]+|\d+ (?:failed|passed|errors?)\b)/;
+const CAUSE_RE = /^(?:\s*\[?(?:\w*Error\b|error:|message:|actual:|expected:)|[E>]\s+)/;
 // Rust and JS source gutters, and pytest's section headers, source and error lines.
 const DIAGNOSTIC_DETAIL_RE = /^(?:[ \t]|(?:>[ \t]+)?\d+[ \t]+\||[>E][ \t]{2,}|_{3,} .+ _{3,}$)/;
 
@@ -1559,16 +1729,18 @@ function isDiagnosticLine(line: string): boolean {
   return DIAGNOSTIC_LINE_RE.test(line);
 }
 
-function fitDiagnosticBudget(lines: string[], maxBytes: number): { text: string; truncated: boolean; diagnosticsTruncated: boolean } {
+function fitDiagnosticBudget(
+  lines: string[], maxBytes: number, failures: readonly LineRange[],
+): { text: string; truncated: boolean; diagnosticsTruncated: boolean } {
   const full = lines.join("\n");
   if (Buffer.byteLength(full, "utf8") <= maxBytes) return { text: full, truncated: false, diagnosticsTruncated: false };
   if (maxBytes <= 0) return { text: "", truncated: true, diagnosticsTruncated: lines.some(isDiagnosticLine) };
 
-  // Mark priority diagnostic spans (failing line + detail block, never elevating ordinary preceding lines to priority 3).
-  const keep = new Uint8Array(lines.length); // 0=none, 2=summary, 3=diagnostic
-  const summaryStart = Math.max(0, lines.length - 16);
-  for (let i = summaryStart; i < lines.length; i++) {
-    if (SUMMARY_LINE_RE.test(lines[i]!.trim()) || i >= lines.length - 8) keep[i] = 2;
+  const keep = new Uint8Array(lines.length); // 1=summary/status, 2=totals, 3=diagnostic
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (RESULT_COUNT_RE.test(line)) keep[i] = 2;
+    else if (SUMMARY_LINE_RE.test(line.trim()) || GH_CHECKS_ROW_RE.test(line)) keep[i] = 1;
   }
   for (let i = 0; i < lines.length; i++) {
     if (!isDiagnosticLine(lines[i]!)) continue;
@@ -1601,75 +1773,102 @@ function fitDiagnosticBudget(lines: string[], maxBytes: number): { text: string;
     }
     i = j - 1;
   }
+  // A quoted summary (e.g. "# tests 3") can fool the line heuristics. The
+  // reporter's own failure boundaries take precedence, in folded coordinates.
+  for (const { start, end } of failures) keep.fill(3, start, end);
 
   const lineBytes = lines.map(l => Buffer.byteLength(l, "utf8") + 1);
   const selected = new Uint8Array(lines.length);
   const overrides = new Map<number, string>();
   let diagnosticsTruncated = false;
-  // Reserve 192 bytes for omission markers and safety margin.
-  let remaining = Math.max(0, maxBytes - 192);
-
-  // Priority 1: Summary tail (up to 20% of budget).
-  let summaryCap = Math.floor(remaining * 0.2);
-  for (let i = lines.length - 1; i >= 0 && summaryCap > 0; i--) {
-    if (keep[i] !== 2) continue;
-    if (lineBytes[i]! <= summaryCap && lineBytes[i]! <= remaining) {
-      selected[i] = 1;
-      summaryCap -= lineBytes[i]!;
-      remaining -= lineBytes[i]!;
-    }
+  // Charge every selected line for its newline, then refund the final one.
+  // Each gap starts with a compact "..." marker. Selecting a line can split a
+  // gap (+4), shrink it (0), or close it (-4). No later head/tail cut should
+  // destroy a diagnostic that was already selected.
+  const gap = "...";
+  const gapBytes = gap.length + 1;
+  if (maxBytes < gap.length) {
+    return { text: gap.slice(0, maxBytes), truncated: true, diagnosticsTruncated: keep.includes(3) };
+  }
+  const initial = maxBytes + 1 - gapBytes;
+  let remaining = initial;
+  function cost(i: number): number {
+    const left = i > 0 && !selected[i - 1];
+    const right = i + 1 < lines.length && !selected[i + 1];
+    return lineBytes[i]! + (Number(left) + Number(right) - 1) * gapBytes;
+  }
+  function select(i: number, cap = remaining): boolean {
+    const bytes = cost(i);
+    if (bytes > cap || bytes > remaining) return false;
+    selected[i] = 1;
+    remaining -= bytes;
+    return true;
   }
 
-  // Priority 2: Diagnostic blocks (up to 70% of maxBytes so failures never get cut by ordinary logs).
-  let diagCap = Math.min(remaining, Math.floor(maxBytes * 0.7));
+  // Price the whole layout before cutting a single row. Closing a gap (even
+  // with a trailing empty line) can make an otherwise oversized block fit.
   for (let i = 0; i < lines.length; i++) {
-    if (keep[i] !== 3 || selected[i]) continue;
-    if (lineBytes[i]! <= diagCap && lineBytes[i]! <= remaining) {
+    if (keep[i]! >= 2) {
+      remaining -= cost(i);
       selected[i] = 1;
-      diagCap -= lineBytes[i]!;
-      remaining -= lineBytes[i]!;
-    } else if (diagCap >= 256 && remaining >= 256) {
+    }
+  }
+  // A one- or two-byte row can be cheaper than "...". Account for the
+  // smallest representation of each gap before deciding a cut is needed.
+  for (let i = 0; remaining < 0 && i < lines.length;) {
+    if (selected[i]) {
+      i++;
+      continue;
+    }
+    const start = i;
+    let bytes = 0;
+    while (i < lines.length && !selected[i]) bytes += lineBytes[i++]!;
+    if (bytes < gapBytes) {
+      selected.fill(1, start, i);
+      remaining += gapBytes - bytes;
+    }
+  }
+  if (remaining < 0) {
+    selected.fill(0);
+    remaining = initial;
+    const primary: number[] = [], details: number[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (keep[i] === 2) select(i);
+      if (keep[i] !== 3) continue;
+      const line = lines[i]!;
+      const important = isDiagnosticLine(line) || FAILURE_ITEM_RE.test(line) || CAUSE_RE.test(line)
+        || (i > 0 && /^\s*error: [|>]/.test(lines[i - 1]!));
+      (important ? primary : details).push(i);
+    }
+    // Serve short errors before long diffs, then share the space for UTF-8
+    // previews among the oversized rows. Emit everything in original order.
+    for (const group of [primary, details]) {
+      group.sort((a, b) => lineBytes[a]! - lineBytes[b]!);
+      const pending = group.filter(i => !select(i));
       const suffix = " ... [diagnostic line truncated; see full log]";
-      const take = Math.min(diagCap, remaining) - Buffer.byteLength(suffix, "utf8") - 1;
-      if (take >= 64) {
+      for (const [index, i] of pending.entries()) {
+        if (select(i)) continue;
+        const share = Math.floor(remaining / (pending.length - index));
+        const take = share - (cost(i) - lineBytes[i]!) - suffix.length - 1;
+        if (take <= 0) continue;
         const sliced = sliceUtf8Head(lines[i]!, take) + suffix;
         overrides.set(i, sliced);
-        selected[i] = 1;
-        diagnosticsTruncated = true;
-        const used = Buffer.byteLength(sliced, "utf8") + 1;
-        diagCap = Math.max(0, diagCap - used);
-        remaining = Math.max(0, remaining - used);
-      } else {
+        lineBytes[i] = Buffer.byteLength(sliced) + 1;
+        select(i);
         diagnosticsTruncated = true;
       }
-    } else {
-      diagnosticsTruncated = true;
     }
+  }
+  for (let i = 0; i < lines.length; i++) if (keep[i] === 1) select(i);
+  const tailReserve = Math.ceil(remaining / 2);
+  for (let i = 0; i < lines.length; i++) {
+    if (!selected[i] && !select(i, remaining - tailReserve)) break;
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!selected[i] && !select(i)) break;
   }
 
-  // Priority 3: Ordinary head & tail with whatever budget remains.
-  let headCap = Math.floor(remaining / 2);
-  for (let i = 0; i < lines.length && headCap > 0; i++) {
-    if (selected[i]) continue;
-    if (lineBytes[i]! <= headCap && lineBytes[i]! <= remaining) {
-      selected[i] = 1;
-      headCap -= lineBytes[i]!;
-      remaining -= lineBytes[i]!;
-    } else {
-      break;
-    }
-  }
-  for (let i = lines.length - 1; i >= 0 && remaining > 0; i--) {
-    if (selected[i]) continue;
-    if (lineBytes[i]! <= remaining) {
-      selected[i] = 1;
-      remaining -= lineBytes[i]!;
-    } else {
-      break;
-    }
-  }
-
-  // Reassemble in original order with concise omission markers.
+  // Expand the omission markers only when there is room.
   const parts: string[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -1685,30 +1884,19 @@ function fitDiagnosticBudget(lines: string[], maxBytes: number): { text: string;
       j++;
     }
     if (skippedDiag) diagnosticsTruncated = true;
-    const omitted = j - i;
-    parts.push(
-      skippedDiag
-        ? `... [${omitted} lines omitted, including truncated failure diagnostics; see full log] ...`
-        : `... [${omitted} lines omitted; see full log] ...`,
-    );
+    const marker = skippedDiag
+      ? `... [${j - i} lines omitted, including truncated failure diagnostics; see full log] ...`
+      : `... [${j - i} lines omitted; see full log] ...`;
+    if (marker.length - gap.length <= remaining) {
+      parts.push(marker);
+      remaining -= marker.length - gap.length;
+    } else {
+      parts.push(gap);
+    }
     i = j;
   }
 
-  let assembled = parts.join("\n");
-  if (Buffer.byteLength(assembled, "utf8") > maxBytes) {
-    // Hard UTF-8 byte ceiling guard (never exceed maxBytes even on single mega-line diagnostics).
-    const marker = "\n... [output truncated; see full log] ...\n";
-    const markerBytes = Buffer.byteLength(marker, "utf8");
-    if (lines.some(isDiagnosticLine)) diagnosticsTruncated = true;
-    if (maxBytes <= markerBytes + 16) {
-      assembled = sliceUtf8Head(assembled, maxBytes);
-    } else {
-      const avail = maxBytes - markerBytes;
-      const headBytes = Math.floor(avail / 2);
-      const tailBytes = avail - headBytes;
-      assembled = `${sliceUtf8Head(assembled, headBytes)}${marker}${sliceUtf8Tail(assembled, tailBytes)}`;
-    }
-  }
+  const assembled = parts.join("\n");
   return { text: assembled, truncated: true, diagnosticsTruncated };
 }
 
@@ -1726,7 +1914,7 @@ export function foldTerminalOutput(
   let foldedLines: string[] | null = null;
   let summaryPrefix = "";
   let minSaved = 0;
-  let isTestWithFailures = false;
+  let failures: LineRange[] = [];
 
   if (intent === "poll") {
     const res = foldPollingLines(lines);
@@ -1738,17 +1926,17 @@ export function foldTerminalOutput(
     const res = foldTestLines(lines);
     if (!res) return null;
     foldedLines = res.lines;
-    isTestWithFailures = res.hasFailures;
-    summaryPrefix = `Folded ${res.foldedPasses} passing tests`;
+    failures = res.failures;
+    summaryPrefix = `Folded ${res.counts}`;
     minSaved = MIN_SAVED_BYTES_TEST;
   }
 
   const foldedRawBytes = Buffer.byteLength(foldedLines.join("\n"), "utf8");
   if (sourceBytes - foldedRawBytes < minSaved) return null;
 
-  const fitted = fitDiagnosticBudget(foldedLines, maxBytes);
+  const fitted = fitDiagnosticBudget(foldedLines, maxBytes, failures);
   const shownBytes = Buffer.byteLength(fitted.text, "utf8");
-  if (isTestWithFailures) {
+  if (intent === "test" && (failures.length || foldedLines.some(isDiagnosticLine))) {
     summaryPrefix += fitted.diagnosticsTruncated
       ? "; some failure diagnostics truncated"
       : "; preserved failure diagnostics";

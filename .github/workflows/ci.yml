@@ -98,7 +98,7 @@ jobs:
         id: suite
         run: npm test
 
-      - name: Compare accelerated commands with the installed tools
+      - name: Compare accelerated commands with installed tools and check Smart Fold against original events
         if: ${{ !cancelled() && steps.suite.outcome != 'skipped' }}
         env:
           PI_PRIME_DIFFERENTIAL_FULL: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}

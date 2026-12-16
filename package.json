@@ -43,7 +43,7 @@
     "postinstall": "node scripts/install-native.mjs",
     "build": "node scripts/install-native.mjs --build",
     "check": "tsc --noEmit",
-    "test:differential": "tsx --test tests/terminal-differential.ts",
+    "test:differential": "tsx --test tests/terminal-differential.ts tests/terminal-smart-fold-differential.ts",
     "pretest": "npm run build",
     "test": "tsx --test \"tests/*.test.ts\" \"tests/*.test.mjs\""
   },

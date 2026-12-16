@@ -432,7 +432,9 @@ export class TerminalRuntime {
       !session.tty && !cancelled && output.maxBytes > 0 && logAvailable && !session.logTruncated
         ? classifyCommandIntent(session.cmd)
         : null;
-    if (!intent || (intent !== "poll" && session.deliveredBytes !== 0)) return null;
+    // A partial test report may consist entirely of a child's stdout. Its
+    // eventual totals cannot correct a pass count already sent to the model.
+    if (!intent || (intent === "test" && (!outputClosed || session.deliveredBytes !== 0))) return null;
 
     let source: string | null = null;
     if (!output.truncated) {
