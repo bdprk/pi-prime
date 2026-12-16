@@ -5,7 +5,7 @@ import { MAX_WAIT_MS, type TerminalOutput } from "./runtime.ts";
 const SESSION_COLORS: ThemeColor[] = ["mdLink", "accent", "syntaxFunction", "syntaxVariable", "syntaxString"];
 type Tone = "pending" | "success" | "error";
 const BACKGROUND: Record<Tone, ThemeBg> = { pending: "toolPendingBg", success: "toolSuccessBg", error: "toolErrorBg" };
-interface Args { cmd?: string; workdir?: string; tty?: boolean; session_id?: number; chars?: string; interrupt?: boolean; yield_time_ms?: number }
+interface Args { cmd?: string; workdir?: string; tty?: boolean; detach?: boolean; session_id?: number; chars?: string; interrupt?: boolean; yield_time_ms?: number }
 interface Context extends Pick<KeybindingHints, "keyHint"> { state: { call?: Box; tone?: Tone }; args: Args | undefined; isError: boolean }
 
 class Heading implements Component {
@@ -90,7 +90,9 @@ export function statusLine(output: TerminalOutput, theme: Theme, options?: { liv
   const live = Boolean(options?.live);
   const glyph = live ? SPINNER[Math.floor(Math.max(0, output.wall_time_seconds) * 2) % SPINNER.length]! : "◐";
   let status: string;
-  if (output.session_id !== undefined) {
+  if (output.detached_pid !== undefined) {
+    status = theme.fg("success", `↗ detached · PID ${output.detached_pid}`);
+  } else if (output.session_id !== undefined) {
     status = theme.fg(sessionColor(output.session_id), `${glyph} #${output.session_id} running`);
   } else if (output.termination_reason === "ctrl_c") {
     status = theme.fg("warning", `■ terminated (Ctrl+C) · exit ${output.exit_code}`);
@@ -116,7 +118,7 @@ export function statusLine(output: TerminalOutput, theme: Theme, options?: { liv
     const tokens = output.original_token_count >= 1000 ? `${(output.original_token_count / 1000).toFixed(1)}k` : String(output.original_token_count);
     line += theme.fg("dim", ` · ~${tokens} tokens`);
   }
-  if (output.full_output_path) line += theme.fg("dim", output.log_truncated ? " · partial log " : " · full log ") + theme.fg("muted", output.full_output_path);
+  if (output.full_output_path) line += theme.fg("dim", output.detached_pid ? " · live log " : output.log_truncated ? " · partial log " : " · full log ") + theme.fg("muted", output.full_output_path);
   return line;
 }
 
@@ -146,7 +148,7 @@ function call(heading: Component, theme: Theme, context: Context): Component {
 function renderResult(result: AgentToolResult<unknown>, options: ToolRenderResultOptions, theme: Theme, context: Context, input = "", defaultWaitMs?: number): Component {
   const output = result.details;
   context.state.tone = options.isPartial || (isOutput(output) && output.session_id !== undefined) ? "pending"
-    : isOutput(output) && output.exit_code === 0 && !context.isError ? "success" : "error";
+    : isOutput(output) && (output.exit_code === 0 || output.detached_pid !== undefined) && !context.isError ? "success" : "error";
   const parts: Component[] = [];
   // Expandable input belongs in the result: HTML exports serialize the call only once.
   if (input) parts.push(preview(formatKeys(input, theme), theme, options.expanded, context.keyHint, true));
@@ -177,7 +179,7 @@ export const execRenderers = {
   renderShell: "self" as const,
   renderCall(args: Args | undefined, theme: Theme, context: Context): Component {
     const cmd = args?.cmd || "...";
-    const meta = [args?.workdir, args?.tty ? "TTY" : undefined].filter(Boolean).map(label => theme.fg("dim", label!)).join("  ");
+    const meta = [args?.workdir, args?.tty ? "TTY" : undefined, args?.detach ? "detach" : undefined].filter(Boolean).map(label => theme.fg("dim", label!)).join("  ");
     const prompt = process.platform === "win32" ? "PS> " : "$ ";
     const title = cmd.split("\n").map((line, i) => theme.fg("toolTitle", theme.bold(`${i ? "" : prompt}${line}`))).join("\n");
     return call(new Heading(title, meta), theme, context);

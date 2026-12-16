@@ -6,16 +6,18 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import ssh2 from "ssh2";
+import { isTerminalOutput } from "../src/codemode/render.ts";
 import { TerminalRuntime, type TerminalOutput } from "../src/terminal/runtime.ts";
 import { alive, createTerminalWorkspace, delay, node, quote, windows } from "./terminal-helpers.ts";
 
 const { Server } = ssh2;
 const { cwd, start } = await createTerminalWorkspace();
 
-test("a redirected server can answer a request after exec_command and session shutdown", async t => {
+test("detach returns a PID and log for a server that outlives exec_command and session shutdown", async t => {
   const { cwd, terminalTools } = await createTerminalWorkspace();
   await writeFile(join(cwd, "server.mjs"), `
     import { existsSync, readFileSync } from "node:fs";
+    console.error("server started");
     const poll = setInterval(() => {
       if (!existsSync("request")) return;
       clearInterval(poll);
@@ -23,23 +25,34 @@ test("a redirected server can answer a request after exec_command and session sh
     }, 25);
     setTimeout(() => clearInterval(poll), 15000).unref();
   `);
-  const program = quote(process.execPath);
-  const cmd = windows
-    ? `Start-Process ${program} -ArgumentList server.mjs -WindowStyle Hidden -RedirectStandardOutput server.log -RedirectStandardError server.err`
-    : `${process.platform === "linux" ? "setsid" : "nohup"} ${program} server.mjs </dev/null >server.log 2>&1 &`;
+  let logPath!: string, rootPid!: number;
   // terminalTools disposes its runtime when the subtest finishes.
-  await t.test("launcher exits normally", async launch => {
-    const result = await terminalTools(launch)("exec_command", { cmd, yield_time_ms: 10_000 });
+  await t.test("the same foreground command runs on every platform", async launch => {
+    const run = terminalTools(launch);
+    const result = await run("exec_command", { cmd: "node server.mjs", detach: true });
     const output = result.structuredContent as TerminalOutput;
-    assert.equal(output.exit_code, 0, output.output);
+    assert.ok(isTerminalOutput(output));
+    assert.ok(output.detached_pid && alive(output.detached_pid));
+    rootPid = output.detached_pid;
+    assert.ok(output.full_output_path);
+    logPath = output.full_output_path;
+    assert.equal(output.session_id, undefined);
+    assert.equal(output.exit_code, undefined);
+    assert.equal(result.isError, false);
+    assert.match(JSON.stringify(result.content), new RegExp(`Detached · PID ${output.detached_pid}`));
+    assert.deepEqual((await run("terminal_sessions", {})).structuredContent, { sessions: [] });
   });
   const nonce = randomUUID();
   await writeFile(join(cwd, "request.tmp"), nonce);
   await rename(join(cwd, "request.tmp"), join(cwd, "request"));
   const deadline = performance.now() + 5000;
   while (performance.now() < deadline) {
-    const log = await readFile(join(cwd, "server.log"), "utf8").catch(() => "");
-    if (log.trim() === `reply ${nonce}`) return;
+    const log = await readFile(logPath, "utf8");
+    // Windows holds a lock on the working directory until pwsh itself exits.
+    if (log.includes(`reply ${nonce}`) && !alive(rootPid)) {
+      assert.match(log, /server started/);
+      return;
+    }
     await delay(25);
   }
   assert.fail("No reply after session shutdown");

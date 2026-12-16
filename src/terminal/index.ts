@@ -14,7 +14,7 @@ import { getModelDisplay, MAX_WAIT_MS, resolveBinaryPath, shellPath, TerminalRun
 
 const waitTime = (usage: string) => Type.Optional(Type.Integer({
   minimum: 0,
-  description: `How long this call waits for output or exit. ${usage} Each wait is capped at ${MAX_WAIT_MS} ms; a running process stays available via its session_id.`,
+  description: `How long this call waits for output or exit. ${usage} Each wait is capped at ${MAX_WAIT_MS} ms. Managed commands stay available via session_id.`,
 }));
 const budget = Type.Optional(Type.Integer({ minimum: 0, description: "Approximate output budget (default 8000 tokens). Use 0 for status only. Truncated output keeps the head and tail; full_output_path points to the log when available." }));
 const reloadKey = Symbol.for("pi-prime.terminal.reload");
@@ -44,7 +44,9 @@ function assertRequiredInt(value: number | undefined, name: string, min: number)
 
 function result(output: TerminalOutput) {
   let status: string;
-  if (output.session_id !== undefined) {
+  if (output.detached_pid !== undefined) {
+    status = `Detached · PID ${output.detached_pid} · check readiness separately`;
+  } else if (output.session_id !== undefined) {
     const state = output.cancelled ? "Wait cancelled; session available" : "Running";
     status = `${state} · session_id=${output.session_id}`;
   } else if (output.termination_reason === "ctrl_c") {
@@ -60,7 +62,7 @@ function result(output: TerminalOutput) {
     display
       ? `${display.summary}${display.truncated ? " (output truncated)." : "."}`
       : output.truncated ? `Output truncated (~${output.original_token_count} tokens).` : "",
-    output.full_output_path ? `${output.log_truncated ? "Partial log" : "Full output"}: ${output.full_output_path}` : "",
+    output.full_output_path ? `${output.detached_pid ? "Live log" : output.log_truncated ? "Partial log" : "Full output"}: ${output.full_output_path}` : "",
     (display ? display.text : output.output).replaceAll("\0", "␀"),
     output.source_context,
   ].filter(Boolean).join("\n");
@@ -101,9 +103,6 @@ export default function betterTerminal(pi: ExtensionAPI): void {
   }
   const windows = process.platform === "win32";
   const shell = windows ? "PowerShell" : "Bash";
-  const server = windows
-    ? "Start-Process server -WindowStyle Hidden -RedirectStandardOutput server.log -RedirectStandardError server.err"
-    : `${process.platform === "linux" ? "setsid" : "nohup"} server </dev/null >server.log 2>&1 &`;
   let runtime: TerminalRuntime | undefined;
   let ended = false;
   const get = async (signal?: AbortSignal) => {
@@ -131,7 +130,7 @@ export default function betterTerminal(pi: ExtensionAPI): void {
       `Run ${windows ? "PowerShell 7" : "Bash"} commands with a clean shell profile.`,
       "Each exec_command starts a fresh shell; variables and cwd changes stay in that session. Use workdir for each command or write_stdin to continue an existing interactive session.",
       "Use tty=true for interactive programs. Set yield_time_ms=0 to return promptly while the command stays managed by this session.",
-      `For a server or daemon that must outlive the session, use \`${server}\` with tty=false, let the launcher exit normally, and check readiness separately.`,
+      "For a server or daemon that must outlive the session, set detach=true and pass the normal foreground command. Check readiness separately.",
       "A finished command succeeds when exit_code is 0; a nonzero exit_code reports failure. A session_id means it is still running; collect more output with write_stdin. Output combines stdout and stderr as received.",
     ].join("\n"),
     promptSnippet: `Run ${shell} commands and start terminal sessions`,
@@ -153,6 +152,7 @@ export default function betterTerminal(pi: ExtensionAPI): void {
       ]).join("\n") }),
       workdir: Type.Optional(Type.String({ description: "Working directory; defaults to the current project directory. Relative workdir values resolve from that directory." })),
       tty: Type.Optional(Type.Boolean({ description: "Use a terminal for interactive programs. Its display can add spaces or wrap lines. For machine-readable output, keep the default pipe with stdin closed." })),
+      detach: Type.Optional(Type.Boolean({ description: "Launch independently of Pi with stdin closed. Returns the root process ID (detached_pid) and a growing log (full_output_path) immediately. No session_id or exit_code. Incompatible with tty=true. Wait and output limits do not apply." })),
       yield_time_ms: waitTime("Default up to 10000 ms; with tty=true the default returns after a quiet output burst. Set a longer wait for long-running commands or to collect multiple output bursts. Use 0 to return promptly."),
       max_output_tokens: budget,
     }, { additionalProperties: false }),
@@ -215,7 +215,7 @@ export default function betterTerminal(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "terminal_sessions",
     label: "Terminal sessions",
-    description: "List terminal sessions or close one by ID. Close requests termination of a managed live tree. If the root has exited, background descendants may continue. For interactive Ctrl+C, use write_stdin.",
+    description: "List managed terminal sessions or close one by ID. Detached processes are outside this list. Close requests termination of a managed live tree. If the root has exited, background descendants may continue. For interactive Ctrl+C, use write_stdin.",
     promptSnippet: "List terminal sessions or close a selected session and its process tree",
     parameters: Type.Object({
       action: Type.Optional(Type.Enum(["list", "close"], { type: "string", description: "Use list (the default) to inspect sessions, or close to stop the selected session's process tree." })),

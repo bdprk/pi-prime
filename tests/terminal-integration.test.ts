@@ -159,7 +159,8 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     assert.match(definition.description, windows ? /PowerShell 7/ : /bash/i);
     assert.match(definition.description, /yield_time_ms=0.*managed by this session/);
     assert.match(definition.description, /outlive the session/);
-    assert.match(definition.description, windows ? /Start-Process/ : process.platform === "linux" ? /setsid/ : /nohup/);
+    assert.match(definition.description, /detach=true.*foreground/);
+    assert.doesNotMatch(definition.description, /Start-Process|setsid|nohup/);
     assert.match(definition.promptSnippet!, windows ? /PowerShell/ : /bash/i);
     assert.match(JSON.stringify(definition.parameters), windows ? /PowerShell script/ : /bash script/i);
     const prompt = windows ? "PS>" : "$";
@@ -203,6 +204,10 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     const sessionIds = async () => ((await sessionsTool.execute("ids", {})).structuredContent as { sessions: { session_id: number }[] }).sessions.map(s => s.session_id);
     const idsBefore = await sessionIds();
     await assert.rejects(exec.execute("cancelled-launch", { cmd: node("") }, AbortSignal.abort()), /Cancelled before launch; the command did not start\./);
+    await assert.rejects(exec.execute("cancelled-detach", { cmd: node(""), detach: true }, AbortSignal.abort()), /Cancelled before launch/);
+    await assert.rejects(exec.execute("invalid-detach-flag", { cmd: node(""), detach: "false" } as never), /detach must be a boolean/);
+    await assert.rejects(exec.execute("interactive-detach", { cmd: node(""), detach: true, tty: true }), /detach=true requires tty=false/);
+    await assert.rejects(exec.execute("invalid-detach", { cmd: node(""), detach: true, workdir: "missing-workdir" }), /ENOENT|cannot find|not found/i);
     const writeTool = session.agent.state.tools.find(tool => tool.name === "write_stdin")!;
     await assert.rejects(writeTool.execute("float-session", { session_id: 1.5 }), /integer >= 1/);
     await assert.rejects(writeTool.execute("missing-session", {} as never), /integer >= 1/);
@@ -260,6 +265,15 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     assert.equal(silent.isError, undefined, JSON.stringify(silent.content));
     assert.match((silent.content[0] as { text: string }).text, /^Script completed\n/);
     assert.doesNotMatch(JSON.stringify(silent.content), /Nested tool outcomes|exited with code 7/);
+    const detached = await codemode.execute("detached", { code: 'text(await tools.exec_command({cmd:"exit 0",detach:true}));' });
+    const launch = JSON.parse((detached.content[1] as { text: string }).text);
+    assert.ok(launch.detached_pid > 0 && launch.full_output_path);
+    assert.equal(launch.session_id, undefined);
+    assert.equal(launch.exit_code, undefined);
+    assert.doesNotMatch(JSON.stringify(detached.content), /Nested tool outcomes|exit undefined|write_stdin/);
+    const silentDetach = await codemode.execute("silent-detach", { code: 'await tools.exec_command({cmd:"exit 0",detach:true});' });
+    assert.match(JSON.stringify(silentDetach.content), /detached PID \d+\. Live log/);
+    assert.doesNotMatch(JSON.stringify(silentDetach.content), /exit undefined|write_stdin/);
     for (const exitCode of [0, 7]) {
       const finished = await codemode.execute("poll-to-exit-" + exitCode, { code:
         "const job = await tools.exec_command(" + JSON.stringify({ cmd: "exit " + exitCode, yield_time_ms: 0 }) + ");\n" +

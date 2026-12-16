@@ -9,6 +9,7 @@ export const terminalOutputSchema = Type.Object({
   output: Type.String(),
   source_context: Type.Optional(Type.String()),
   session_id: Type.Optional(Type.Integer({ minimum: 1 })),
+  detached_pid: Type.Optional(Type.Integer({ minimum: 1, description: "PID of the detached command's root process, which may be the shell. Launch does not confirm readiness." })),
   stdin_pending_bytes: Type.Optional(Type.Integer({ minimum: 1 })),
   exit_code: Type.Optional(Type.Integer()),
   original_token_count: Type.Integer({ minimum: 0 }),

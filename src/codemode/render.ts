@@ -26,11 +26,11 @@ function parseArgs(args: string): Record<string, unknown> {
 
 export function formatTerminalCall(call: Call, theme: Theme): Call {
 	if (call.name === "exec_command") {
-		const { cmd, tty } = parseArgs(call.args);
+		const { cmd, tty, detach } = parseArgs(call.args);
 		if (typeof cmd === "string") {
 			const [first, ...rest] = clean(cmd).trim().split("\n");
 			const more = rest.length ? ` +${rest.length} lines` : "";
-			return { ...call, name: process.platform === "win32" ? "PS>" : "$", args: first + more + (tty ? " TTY" : "") };
+			return { ...call, name: process.platform === "win32" ? "PS>" : "$", args: first + more + (tty ? " TTY" : detach ? " detach" : "") };
 		}
 	}
 	if (call.name === "write_stdin") {
@@ -57,7 +57,9 @@ export function isTerminalOutput(value: unknown): value is TerminalOutput {
 	if (!Check(terminalOutputSchema, value)) return false;
 	const hasSession = value.session_id !== undefined;
 	const hasExitCode = value.exit_code !== undefined;
-	if (hasSession === hasExitCode) return false;
+	const detached = value.detached_pid !== undefined;
+	if (Number(hasSession) + Number(hasExitCode) + Number(detached) !== 1) return false;
+	if (detached && !value.full_output_path) return false;
 	if (value.stdin_pending_bytes !== undefined && !hasSession) return false;
 	return value.termination_reason === undefined || hasExitCode;
 }

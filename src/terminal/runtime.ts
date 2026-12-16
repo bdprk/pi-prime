@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomInt } from "node:crypto";
+import { once } from "node:events";
 import { accessSync, constants, statSync } from "node:fs";
 import { open, readdir, rm, rmdir, utimes, type FileHandle } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
@@ -87,6 +88,7 @@ export type TerminalOutput = {
   output: string;
   source_context?: string;
   session_id?: number;
+  detached_pid?: number;
   stdin_pending_bytes?: number;
   exit_code?: number;
   original_token_count: number;
@@ -202,8 +204,9 @@ async function readBoundedLog(logPath: string, maxBytes: number): Promise<string
 export class TerminalRuntime {
   private fs?: FsRuntime;
   private readonly shell: string;
+  private readonly shellEnv: NodeJS.ProcessEnv;
   private readonly fastShutdown = new AbortController();
-  private readonly fastRequests = new Set<Promise<TerminalOutput | null>>();
+  private readonly pendingLaunches = new Set<Promise<TerminalOutput | null>>();
   private readonly child: ChildProcessWithoutNullStreams;
   readonly ready: Promise<void>;
   readonly sessions = new Map<number, Session>();
@@ -247,17 +250,19 @@ export class TerminalRuntime {
     this.shell = shellPath();
     this.outputDirectory = artifactDirectory("terminal");
     // WSL ps sees one row on pipe stdio. Supply height only, keeping command widths unbounded.
-    this.child = spawn(binary, [this.shell, this.outputDirectory], {
-      stdio: "pipe", windowsHide: true,
-      env: { ...process.env, LINES: "30",
-        PYTHONUNBUFFERED: process.env.PYTHONUNBUFFERED ?? "1",
-        ...(WINDOWS ? {
+    this.shellEnv = {
+      ...process.env, LINES: "30",
+      PYTHONUNBUFFERED: process.env.PYTHONUNBUFFERED ?? "1",
+      ...(WINDOWS ? {
         WSLENV: [process.env.WSLENV, "LINES/u"].filter(Boolean).join(":"),
         // Python 3.13's Windows pyrepl loses non-BMP input. Limit this workaround
         // to terminal children and respect an explicitly selected REPL.
         PYTHON_BASIC_REPL: process.env.PYTHON_BASIC_REPL ?? "1",
         PYTHONUTF8: process.env.PYTHONUTF8 ?? "1",
-      } : {}) },
+      } : {}),
+    };
+    this.child = spawn(binary, [this.shell, this.outputDirectory], {
+      stdio: "pipe", windowsHide: true, env: this.shellEnv,
     });
     let resolveReady!: () => void;
     let rejectReady!: (error: Error) => void;
@@ -627,11 +632,45 @@ export class TerminalRuntime {
     }
   }
 
-  /** An abort rejects with the signal's reason only before launch; afterwards it resolves with cancelled=true. */
+  // Keep this shell outside the bridge's job, with no pipes or log readers
+  // that need to stay alive in Pi.
+  private async launchDetached(cmd: string, cwd: string, started: number, signal?: AbortSignal): Promise<TerminalOutput> {
+    await this.waitReady(signal);
+    const path = join(this.outputDirectory, `${this.allocId()}.log`);
+    const log = await open(path, "wx", 0o600);
+    try {
+      signal?.throwIfAborted();
+      if (this.stopped || this.failure) throw this.failure ?? new Error("terminal session has ended");
+      const args = WINDOWS ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd]
+        : ["--noprofile", "--norc", "-c", cmd];
+      const env: NodeJS.ProcessEnv = { ...this.shellEnv, TERM: "dumb", NO_COLOR: "1", PAGER: "cat", GIT_PAGER: "cat" };
+      if (!WINDOWS) delete env.BASH_ENV;
+      // On Unix detached creates a new session. Windows DETACHED_PROCESS
+      // can make pwsh exit 0 without executing -Command. Launch pwsh hidden
+      // outside the managed Job Object and release the parent's handle.
+      const child = spawn(this.shell, args, {
+        cwd, env, detached: !WINDOWS, windowsHide: true, stdio: ["ignore", log.fd, log.fd],
+      });
+      // Cancellation after spawn must not lose the PID and invite a second launch.
+      await once(child, "spawn");
+      child.unref();
+      this.retainedLogs.add(path);
+      return {
+        detached_pid: child.pid!, full_output_path: path, output: "",
+        original_token_count: 0, wall_time_seconds: wallSeconds(started),
+      };
+    } finally {
+      await log.close().catch(() => {});
+      if (!this.retainedLogs.has(path)) await rm(path, { force: true }).catch(() => {});
+    }
+  }
+
+  /** An abort rejects only before launch. Detached launches always return their receipt. */
   async exec(options: {
     cmd: string;
     cwd: string;
     tty?: boolean;
+    detach?: boolean;
     yield_time_ms?: number;
     max_output_tokens?: number;
     signal?: AbortSignal;
@@ -641,6 +680,15 @@ export class TerminalRuntime {
     validateUnicode(options.cmd, "cmd");
     validateUnicode(options.cwd, "cwd");
     options.signal?.throwIfAborted();
+    if (options.detach !== undefined && typeof options.detach !== "boolean") throw new Error("detach must be a boolean.");
+    if (options.detach) {
+      if (options.tty) throw new Error("detach=true requires tty=false. Use a managed session for interactive commands.");
+      if (this.stopped || this.failure) throw this.failure ?? new Error("terminal session has ended");
+      const launch = this.launchDetached(options.cmd, options.cwd, started, options.signal);
+      this.pendingLaunches.add(launch);
+      try { return await launch; }
+      finally { this.pendingLaunches.delete(launch); }
+    }
     const waitMs = Math.min(MAX_WAIT_MS, Math.max(0, options.yield_time_ms ?? DEFAULT_WAIT_MS));
     const deadline = started + waitMs;
     if (!options.tty && waitMs > 0 && process.env.PI_PRIME_FAST_PATH !== "0") {
@@ -655,7 +703,7 @@ export class TerminalRuntime {
         allocLogId: () => this.allocId(),
         retainLog: (path) => this.retainedLogs.add(path),
       });
-      this.fastRequests.add(request);
+      this.pendingLaunches.add(request);
       try {
         const output = await request;
         if (output) return output;
@@ -663,7 +711,7 @@ export class TerminalRuntime {
         options.signal?.throwIfAborted();
         if (!timeout.aborted || this.stopped) throw error;
       } finally {
-        this.fastRequests.delete(request);
+        this.pendingLaunches.delete(request);
       }
       options.signal?.throwIfAborted();
     }
@@ -872,7 +920,7 @@ export class TerminalRuntime {
         this.child.stdin.destroy();
         this.child.stdout.destroy();
         this.child.stderr.destroy();
-        Promise.all([this.fs?.dispose(), Promise.allSettled(this.fastRequests)])
+        Promise.all([this.fs?.dispose(), Promise.allSettled(this.pendingLaunches)])
           .then(() => this.finishLogs())
           .then(resolve, reject);
       };

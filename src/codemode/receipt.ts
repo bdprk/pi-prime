@@ -177,7 +177,7 @@ export async function nestedReport(calls: readonly NestedCall[], failed: boolean
 	const shown = (text: string) => Boolean(text) && (visible.includes(text) || visible.includes(JSON.stringify(text).slice(1, -1)));
 	const records = calls.flatMap((call, index) => {
 		const recover = failed || call.late;
-		if (!recover && call.status && !call.running) return [];
+		if (!recover && call.status && !call.running && !call.terminal?.detached_pid) return [];
 		const id = call.id ?? String(index + 1);
 		const terminalShown = Boolean(call.terminal && shown(JSON.stringify(call.terminal)));
 		if (!recover && (!call.summary || shown(call.summary) || terminalShown)) return [];
@@ -218,6 +218,9 @@ export function fileOutcome(details: unknown, path: string): string {
 export function nestedOutcome(name: string, outcome: Pick<NestedOutcome, "result" | "isError">, direct: ReadonlySet<string>): string | undefined {
 	const terminal = terminalOutput(name, outcome.result);
 	if (terminal) {
+		if (terminal.detached_pid !== undefined) {
+			return `detached PID ${terminal.detached_pid}. Live log: ${terminal.full_output_path}`;
+		}
 		if (terminal.session_id !== undefined) {
 			const state = terminal.cancelled ? "wait stopped; process may still be running" : "process still running";
 			const poll = terminalNextStep("write_stdin", `{session_id:${terminal.session_id}}`, direct);
