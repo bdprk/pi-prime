@@ -3,7 +3,13 @@
   <h1>pi-prime</h1>
   <p><strong>THE BEST YOU CAN GET.</strong> <em>Until you build your own.</em></p>
   <p>一键安装的 <a href="https://pi.dev">Pi</a> 扩展，提供零依赖、低侵入的 Coding Agent 底座核心升级，并允许您以此为基础个性化您自己的 Agent。<br>代码与全部测试完全开源，欢迎反馈问题、分享复现结果或直接参与改进。</p>
-  <p><a href="https://github.com/l1ngzi/pi-prime/blob/main/README.md">English</a> · <a href="https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.zh-CN.md">高速文件系统评测</a> · <a href="https://github.com/l1ngzi/pi-prime/blob/main/LICENSE">Apache-2.0</a></p>
+  <p>
+    <a href="https://arena.frontierharness.org/review/#run-70"><img alt="FrontierHarness Arena Lite 92% #1" src="https://img.shields.io/badge/FrontierHarness_Arena_Lite-92%25_%231-C4321D?style=flat&labelColor=101419"></a>
+    <a href="https://www.npmjs.com/package/pi-prime"><img alt="npm version" src="https://img.shields.io/npm/v/pi-prime?style=flat&label=npm&color=1D3557&labelColor=101419"></a>
+    <a href="https://pi.dev"><img alt="Pi Extension" src="https://img.shields.io/badge/Pi-extension-1D3557?style=flat&labelColor=101419"></a>
+    <a href="https://github.com/l1ngzi/pi-prime/blob/main/LICENSE"><img alt="Apache-2.0 License" src="https://img.shields.io/badge/license-Apache--2.0-565B61?style=flat&labelColor=101419"></a>
+  </p>
+  <p><a href="https://github.com/l1ngzi/pi-prime/blob/main/README.md">English</a> · <a href="https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.zh-CN.md">高速文件系统评测</a></p>
 </div>
 
 ```bash
