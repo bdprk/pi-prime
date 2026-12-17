@@ -79,7 +79,9 @@ test("codemode output defaults leave nested tool parameters and descriptions int
   } as never);
   const description = prepared!.descriptions!.codemode;
   assert.match(description, /"max_output_tokens": 10000/);
-  assert.match(description, /timeout_ms for a script-wide deadline/);
+  assert.match(description, /yield_time_ms` limits this wait/);
+  assert.match(description, /timeout_ms` for a script-wide deadline.*worker/);
+  assert.match(description, /job_id.*no executable code.*session_id/);
   const parameters = nested[0].parameters as unknown as { properties: { yield_time_ms: { description: string } } };
   assert.ok(description.includes(parameters.properties.yield_time_ms.description));
 });
@@ -353,6 +355,7 @@ test("codemode documents its actual runtime and preserves explicit JSON serializ
   assert.match(builtin.description, /QuickJS/);
   assert.match(builtin.description, /Node APIs.*run Node in the terminal/);
   assert.match(builtin.description, /Models API reference/);
+  assert.match(builtin.description, /Store updates.*success.*background script.*collect/);
   const result = await builtin.execute("runtime-contract", { code: `
     text({ url: typeof URL, buffer: typeof Buffer, process: typeof process,
       serializedError: JSON.stringify(new Error("explicit JSON")) });
@@ -1093,11 +1096,16 @@ test("codemode worker saturation, zero-worker cancel, cold yield_time_ms=0, hard
   const busy = await script.execute("fill-3", { code: '// @options: {"yield_time_ms": 0}\nreturn await tools.hold({ tag: "third" });' });
   assert.equal(busy.isError, true);
   assert.match(getText(busy), /occupied by active scripts/);
+  const wait = getText(busy).match(/^\/\/ @options: (.+)\n\/\/ wait$/m);
+  assert.ok(wait, getText(busy));
+  assert.deepEqual(JSON.parse(wait[1]), { job_id: id1 });
   assert.ok(getText(busy).includes(id1) && getText(busy).includes(id2), getText(busy));
   assert.equal(thirdRuns, 0, "rejected busy submission must never execute");
 
   // Zero-worker cancel frees worker 1 even when all workers are occupied.
-  const cancelled1 = await script.execute("cancel-1", { code: `// @options: {"job_id": ${JSON.stringify(id1)}, "cancel": true}\n// cancel` });
+  const cancel = getText(bg1).match(/^\/\/ @options: .+\n\/\/ cancel$/m);
+  assert.ok(cancel, getText(bg1));
+  const cancelled1 = await script.execute("cancel-1", { code: cancel[0] });
   assert.equal(cancelled1.isError, undefined);
   assert.match(getText(cancelled1), /Script cancelled/);
 
@@ -1860,7 +1868,8 @@ test("codemode sections, api() lookup, mid-run fallback, and zero listener leaks
   };
   const gptPrepared = script.prepareLoadout!(loadout as never)!;
   assert.deepEqual(gptPrepared.hiddenDeclarations, ["read", "exec_command"]);
-  assert.match(gptPrepared.descriptions!.codemode, /`codemode` section/);
+  assert.match(gptPrepared.descriptions!.codemode, /`codemode` section.*independent calls concurrently/);
+  assert.doesNotMatch(gptPrepared.descriptions!.codemode, /Prefer direct calls/);
   assert.match(gptPrepared.descriptions!.codemode, /await api\(\.\.\.\)/);
   assert.doesNotMatch(gptPrepared.descriptions!.codemode, /### `exec_command`/);
 
@@ -1872,6 +1881,7 @@ test("codemode sections, api() lookup, mid-run fallback, and zero listener leaks
   assert.match(nonGptSections.codemode, /- memory: Session memory tools/);
   const nonGptPrepared = script.prepareLoadout!(loadout as never)!;
   assert.equal(nonGptPrepared.hiddenDeclarations, undefined);
+  assert.match(nonGptPrepared.descriptions!.codemode, /Prefer direct calls.*independent calls in the same turn/);
   assert.equal(nonGptPrepared.descriptions?.read, undefined, "text-only tools must not repeat resolves-to-string");
   assert.match(nonGptPrepared.descriptions!.exec_command, /Codemode: `tools\.exec_command\(args\)` resolves to/);
 
@@ -1895,7 +1905,7 @@ test("codemode sections, api() lookup, mid-run fallback, and zero listener leaks
     callable: [updatedRead, execTool, recallTool],
     registered: [script, updatedRead, execTool, recallTool],
   } as never)!;
-  assert.match(deltaPrepared.descriptions!.codemode, /`codemode` section and listed below/);
+  assert.match(deltaPrepared.descriptions!.codemode, /`codemode` section and those listed below/);
   assert.match(deltaPrepared.descriptions!.codemode, /### `read`/);
   assert.match(deltaPrepared.descriptions!.codemode, /updated mid-run/);
   assert.doesNotMatch(deltaPrepared.descriptions!.codemode, /### `exec_command`/);

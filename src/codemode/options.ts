@@ -27,16 +27,21 @@ export function alignTruncation(text: string): string {
 export function scriptDescription(description: string): string {
 	const docsPath = /When a script does not work as described: (.+codemode\.md)\./.exec(description)?.[1];
 	const lines = [
-		"Run JavaScript in QuickJS with top-level await and return. Use tools for files, shell and network access. For Node APIs such as Buffer and process, run Node in the terminal.",
-		"- `await tools.<name>(args)` returns text or the declared structured result. Calls without structured error results throw on failure. Check returned status before dependent work; for a shell command, exit_code=0 means success and session_id allows another wait.",
-		"- Pending waits stop when the script ends. Started processes and completed actions can remain in effect.",
-		`- Optional first line: \`// @options: {"max_output_tokens": ${DEFAULT_SCRIPT_OUTPUT_TOKENS}, "yield_time_ms": ${DEFAULT_CODEMODE_YIELD_MS}}\`. Scripts running past yield_time_ms (default ${DEFAULT_CODEMODE_YIELD_MS} ms, max ${MAX_WAIT_MS} ms; 0 starts in background) continue in background and return a job_id to collect or cancel later via \`// @options: {"job_id": "...", "yield_time_ms": ...}\` or \`"cancel": true\`. Set timeout_ms for a script-wide deadline.`,
+		"Filter, join or compare results in codemode. Chain calls when earlier results determine whether and how to proceed. Return the evidence needed to interpret the outcome, including any counterexamples.",
 		"",
-		"Globals:",
-		"- `text(value)`, `image(imageBlockOrDataUrlOrBase64)`, `console.log(...)`, and `return` show results. Pass Errors and Promise.allSettled results directly to preserve error fields. Use `exit()` to end the script.",
-		"- `store(key, value)` and `load(key)` share JSON on this branch. Store changes are saved only when the script succeeds.",
-		"- `await api(...)` inspects callable APIs (a namespace, tool names, or `{ query, namespace? }` to search); `ALL_TOOLS`, `await searchTools(query, { limit?, namespace? })`, `await describeTool(name)`, and `await describeNamespace(name)` also discover callable tools. Call them with `tools`. `describeTool(name)` throws if the tool is unavailable.",
-		`- \`models\`: classifiers and image generation.${docsPath ? ` Models API reference: ${docsPath}.` : ""}`,
+		"QuickJS runs the body of an async function with top-level `await` and `return`. Use tools for files, shell and network access. For Node APIs such as `Buffer` and `process`, run Node in the terminal.",
+		"- `await tools.<name>(args)` yields text or the declared result. Calls can reject or report failure in the result itself. Check fields such as `isError` and `exit_code` before relying on success.",
+		"- Use `Promise.allSettled` when the other results still matter after a rejection. Exiting the script ends pending waits. Completed actions persist and processes may keep running.",
+		"- `return`, `text(value)` and `console.log(...)` show results. Pass errors and settled results directly to preserve error details. `image(value)` displays an image block, data URL or base64 image. `exit()` ends the script successfully.",
+		"- `store(key, value)` and `load(key)` share JSON across scripts on this branch. Store updates persist only on success. For a background script, that happens when you collect its result.",
+		"",
+		`Optional first line (defaults shown)\n\`${CODEMODE_OPTIONS_PREFIX} {"max_output_tokens": ${DEFAULT_SCRIPT_OUTPUT_TOKENS}, "yield_time_ms": ${DEFAULT_CODEMODE_YIELD_MS}}\``,
+		`- \`yield_time_ms\` limits this wait (max ${MAX_WAIT_MS} ms, 0 for immediate return). Set \`timeout_ms\` for a script-wide deadline including the wait for a worker.`,
+		"- If the wait expires mid-script, execution continues in the background. To wait, collect once or cancel, send the `job_id` in a new codemode call with no executable code. A terminal `session_id` tracks the command separately.",
+		"",
+		"Discover tools callable from this script with `await api(...)`. A tool name gives its full signature, a namespace lists its tools and `{query, namespace?, limit?}` searches by capability. One call can combine lookups.",
+		"- `ALL_TOOLS`, `await searchTools(query, {limit?, namespace?})` and `await describeNamespace(name)` expose the catalog as data. `await describeTool(name)` throws if the tool is unavailable.",
+		`- \`models\` supports classification and image generation.${docsPath ? ` See ${docsPath} for the Models API reference.` : ""}`,
 	];
 	return lines.join("\n");
 }

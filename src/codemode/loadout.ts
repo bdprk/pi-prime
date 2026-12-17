@@ -113,19 +113,18 @@ export function prepareCodemodeLoadout(
 		? [...sectionWrittenTools.keys()].filter(name => !callableNames.has(name))
 		: [];
 	const removedNote = removedWritten.length > 0 ? ` No longer callable this turn: ${removedWritten.join(", ")}.` : "";
-	const discoverHint = "Discover other callable APIs with `api(...)` or `searchTools(query)`.";
 	// A mid-run model switch rebuilds descriptions but reuses the system prompt rules,
 	// so routing that depends on the tool surface lives here and the rule below fits both.
 	let routing: string;
 	if (mode === "only") {
 		const targetSurface = fallbackSection && hasWrittenHidden
-			? "the tools in the `codemode` section and listed below"
+			? "the tools in the `codemode` section and those listed below"
 			: fallbackSection
 				? "the tools listed below"
 				: "the tools in the `codemode` section";
-		routing = `Use codemode for routine calls to ${targetSurface}, batching independent calls in one script. ${discoverHint}${removedNote}`;
+		routing = `Call ${targetSurface} via \`tools\`. Run independent calls concurrently in one script.${removedNote}`;
 	} else {
-		routing = "Call other tools directly for straightforward calls and independent parallel work. Use codemode for dependent chains, filtering, and aggregation.";
+		routing = "Prefer direct calls when the results are useful as returned, issuing independent calls in the same turn.";
 	}
 	const fullDescription = fallbackSection ? `${routing}\n\n${docs}\n\n${fallbackSection}` : `${routing}\n\n${docs}`;
 	return { ...prepared, descriptions: { ...prepared?.descriptions, [tool.name]: fullDescription } };

@@ -5,11 +5,11 @@ import { isDeclarableInputSchema, isDiscoverable, parseToolQuery, searchDescript
 import { defaultToolOptions, isGptModel } from "./tool-mode.ts";
 import { isRecord } from "./utils.ts";
 
-const description = "Find tools by capability. Results show the current entry point or load a matching tool for direct calls on the next turn. Pass a short capability query or exact tool names separated by spaces.";
+const description = "Find tools by capability or name. Results show how to call each match. Newly loaded tools accept direct calls on the next turn.";
 const defaultLimit = 8;
 const parameters = Type.Object({
-	query: Type.String({ minLength: 1, description: "Capability to find, or exact tool names separated by spaces." }),
-	limit: Type.Optional(Type.Integer({ minimum: 1, description: `Maximum tools to return. Defaults to ${defaultLimit}.` })),
+	query: Type.String({ minLength: 1, description: "Describe a capability or list exact names in priority order. Separate names with spaces or commas." }),
+	limit: Type.Optional(Type.Integer({ minimum: 1, description: `Maximum matches, including tools already available (default ${defaultLimit}).` })),
 });
 
 // Pi rechecks candidate schemas before ranking and mistakes keys in $defs and
@@ -64,7 +64,7 @@ export default function toolSearch(pi: ExtensionAPI): void {
 				...tool,
 				...defaultToolOptions(),
 				description,
-				promptSnippet: "Find and load tools for direct calls",
+				promptSnippet: "Find tools and load matches for direct calls",
 				parameters,
 				executionMode: "sequential",
 				prepareLoadout(loadout) {
@@ -74,7 +74,7 @@ export default function toolSearch(pi: ExtensionAPI): void {
 					}
 					const hasCodemode = loadout.declared.some(tool => tool.name === "codemode");
 					return { descriptions: { [tool.name]: description + (hasCodemode
-						? " For calls inside codemode, use api(...), searchTools(query), or describeTool(name)."
+						? " Inside codemode, use api(...) or searchTools(query) to discover callable tools without loading them for direct use."
 						: "") } };
 				},
 				async execute(...args) {
@@ -113,7 +113,7 @@ export default function toolSearch(pi: ExtensionAPI): void {
 							const group = [name];
 							while (i < visible.length && route(visible[i]) === entry) group.push(visible[i++]);
 							lines.push(entry === "direct" ? `Already available for direct calls: ${group.join(", ")}.`
-								: `Available inside codemode: ${group.join(", ")}. Call tools.<name>(args) directly, or use api(name) / describeTool(name) if unlisted.`);
+								: `Available inside codemode: ${group.join(", ")}. Use \`await api(name)\` for signatures or \`await tools.<name>(args)\` to call a tool.`);
 						}
 					}
 					const unavailable = explicit ? names.filter(name => registered.has(name) && !route(name)) : [];
@@ -124,7 +124,7 @@ export default function toolSearch(pi: ExtensionAPI): void {
 					return {
 						content: [{
 							type: "text",
-							text: lines.length ? lines.join("\n") : "No matching tools found for this query. Try an exact tool name or describe the capability in a few words.",
+							text: lines.length ? lines.join("\n") : "No matching tools found. Try an exact name or a short description of the capability.",
 						}],
 						details: { loaded },
 					};

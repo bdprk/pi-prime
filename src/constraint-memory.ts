@@ -13,13 +13,13 @@ export function savedConstraints(branch: SessionEntry[]): string[] {
 	return [];
 }
 
-export function constraintFooter(saved: readonly string[]): string {
+export function constraintFooter(saved: readonly string[], canRecall = true): string {
 	if (!saved.length) return "";
 	const start = "\n\n<user-constraints>\n";
 	const end = "\n</user-constraints>";
 	const lines = saved.map(text => `- ${text}`);
 	const full = start + lines.join("\n") + end;
-	if (full.length <= MAX_FOOTER_CHARS) return full;
+	if (!canRecall || full.length <= MAX_FOOTER_CHARS) return full;
 
 	// Display whole instructions so a shortened line cannot lose a qualifier.
 	const more = "Read the full list with session_recall({constraints:true}).";

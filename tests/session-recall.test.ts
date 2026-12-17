@@ -86,7 +86,7 @@ test("recall searches original pre-compaction text, respects branch edits, and p
 	assert.equal(((await call({ query: 'obsolete-sensitive-value "production allowed" sibling-branch-secret' })).details as { matches: number }).matches, 0);
 	await assert.rejects(call({ entryId: sibling }), /current branch/);
 	await assert.rejects(call({ entryId: removed }), /current branch/);
-	await assert.rejects(call({ entryId: output, role: "user" }), /Use \{entryId/);
+	await assert.rejects(call({ entryId: output, role: "user" }), /\{entryId\}.*Only searches take role/);
 	assert.match(textOf(await call({ entryId: output, offset: 20000 })), /End of entry/);
 	assert.match(textOf(await call({ query: "extension", role: "user", offset: 5 })), /No more results/);
 	assert.equal(JSON.stringify(session.getEntries()), before);
@@ -151,7 +151,7 @@ test("constraint pages use branch checkpoints, enforce exclusive modes and prese
 	assert.match(textOf(await call({ constraints: true })), /No separate user instructions were saved\.$/);
 	for (const args of [{ entryId: "id" }, { query: "term" }, { role: "user" }]) {
 		await assert.rejects(call({ ...args, constraints: true }), {
-			message: "Use {entryId, offset?}, {query, role?, offset?}, {toolName, isError?, offset?}, or {constraints:true, offset?}.",
+			message: /\{ref\}.*\{entryId\}.*\{constraints:true\}.*query, toolName or isError.*offset/,
 		});
 	}
 	const kept = session.appendMessage({ role: "user", content: "Continue", timestamp: 0 });

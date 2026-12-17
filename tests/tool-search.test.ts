@@ -379,7 +379,8 @@ test("non-declarable MCP tool schemas (including $defs/definitions/patternProper
 	connecting = true;
 	const pending = registered.prepareLoadout!({ declared: [registered], callable: [] } as never);
 	assert.equal(pending?.hiddenDeclarations, undefined);
-	assert.ok(pending?.descriptions?.tool_search);
+	assert.match(pending?.descriptions?.tool_search ?? "", /direct calls on the next turn/);
+	assert.doesNotMatch(pending?.descriptions?.tool_search ?? "", /codemode|searchTools/);
 	connecting = false;
 
 	// prepareLoadout advertises api(...) whenever codemode is declared.

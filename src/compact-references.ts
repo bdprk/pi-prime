@@ -33,8 +33,20 @@ export function branchReferences(branch: SessionEntry[]): Map<number, Reference>
 // endpoints. Expanding a range would invent citations for unrelated entries.
 const TAGS = /\[@(\d+(?:[ \t,@–—-]+\d+)*)\]/g;
 
+function tagNumbers(group: string): number[] {
+	return (group.match(/\d+/g) ?? []).map(Number);
+}
+
 export function withoutTags(text: string): string {
 	return text.replace(TAGS, "").trim();
+}
+
+// The rewrite sees only the draft. Validate its labels before resolve()
+// assigns branch-local numbers, while both texts still use the same IDs.
+export function validCitationRewrite(draft: string, revised: string): boolean {
+	const refs = (text: string) => [...text.matchAll(TAGS)].flatMap(([, group]) => tagNumbers(group));
+	const allowed = new Set(refs(draft));
+	return !!withoutTags(revised) && refs(revised).every(ref => allowed.has(ref));
 }
 
 // Offsets use the same visible text as session_recall, including its role label.
@@ -122,8 +134,8 @@ export function createCitations(branch: SessionEntry[], firstKeptEntryId: string
 		const added = new Map<number, Reference>();
 		const summary = draft.replace(TAGS, (_marker, group: string) => {
 			const labels = new Set<string>();
-			for (const n of group.match(/\d+/g) ?? []) {
-				const target = offered.get(Number(n));
+			for (const n of tagNumbers(group)) {
+				const target = offered.get(n);
 				if (!target) continue;
 				if (target.ref > high && !added.has(target.ref)) {
 					added.set(target.ref, { ...target, ref: high + added.size + 1 });

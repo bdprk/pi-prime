@@ -403,12 +403,12 @@ export default function codemode(pi: ExtensionAPI): void {
 		}
 		const cancellable = sameEpoch.find(job => job.detached && jobs.has(job.id));
 		const hint = cancellable
-			? `\nCollect or cancel a background script without needing a worker:\n${CODEMODE_OPTIONS_PREFIX} {"job_id": ${JSON.stringify(cancellable.id)}, "cancel": true}\n// cancel`
+			? `\nYou can wait for a background job even when all workers are busy. Add "cancel": true to request cancellation.\n${CODEMODE_OPTIONS_PREFIX} {"job_id": ${JSON.stringify(cancellable.id)}}\n// wait`
 			: "";
 		return attachPendingSessionUsage({
 			content: [{
 				type: "text",
-				text: `All ${maxCodemodeWorkers()} codemode workers are currently occupied by active scripts. The new script did not start and is safe to retry.\n${listLines.join("\n")}${hint}`,
+				text: `All ${maxCodemodeWorkers()} codemode workers are currently occupied by active scripts. The new script did not start. Retry when a worker is free.\n${listLines.join("\n")}${hint}`,
 			}],
 			details: { calls: [] },
 			isError: true,

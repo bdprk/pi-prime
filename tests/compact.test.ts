@@ -155,6 +155,8 @@ test("the active model combines split history in one lean handoff and carries fi
 	assert.equal(call.model, active);
 	assert.equal(call.options.reasoning, "medium");
 	assert.equal(call.options.maxTokens, active.maxTokens);
+	assert.match(call.system, /\[entryId=\.\.\.\]/);
+	assert.doesNotMatch(call.system, /\[@number\]/);
 	assert.equal(call.options.signal, input.signal);
 	assert.equal(call.options.cacheRetention, "none");
 	assert.ok(!("apiKey" in call.options));
@@ -434,6 +436,7 @@ test("saved instructions are numbered across compactions, deduplicated, replaced
 	assert.deepEqual(third.details.constraints, [logs, replacement]);
 	assert.ok(!third.summary.includes(permission));
 	assert.match(f.calls[2].source, /Staging may now publish/);
+	assert.match(f.calls[2].system, /partial change.*retire the old ID.*revised instruction in remember.*unaffected terms/);
 
 	const leaf = session.getLeafId()!;
 	session.branch(parent);
@@ -479,6 +482,56 @@ test("the constraint footer displays a 2200-character fit verbatim and never cut
 	const overflow = constraintFooter([exact + "x"]);
 	assert.ok(!overflow.includes(exact));
 	assert.match(overflow, /Read the full list with session_recall\(\{constraints:true\}\)\./);
+});
+
+test("without recall the full constraint footer counts against the handoff budget across tool changes", async () => {
+	const long = "Keep these records: " + "export manifest, ".repeat(170) + "except for drafts.";
+	const rules = [long, "Ask before publishing."];
+	const footer = `\n\n<user-constraints>\n- ${long}\n- ${rules[1]}\n</user-constraints>`;
+	const budget = 6000 - footer.length;
+	const f = setup({ exposure: "absent", reply: (_call, i) => assistant(i === 1
+		? draft("x".repeat(5300), rules) : "Export pending.") });
+	const { session } = f;
+	session.appendMessage(user(rules.join("\n")));
+	session.appendMessage(user("Continue.", 1));
+	const first = await f.success(prepare(session));
+	assert.equal(first.summary, "Export pending." + footer);
+	assert.ok(f.calls[1].system.includes(`within ${budget} characters`));
+	save(session, first);
+
+	for (const exposure of ["hidden", "direct", "absent"] as const) {
+		session.appendMessage(user("Continue.", session.getBranch().length));
+		const next = setup({ session, exposure });
+		const result = await next.success(prepare(session));
+		assert.deepEqual(result.details.constraints, rules);
+		assert.doesNotMatch(next.calls[0].source, /<user-constraints>|Read the full list with session_recall/);
+		assert.ok(next.calls[0].source.includes(JSON.stringify({ id: 1, text: long })));
+		if (exposure === "direct") {
+			assert.match(result.summary, /session_recall\(\{constraints:true\}\)/);
+			assert.ok(!result.summary.includes(long));
+		} else {
+			assert.equal(result.summary, "Summary" + footer);
+			assert.ok(next.calls[0].system.includes(`within ${budget} characters`));
+		}
+		save(session, result);
+	}
+});
+
+test("constraints larger than the whole handoff still leave room for a useful summary without recall", async () => {
+	const long = "Keep " + "the original, ".repeat(450) + "unless explicitly released.";
+	const summary = "Awaiting approval. ".repeat(10).trim();
+	const f = setup({ exposure: "hidden", reply: (_call, i) => assistant(draft(summary, i === 1 ? [long] : [])) });
+	f.session.appendMessage(user(long));
+	for (const turn of [1, 2]) {
+		f.session.appendMessage(user("Continue.", turn));
+		const result = await f.success(prepare(f.session));
+		assert.ok(result.summary.startsWith(summary));
+		assert.ok(result.summary.includes(long));
+		assert.doesNotMatch(result.summary, /session_recall/);
+		assert.equal(f.calls.length, turn);
+		assert.ok(Number(f.calls[turn - 1].system.match(/within (\d+) characters/)?.[1]) >= summary.length);
+		save(f.session, result);
+	}
 });
 
 test("oversized instructions stay whole in paginated recall across native fallback and leave room for shorter instructions", async () => {
@@ -752,6 +805,8 @@ test("tighten once, keep complete handoffs and combine usage including failed re
 		} });
 		const c = await f.success();
 		assert.equal(f.calls.length, 2);
+		assert.match(f.calls[1].system, /Return only the revised Markdown handoff/);
+		assert.doesNotMatch(f.calls[1].system, /Return only valid JSON/);
 		assert.equal(c.summary.split("\n\n<user-constraints>")[0], expected!);
 		assert.ok(c.summary.includes(condition));
 		assert.deepEqual(c.details.constraints, [condition]);
@@ -1097,6 +1152,8 @@ test("citations open the selected user section without copying it into later han
 	save(session, first);
 	assert.match(first.summary, /^Plan \[@1\] again \[@1\] start \[@2\]\./);
 	assert.match(first.summary, /session_recall\(\{ref:n\}\)/);
+	assert.match(f.calls[0].system, /\[@number\]/);
+	assert.doesNotMatch(f.calls[0].system, /\[entryId=/);
 	assert.doesNotMatch(JSON.stringify(first), /Exact detail|😊|🥳/);
 	const page = await f.recall({ ref: 1 });
 	assert.match(page.text, /### Revise the parser\nExact detail 🥳/);
@@ -1165,12 +1222,32 @@ test("only visible originals before the cut can earn citations, including edits 
 	await assert.rejects(f.recall({ ref: 3 }), /Unknown citation/);
 });
 
-test("a rewrite commits only its own tags and ranges keep just the cited endpoints", async () => {
+test("a rewrite introducing a citation absent from the draft falls back before reference numbering", async () => {
+	await configure({ experiment: "references" });
+	for (const revision of ["Keep logs [@1].", "Keep logs [@2, @1].", "Keep logs [@2–@999]."]) {
+		const session = SessionManager.inMemory();
+		session.appendMessage(user("Check staging only."));
+		const logs = session.appendMessage(user("Keep the logs.", 1));
+		session.appendMessage(user("Continue.", 2));
+		const original = "Keep logs [@2]. " + "detail ".repeat(1200).trim();
+		const f = setup({ session, reply: (_call, i) => assistant(i === 1 ? draft(original) : revision) });
+		const result = await f.success(prepare(session));
+		assert.equal(f.calls.length, 2);
+		assert.equal(result.usage.totalTokens, 2 * usage.totalTokens);
+		assert.ok(result.summary.startsWith(original.replace("[@2]", "[@1]")));
+		assert.deepEqual(result.details.references, [{ ref: 1, entryId: logs, offset: 0, editId: undefined }]);
+		save(session, result);
+		assert.match((await f.recall({ ref: 1 })).text, /Keep the logs\./);
+		await assert.rejects(f.recall({ ref: 2 }), /Unknown citation/);
+	}
+});
+
+test("a rewrite may reorder, repeat and drop citations while ranges keep only explicit endpoints", async () => {
 	await configure({ experiment: "references" });
 	const session = SessionManager.inMemory();
 	for (const [i, text] of ["First.", "Discard.", "Last.", "Retained."].entries()) session.appendMessage(user(text, i));
 	const f = setup({ session, reply: (_call, i) => assistant(i === 1
-		? draft("Read [@2]. " + "long ".repeat(1600)) : "Evidence [@1–@3] and again [@3].") });
+		? draft("Read [@3, @2, @1]. " + "long ".repeat(1600)) : "Evidence [@1–@3] and again [@3].") });
 	const result = await f.success(prepare(session));
 	assert.equal(f.calls.length, 2);
 	assert.equal(result.usage.totalTokens, 2 * usage.totalTokens);

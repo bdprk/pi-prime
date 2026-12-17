@@ -251,10 +251,10 @@ export function runningStatusResult(job: BackgroundJob, options: { waitCancelled
 		heading,
 		meta.join(" · "),
 		...(activity ? [`Progress: ${activity}`] : []),
-		"Continue other work, or wait/collect the final result later with codemode:",
+		"Continue independent work or wait in a new codemode call. Set yield_time_ms to 0 to poll.",
 		`${CODEMODE_OPTIONS_PREFIX} {"job_id": ${JSON.stringify(job.id)}, "yield_time_ms": ${DEFAULT_CODEMODE_YIELD_MS}}`,
 		"// wait",
-		"To cancel this background script:",
+		"Request cancellation with a separate call.",
 		`${CODEMODE_OPTIONS_PREFIX} {"job_id": ${JSON.stringify(job.id)}, "cancel": true}`,
 		"// cancel",
 	];

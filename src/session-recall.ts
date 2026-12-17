@@ -67,17 +67,17 @@ export default function sessionRecall(pi: ExtensionAPI): void {
 		label: "Recall session history",
 		exposure: "direct",
 		defaultActive: false,
-		promptGuidelines: ["Use session_recall to recover an earlier decision, correction, or exact wording omitted by compaction."],
-		description: "Recall this branch's history before and after compaction. Use {ref} for a cited page, {entryId} for visible text, {query, role?} to search, {toolName, isError?} for tool receipts, or {constraints:true} for saved instructions. Later user corrections take precedence.",
+		promptGuidelines: ["Use session_recall when a missing detail could change the work. For questions of scope or permission, trace the user's wording through later corrections."],
+		description: "Search this branch's history across compactions by text, tool or outcome. Open a cited passage with {ref}, a visible entry with {entryId} or saved user instructions with {constraints:true}.",
 		parameters: Type.Object({
-			ref: Type.Optional(Type.Integer({ minimum: 1, description: "Number in a handoff citation [@n]. Opens the cited page of the original entry." })),
-			query: Type.Optional(Type.String({ description: "Space-separated words or quoted phrases. Any match can return an entry." })),
-			toolName: Type.Optional(Type.String({ description: "Exact tool name. Matches result entries including recorded nested calls. Query is optional." })),
-			isError: Type.Optional(Type.Boolean({ description: "Filter tool receipts by failure (true) or success (false). With toolName, both must match the same call." })),
-			entryId: Type.Optional(Type.String({ description: "Exact ID from a citation or search result." })),
-			role: Type.Optional(Type.Enum(["user", "assistant", "toolResult", "custom", "compaction", "branch_summary"], { type: "string", description: "Filter query matches to one kind of entry." })),
-			constraints: Type.Optional(Type.Boolean({ description: "Read the most recently saved user instructions on this branch." })),
-			offset: Type.Optional(Type.Integer({ minimum: 0, description: "Use the next offset shown in the previous response. Search offsets count entries. Other offsets count characters." })),
+			ref: Type.Optional(Type.Integer({ minimum: 1, description: "For [@n], pass n. Omit offset to start at the cited passage." })),
+			query: Type.Optional(Type.String({ description: "Case-insensitive words or double-quoted phrases. Any of the first 12 distinct terms can match." })),
+			toolName: Type.Optional(Type.String({ description: "Exact name of a tool, including a recorded nested call. Combine with query to search within matching entries." })),
+			isError: Type.Optional(Type.Boolean({ description: "Filter by tool failure (true) or success (false). With toolName, both filters apply to the same call." })),
+			entryId: Type.Optional(Type.String({ description: "Exact entry ID from a handoff or search result. Returns visible text, one page at a time." })),
+			role: Type.Optional(Type.Enum(["user", "assistant", "toolResult", "custom", "compaction", "branch_summary"], { type: "string", description: "Restrict a search to one role. Tool filters imply toolResult." })),
+			constraints: Type.Optional(Type.Boolean({ description: "Read the last saved set of user instructions. Later user corrections take precedence." })),
+			offset: Type.Optional(Type.Integer({ minimum: 0, description: "Reuse the offset shown. Searches count matches. Text offsets count characters from the start, even with ref." })),
 		}, { additionalProperties: false }),
 		async execute(callId, args, signal, _onUpdate, ctx) {
 			const { query, role, toolName, isError, constraints, ref, offset = 0 } = args;
@@ -92,7 +92,7 @@ export default function sessionRecall(pi: ExtensionAPI): void {
 			if (ref !== undefined && !citation) throw new Error("Unknown citation on this branch. Search by topic instead.");
 			const entryId = citation?.entryId ?? args.entryId;
 			if ((entryId !== undefined && search) || (constraints && (entryId !== undefined || search))) {
-				throw new Error("Use {entryId, offset?}, {query, role?, offset?}, {toolName, isError?, offset?}, or {constraints:true, offset?}.");
+				throw new Error("Choose one of {ref}, {entryId}, {constraints:true} or a search by query, toolName or isError. Only searches take role. Any mode accepts offset.");
 			}
 			if (filtered && role && role !== "toolResult") throw new Error("Tool filters require role toolResult or no role.");
 			if (toolName !== undefined && !toolName.trim()) throw new Error("Supply a non-empty toolName.");
@@ -126,7 +126,7 @@ export default function sessionRecall(pi: ExtensionAPI): void {
 			if (!selected.length) return {
 				content: [{ type: "text", text: matches
 					? `No more results at offset ${offset} (${matches} matching entries).`
-					: "No matching entries in the current branch. Try a distinctive phrase or widen the filters." }],
+					: "No matching entries on this branch. Try a different term or relax the filters." }],
 				details: { matches, entries: [], nextOffset: undefined },
 			};
 			let clipped = false;
