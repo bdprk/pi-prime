@@ -525,6 +525,8 @@ test("PowerShell failures report the shell's output and exit status without re-e
       ["$ErrorActionPreference='Stop'; Write-Error 'expected error'; 'MUST_NOT_RUN'", 1],
       ["cmd.exe /c exit 7", 1],
       ["cmd.exe /c exit 7; exit $LASTEXITCODE", 7],
+      ["cmd.exe /c exit 7; $status = $LASTEXITCODE; cmd.exe /c exit 0; exit $status", 7],
+      ["$ErrorActionPreference='Stop'; cmd.exe /c exit 7; 'continued'", 0],
       ["cmd.exe /c exit 7; 'continued'", 0],
       ["cmd.exe /c exit 7; Write-Error 'later PowerShell failure'", 1],
     ] as const, async ([cmd, exitCode]) => {
@@ -559,6 +561,8 @@ test("Bash handles shell syntax, Unicode/quoted cwd, stderr and exit codes", { s
       ["false && printf MUST_NOT_RUN", 1, ""],
       ["set -e; false; printf MUST_NOT_RUN", 1, ""],
       ["set -o pipefail; false | true", 1, ""],
+      ["(exit 7) | (exit 2) | true", 0, ""],
+      ["set -o pipefail; (exit 7) | (exit 2) | true", 2, ""],
       ["read -r value; printf 'STDIN=%s' \"$?\"", 0, "STDIN=1"],
     ] as const) {
       const output = await runtime.exec({ cwd, cmd });
