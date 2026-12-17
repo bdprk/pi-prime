@@ -499,9 +499,9 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 			}
 			return { ...args, path: args.path, retry, edits: history().revise(retry) };
 		},
-		description: "Edit a file by exact text replacement. Each oldText must be unique unless atLine pins complete lines. To replace a long block already read, supply its exact opening as oldText and its exact ending as through (inclusive), without atLine.",
+		description: "Replace exact text in one file. Each oldText must be unique unless atLine pins complete lines. For long spans read in full, use oldText and through as inclusive boundaries without atLine.",
 		promptGuidelines: [
-			"Batch non-overlapping edits to one file. Keep oldText short and exact. When reusing a whole read(forEdit) block, keep its atLine. Otherwise omit atLine for unique oldText, including excerpts (use null if required). For repeated text, pin complete lines to their verified 1-based start in the original file. Never guess line numbers.",
+			"Batch non-overlapping edits against the original file. Keep oldText short. Retain atLine when reusing an entire read(forEdit) block. Otherwise omit atLine for unique oldText, including excerpts (null if required). For repeated text, add context or supply a verified 1-based atLine.",
 		],
 		// Pi's speculative preview accepts fuzzy matches. Show the diff of the actual edit on completion.
 		renderCall(args, theme, ctx) {
