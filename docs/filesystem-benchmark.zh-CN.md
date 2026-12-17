@@ -34,15 +34,18 @@
 
 ### 自行复现
 
-1. **在 GitHub Actions 上复跑三平台全量对比（无需 API Key）**  
+1. **在 GitHub Actions 上复跑三平台全量对比（无需 API Key）**
+
    Fork 仓库后，在 Actions 页面手动触发 [`benchmark-harnesses.yml`](https://github.com/l1ngzi/pi-prime/blob/main/.github/workflows/benchmark-harnesses.yml)（跨工具对比）或 [`benchmark.yml`](https://github.com/l1ngzi/pi-prime/blob/main/.github/workflows/benchmark.yml)（原生 Shell 对比）。工作流内置本地模拟模型，可在触发时直接指定任意 npm 版本号。
 
-2. **在本地校验快路径与系统工具的结果等价性**  
-   确保 `PATH` 中已安装 `rg` 与 `fd`，执行：
+2. **在本地对比快路径与系统工具的输出**
+
+   安装 Node.js、Rust 和对应平台的 Shell，确认 `rg` 和 `fd` 都在 `PATH` 中。
 
    ```bash
    git clone https://github.com/l1ngzi/pi-prime.git
-   cd pi-prime && npm install
+   cd pi-prime
+   npm ci --legacy-peer-deps
    npm run test:differential
    ```
 

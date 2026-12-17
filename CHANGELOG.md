@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.33] - 2026-12-17
+
+- Rename `write_stdin` to `terminal_io`. Update explicit tool lists and Code Mode calls such as `tools.write_stdin(...)` to use the new name. The arguments are unchanged. The old name is no longer registered.
+- Keep a service running after Pi exits with `exec_command({ cmd: "npm run dev", detach: true })`. The result includes a PID and a live log path. Check readiness separately. On the next interactive startup, Pi flags processes left by closed sessions. Use `/terminal detached` to review them and confirm before stopping one.
+- Keep failures, restarts and status changes visible when Smart Fold condenses test reports and polling output. Avoid counting interleaved stderr as passing Node.js tests.
+- Match `rg -S` on escaped literals and character classes, correct `grep` and `find` glob handling, and preserve line endings in direct command output and pipelines.
+- Preserve mixed LF and CRLF endings in `edit` when a replacement keeps the same number of line breaks.
+- Carry saved instructions in full when `session_recall` is unavailable. Ask the compaction model to retire expired or spent permissions and flag uncertain use for verification.
+- Clarify when Code Mode should return control to the model and how independent reviewers should check a finding against the baseline.
+
 ## [0.1.32] - 2026-12-16
 
 - Match the system `grep` on macOS when a recursive search targets a single file. Preserve the filename prefix by default and honor `-h` and `-H`.

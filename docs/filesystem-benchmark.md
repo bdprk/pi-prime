@@ -34,15 +34,18 @@ In the [separate native shell benchmark](https://github.com/l1ngzi/pi-prime/acti
 
 ### Reproduce It Yourself
 
-1. **Re-run the full 3-OS comparison on GitHub Actions (no API key needed)**  
+1. **Re-run the full 3-OS comparison on GitHub Actions (no API key needed)**
+
    Fork the repo and manually dispatch [`benchmark-harnesses.yml`](https://github.com/l1ngzi/pi-prime/blob/main/.github/workflows/benchmark-harnesses.yml) (cross-harness comparison) or [`benchmark.yml`](https://github.com/l1ngzi/pi-prime/blob/main/.github/workflows/benchmark.yml) (native shell parity). Both workflows use a built-in local mock model and accept custom npm version inputs.
 
-2. **Verify fast-path parity locally against system tools**  
-   With `rg` and `fd` on `PATH`, run:
+2. **Verify fast-path parity locally against system tools**
+
+   Install Node.js, Rust and the platform's shell, then make sure `rg` and `fd` are on `PATH`.
 
    ```bash
    git clone https://github.com/l1ngzi/pi-prime.git
-   cd pi-prime && npm install
+   cd pi-prime
+   npm ci --legacy-peer-deps
    npm run test:differential
    ```
 

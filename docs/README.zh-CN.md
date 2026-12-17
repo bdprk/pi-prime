@@ -58,9 +58,9 @@ pi install npm:pi-prime
 <details>
 <summary><strong>持久化 Rust 终端与高速文件系统</strong> — 跨 <code>/reload</code> 不掉线，高频搜索与列目录最高快 91.5×</summary>
 
-**持久化 Rust 终端**：常驻 Rust 守护进程接管跨平台 PTY / ConPTY 会话，`/reload` 后开发服务器、交互会话与完整日志不丢失，用 `/terminal` 随时接回。
+**持久化 Rust 终端**让 PTY / ConPTY 会话在 `/reload` 后继续运行，用 `/terminal` 就能接回。`exec_command` 返回 `session_id` 后，用 `terminal_io` 读取新增输出。启动时设了 `tty=true`，还可以向程序发送输入。
 
-需要退出 Pi 后继续运行服务时，让 `exec_command` 用 `detach=true` 执行普通前台命令。原会话关闭后，如果服务还在运行，下次交互式启动 Pi 时会收到一条提醒。输入 `/terminal detached` 查看进程和日志路径，选中并确认后才会终止该进程及其子进程。
+要让开发服务器在退出 Pi 后继续运行，可以用 `exec_command({ cmd: "npm run dev", detach: true })`。返回的 PID 和日志路径说明进程已启动，服务是否就绪还要单独检查。原会话关闭后，如果进程仍在运行，Pi 会在下次交互式启动时提醒你。用 `/terminal detached` 查看进程和日志路径，选中并确认后才会终止该进程及其子进程。
 
 <p align="center">
   <picture>
@@ -123,7 +123,7 @@ pi install npm:pi-prime
 <details>
 <summary><strong>Compact &amp; Recall</strong> — 结构化交接与编号约束继承，压缩后仍可按需找回原话</summary>
 
-普通压缩是一次性的有损总结，多轮之后往往丢掉早先的硬要求和细节。`pi-prime` 把压缩做成结构化交接、独立约束记忆与按需回溯三层联动，长任务越跑越稳。
+压缩后的交接摘要会写明你要做什么、哪些结果已经验证、接下来从哪里继续。你的要求单独保存，方便在多轮压缩后继续沿用。
 
 <p align="center">
   <picture>
@@ -133,8 +133,8 @@ pi install npm:pi-prime
   </picture>
 </p>
 
-- **约束不随压缩漂移**：通过结构化 `summary` + `remember / forget` 维护带编号的用户规则，跨多轮压缩自动继承，只有你明确推翻时才会移除。
-- **平时零开销，压缩后即用**：`session_recall` 默认隐藏不占上下文，分支发生压缩后自动激活，可按关键词、发言角色、失败的工具回执或引用编号（`[@n]`）调回原文；也支持在配置里指定专用压缩模型。
+- **保留授权边界** — 压缩提示要求模型保留授权范围和条件，移除已过期或已用完的授权。拿不准是否用过时，标明再次行动前要核实什么。
+- **按需找回原话** — 压缩后，`session_recall` 可以按关键词、发言角色、工具名或执行结果检索当前分支。它不可用时，交接摘要会附上已保存的全部要求。
 
 </details>
 
@@ -194,9 +194,7 @@ pi install npm:pi-prime
 <details>
 <summary><strong>Harness 指令与提示词工程</strong> — 针对 GPT-6.2 Sol、GPT-6.2 Astra 与 Gemini 4 Neon 定点调校的极简高密度准则</summary>
 
-`pi-prime` 的 Harness instructions 与提示词工程主要针对 **GPT-6.2 Sol**、**GPT-6.2 Astra** 和 **Gemini 4 Neon**（及同代更新的 GPT-6 / Gemini 4 系列模型）做过定点优化，放弃动辄数千 token 的保姆式长清单，改用极简、高信息密度的工程原则：
-
-- **三条核心准则**：只注入“范围内完整交付与权限守卫”“以现有证据出发、主动设计区分性验证与证伪”“在真实使用入口端到端核验结果”三条原则，把上下文留给代码与问题本身。
+- **核心准则** — 要求模型按你的实际目标完成任务，保护已有成果并遵守授权范围，遇到卡点时用证据检验不同解释，最后从你实际使用的入口验证结果。
 - **模型适配的工具策略**：对 GPT 系列自动启用 Code Mode 的 `only` 模式以减少多步往返，其他模型（如 Gemini、Claude、DeepSeek 等）同时保留直接工具调用与 Code Mode，在 Arena Lite 实测中对其他现代推理模型同样有效。
 - **低侵入、可定制**：不绑死提示词，你随时可以在项目指令或自定义扩展中叠加自己的工作流规则；对于推理与指令遵循能力较弱的早期模型，建议按需补充更细化的步骤约束。
 
@@ -205,6 +203,8 @@ pi install npm:pi-prime
 </details>
 
 ## 安装与更新
+
+**升级到 0.1.33** — 如果你的 `--tools` 列表或 Code Mode 脚本里写了 `write_stdin`，请改成 `terminal_io`。例如，把 `tools.write_stdin({ session_id })` 改成 `tools.terminal_io({ session_id })`，参数不变。
 
 <details>
 <summary><strong>安装要求、临时试用与更新</strong> — Node.js 22.19+、Windows PowerShell 7、可选 NTFS 索引服务</summary>

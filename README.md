@@ -58,9 +58,9 @@ We compared pi-prime with [22 official baselines](https://arena.frontierharness.
 <details>
 <summary><strong>Persistent Rust Terminal &amp; High-Speed Filesystem</strong> — survives <code>/reload</code>, search &amp; listing up to 91.5× faster</summary>
 
-**Persistent Rust Terminal**: A persistent Rust daemon holds cross-platform PTY / ConPTY sessions so dev servers, interactive sessions, and full logs stay intact across `/reload`, ready to reattach with `/terminal`.
+**Persistent Rust Terminal** keeps PTY / ConPTY sessions alive across `/reload`. Use `/terminal` to reconnect. When `exec_command` returns a `session_id`, `terminal_io` reads new output and can send input if you started the command with `tty=true`.
 
-To keep a service running after you quit Pi, run its normal foreground command with `detach=true` in `exec_command`. If it outlives its session, Pi shows one reminder on the next interactive startup. Use `/terminal detached` to review the process and its log path. Pi stops the process tree only after you confirm.
+To keep a service running after you quit Pi, use `exec_command({ cmd: "npm run dev", detach: true })`. You get a PID and a live log path. Check the service separately to see when it's ready. If it outlives its session, Pi reminds you on the next interactive startup. Use `/terminal detached` to inspect the process and its log path. Pi stops the process tree only after you confirm.
 
 <p align="center">
   <picture>
@@ -123,7 +123,7 @@ Automatically folds passing test runs, repeated polling frames, and progress-bar
 <details>
 <summary><strong>Compact &amp; Recall</strong> — structured handoffs, persistent user constraints, and on-demand verbatim recall</summary>
 
-Ordinary compaction is a one-way lossy summary that drops hard constraints and exact details after a few rounds. `pi-prime` pairs structured working-state handoffs with numbered constraint memory and on-demand branch recall so long sessions stay sharp.
+After compaction, the handoff tells the next model what you asked for, what was verified and where to resume. It tracks your instructions separately so they can carry over across multiple compactions.
 
 <p align="center">
   <picture>
@@ -133,8 +133,8 @@ Ordinary compaction is a one-way lossy summary that drops hard constraints and e
   </picture>
 </p>
 
-- **Constraints survive repeated compactions**: Structured `summary` + `remember / forget` tracks numbered user rules across compactions, retiring them only when you supersede them.
-- **Zero overhead until needed**: `session_recall` stays hidden before compaction and activates automatically once a branch compacts—searching by keyword, role, failed tool receipt, or citation (`[@n]`); optionally configurable with a dedicated compaction model.
+- **Permission limits** — The compaction prompt asks the model to keep the scope and conditions of each permission, retire expired or used-up permissions and flag any uncertainty about prior use.
+- **Original wording** — After compaction, `session_recall` can search this branch by keyword, role, tool or outcome. When recall is unavailable, the handoff includes the full list of saved instructions.
 
 </details>
 
@@ -194,9 +194,7 @@ Run `/model` and start typing to fuzzy-search across all providers:
 <details>
 <summary><strong>Harness Instructions &amp; Prompt Engineering</strong> — lean, high-signal guidelines specifically tuned for GPT-6.2 Sol, GPT-6.2 Astra, and Gemini 4 Neon</summary>
 
-`pi-prime`'s harness instructions and prompt engineering are specifically tuned for **GPT-6.2 Sol**, **GPT-6.2 Astra**, and **Gemini 4 Neon** (as well as newer GPT-6 and Gemini 4 generation models), trading bloated multi-thousand-token checklists for a few high-signal engineering principles:
-
-- **Three core guidelines**: Injects only three compact rules—deliver the intended result within authorized scope, reason from evidence and test competing explanations when stuck, and verify end-to-end at the real entry point—leaving context space for your codebase.
+- **Core guidelines** — The agent is asked to finish the task you intended, protect your work and respect permission limits, test competing explanations when stuck, and verify the result where you'll use it.
 - **Model-aware tool routing**: Automatically enables Code Mode `only` for GPT models to cut round trips, while keeping both direct tool calls and Code Mode available for other providers (Gemini, Claude, DeepSeek, etc.), which also performs strongly across other modern reasoning models as shown on Arena Lite.
 - **Low-intrusion &amp; extensible**: Never locks down your prompts—layer your own project instructions or custom extensions on top anytime; for older models with weaker instruction following, consider adding more explicit step-by-step guardrails.
 
@@ -205,6 +203,8 @@ Run `/model` and start typing to fuzzy-search across all providers:
 </details>
 
 ## Installation & Updates
+
+**Upgrading to 0.1.33** — If you use `write_stdin` in a `--tools` list or a Code Mode script, rename it to `terminal_io`. For example, `tools.write_stdin({ session_id })` becomes `tools.terminal_io({ session_id })`. The arguments are unchanged.
 
 <details>
 <summary><strong>Requirements, try once, and updates</strong> — Node.js 22.19+, PowerShell 7 on Windows, optional NTFS indexing service</summary>
