@@ -27,7 +27,7 @@ export function alignTruncation(text: string): string {
 export function scriptDescription(description: string): string {
 	const docsPath = /When a script does not work as described: (.+codemode\.md)\./.exec(description)?.[1];
 	const lines = [
-		"Filter, join or compare results in codemode. Chain calls when earlier results determine whether and how to proceed. Return the evidence needed to interpret the outcome, including any counterexamples.",
+		"Filter, join or compare results in codemode. Chain calls as long as you can express the next decision in code. Return enough to judge the outcome, including exceptions or gaps that could change the conclusion.",
 		"",
 		"QuickJS runs the body of an async function with top-level `await` and `return`. Use tools for files, shell and network access. For Node APIs such as `Buffer` and `process`, run Node in the terminal.",
 		"- `await tools.<name>(args)` yields text or the declared result. Calls can reject or report failure in the result itself. Check fields such as `isError` and `exit_code` before relying on success.",
@@ -39,7 +39,7 @@ export function scriptDescription(description: string): string {
 		`- \`yield_time_ms\` limits this wait (max ${MAX_WAIT_MS} ms, 0 for immediate return). Set \`timeout_ms\` for a script-wide deadline including the wait for a worker.`,
 		"- If the wait expires mid-script, execution continues in the background. To wait, collect once or cancel, send the `job_id` in a new codemode call with no executable code. A terminal `session_id` tracks the command separately.",
 		"",
-		"Discover tools callable from this script with `await api(...)`. A tool name gives its full signature, a namespace lists its tools and `{query, namespace?, limit?}` searches by capability. One call can combine lookups.",
+		"Use `return await api(...)` to see callable tools. A tool name gives its full signature, a namespace lists its tools and `{query, namespace?, limit?}` searches by capability. One call can combine lookups.",
 		"- `ALL_TOOLS`, `await searchTools(query, {limit?, namespace?})` and `await describeNamespace(name)` expose the catalog as data. `await describeTool(name)` throws if the tool is unavailable.",
 		`- \`models\` supports classification and image generation.${docsPath ? ` See ${docsPath} for the Models API reference.` : ""}`,
 	];

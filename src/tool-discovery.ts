@@ -52,3 +52,7 @@ export function parseToolQuery(query: string, known: ReadonlySet<string>): { nam
 export function searchDescription(tool: Pick<SearchableTool, "name" | "description">): string {
 	return [tool.description, aliases[tool.name]].filter(Boolean).join("\n");
 }
+
+export function signatureLookup(name: string): string {
+	return `\`return await api(${JSON.stringify(name)})\``;
+}

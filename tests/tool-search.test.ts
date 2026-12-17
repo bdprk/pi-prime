@@ -392,16 +392,16 @@ test("non-declarable MCP tool schemas (including $defs/definitions/patternProper
 		getNamespace: () => undefined,
 		getPromptGuidelines: () => [],
 	} as never);
-	assert.match(modernLoadout?.descriptions?.tool_search ?? "", /\bapi\(\.\.\.\)/);
+	assert.match(modernLoadout?.descriptions?.tool_search ?? "", /return await api\(\.\.\.\)/);
 
 	// toolErrorHint steers undeclarable tools ($vectorSearch & $defs.default) to codemode, valid tools ($defs.properties & normal) to tool_search.
 	assert.match(
 		toolErrorHint("Tool mcp__mongo__aggregate not found", allTools, ["codemode", "tool_search"], false)!,
-		/use codemode and describeTool\("mcp__mongo__aggregate"\)/,
+		/codemode.*return await api\("mcp__mongo__aggregate"\)/,
 	);
 	assert.match(
 		toolErrorHint("Tool mcp__mongo__default_ref not found", allTools, ["codemode", "tool_search"], false)!,
-		/use codemode and describeTool\("mcp__mongo__default_ref"\)/,
+		/codemode.*return await api\("mcp__mongo__default_ref"\)/,
 	);
 	assert.match(
 		toolErrorHint("Tool mcp__catalog__lookup not found", allTools, ["codemode", "tool_search"], false)!,

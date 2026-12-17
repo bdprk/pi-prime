@@ -471,7 +471,7 @@ test("argument errors keep the failed field and missing-tool hints identify a us
   assert.match(toolErrorHint("Tool codemod not found", tools, active)!, /call codemode directly/);
   assert.match(toolErrorHint("Tool web_fetch not found", tools, active)!, /load with tool_search/);
   for (const selection of [active, [...active, "web_fetch"]]) {
-    assert.match(toolErrorHint("Tool web_fetch not found", tools, selection, true)!, /use codemode and describeTool\("web_fetch"\)/);
+    assert.match(toolErrorHint("Tool web_fetch not found", tools, selection, true)!, /codemode.*return await api\("web_fetch"\)/);
   }
   assert.match(toolErrorHint("Tool exec_command not found", tools, active, true)!, /use codemode/);
   assert.equal(toolErrorHint("Tool secret_too not found", tools, active), undefined);
@@ -1870,7 +1870,7 @@ test("codemode sections, api() lookup, mid-run fallback, and zero listener leaks
   assert.deepEqual(gptPrepared.hiddenDeclarations, ["read", "exec_command"]);
   assert.match(gptPrepared.descriptions!.codemode, /`codemode` section.*independent calls concurrently/);
   assert.doesNotMatch(gptPrepared.descriptions!.codemode, /Prefer direct calls/);
-  assert.match(gptPrepared.descriptions!.codemode, /await api\(\.\.\.\)/);
+  assert.match(gptPrepared.descriptions!.codemode, /return await api\(\.\.\.\)/);
   assert.doesNotMatch(gptPrepared.descriptions!.codemode, /### `exec_command`/);
 
   // 2. Normal non-GPT before_agent_start keeps direct tools visible; only structured-output tools get Codemode return hints.
@@ -1882,6 +1882,9 @@ test("codemode sections, api() lookup, mid-run fallback, and zero listener leaks
   const nonGptPrepared = script.prepareLoadout!(loadout as never)!;
   assert.equal(nonGptPrepared.hiddenDeclarations, undefined);
   assert.match(nonGptPrepared.descriptions!.codemode, /Prefer direct calls.*independent calls in the same turn/);
+  for (const prepared of [gptPrepared, nonGptPrepared]) {
+    assert.match(prepared.descriptions!.codemode, /Chain calls.*next decision in code.*exceptions or gaps/);
+  }
   assert.equal(nonGptPrepared.descriptions?.read, undefined, "text-only tools must not repeat resolves-to-string");
   assert.match(nonGptPrepared.descriptions!.exec_command, /Codemode: `tools\.exec_command\(args\)` resolves to/);
 

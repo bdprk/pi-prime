@@ -167,6 +167,14 @@ text(await Promise.allSettled([tools.read({path: ${JSON.stringify(input.path)}})
   assert.match(JSON.stringify(gptSearch.content), /Available inside codemode: read, write, edit\./);
   assert.match(JSON.stringify(gptSearch.content), /Already available for direct calls: codemode\./);
   assert.deepEqual(gptSearch.details, { loaded: [] });
+  // Run the lookup exactly as advertised. A bare await succeeds but displays nothing.
+  const hint = gptSearch.content.find(part => part.type === "text")?.text ?? "";
+  const lookup = hint.match(/`([^`]*api\([^`]*\))`/)?.[1];
+  assert.ok(lookup, hint);
+  const signature = await session.agent.state.tools.find(tool => tool.name === "codemode")!
+    .execute("inspect-script-tool", { code: lookup });
+  assert.ok(!signature.isError, JSON.stringify(signature.content));
+  assert.match(JSON.stringify(signature.content), /tools\.read\(args:.*path/);
   const gptLeaf = session.sessionManager.getLeafId()!;
   assert.ok(session.getActiveToolNames().includes("mcp__test__lookup"));
   await session.reload();

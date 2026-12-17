@@ -5,6 +5,7 @@ import {
 	type ExtensionAPI, type ExtensionToolContext, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { closestToolNames, compactArgumentError, scriptDiagnostic, toolErrorHint } from "../tool-diagnostics.ts";
+import { signatureLookup } from "../tool-discovery.ts";
 import { configureToolMode, defaultToolOptions } from "../tool-mode.ts";
 import { addUsage, lruSet } from "../utils.ts";
 import {
@@ -309,7 +310,7 @@ export default function codemode(pi: ExtensionAPI): void {
 			const text = item.text.slice(0, start) + diagnostic;
 			return {
 				...item,
-				text: text + (matches.length ? `\n\nTool interface: ${matches.map(name => `tools.${name}`).join(", ")}. Use describeTool for the arguments.` : ""),
+				text: text + (matches.length ? `\n\nTool interface: ${matches.map(name => `tools.${name}`).join(", ")}. Inspect a signature with ${signatureLookup(matches[0])}.` : ""),
 			};
 		});
 		const report = await nestedReport(receipt.calls, Boolean(result.isError), content.filter(item => item.type === "text").map(item => item.text).join("\n"));

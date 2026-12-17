@@ -1,5 +1,5 @@
 import type { ToolInfo } from "@earendil-works/pi-coding-agent";
-import { isDeclarableInputSchema, isDiscoverable } from "./tool-discovery.ts";
+import { isDeclarableInputSchema, isDiscoverable, signatureLookup } from "./tool-discovery.ts";
 
 /** Map the wrapper's generated line back to the user's source. */
 export function scriptDiagnostic(source: string, error: string): string {
@@ -69,7 +69,7 @@ export function toolErrorHint(error: string, tools: readonly (Pick<ToolInfo, "na
 		} else if (!scriptOnly && isDiscoverable(tool) && isDeclarableInputSchema(tool.parameters) && active.includes("tool_search")) {
 			routes.set(name, `load with tool_search({query:${JSON.stringify(name)}}), then call ${name} directly`);
 		} else if (script) {
-			routes.set(name, `use codemode and describeTool(${JSON.stringify(name)}) to get its script call`);
+			routes.set(name, `use codemode to inspect the signature with ${signatureLookup(name)}`);
 		}
 	}
 	const names = routes.has(missing) ? [missing] : closestToolNames(missing, [...routes.keys()]);

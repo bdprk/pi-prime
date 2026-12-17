@@ -460,6 +460,39 @@ test("saved instructions are numbered across compactions, deduplicated, replaced
 	assert.match((await f.recall({ entryId: instruction })).text, /Corrected background/);
 });
 
+test("a one-use exception stays unresolved until verified, then retires without losing the standing rule", async () => {
+	const standing = "Ask before each push.";
+	const grant = standing + " One staging push is preapproved.";
+	const pending = grant + " Check the remote before retrying. The first attempt timed out.";
+	const f = setup({ reply: (_call, i) => assistant([
+		draft("Prepare staging.", [grant]),
+		draft("Verify the push.", [pending], [1]),
+		draft("Push confirmed.", [standing], [1]),
+		draft("Next build ready."),
+	][i - 1]) });
+	const { session } = f;
+	session.appendMessage(user(grant));
+	session.appendMessage(user("Prepare the build.", 1));
+	save(session, await f.success(prepare(session)));
+	assert.match(f.calls[0].system, /forget.*expired or been used up.*uncertain/i);
+
+	session.appendMessage(assistant("The staging push timed out.", { timestamp: 2 }));
+	session.appendMessage(user("Check the remote.", 3));
+	save(session, await f.success(prepare(session)));
+	assert.match(f.calls[1].source, /staging push timed out/);
+	assert.ok((await f.recall({ constraints: true })).text.includes(pending));
+
+	session.appendMessage(assistant("The remote confirms the push succeeded.", { timestamp: 4 }));
+	session.appendMessage(user("Prepare the next build.", 5));
+	save(session, await f.success(prepare(session)));
+	assert.match(f.calls[2].source, /remote confirms the push succeeded/);
+	session.appendMessage(user("Continue.", 6));
+	const next = await f.success(prepare(session));
+	assert.deepEqual(next.details.constraints, [standing]);
+	assert.ok(next.summary.includes(standing));
+	assert.doesNotMatch(next.summary, /preapproved|retrying/);
+});
+
 test("a historical handoff with instructions only in its text survives the next compaction", async () => {
 	const f = setup();
 	const kept = f.session.appendMessage(user("Continue."));
@@ -497,6 +530,12 @@ test("without recall the full constraint footer counts against the handoff budge
 	const first = await f.success(prepare(session));
 	assert.equal(first.summary, "Export pending." + footer);
 	assert.ok(f.calls[1].system.includes(`within ${budget} characters`));
+	for (const call of f.calls) {
+		assert.match(call.system, /self-contained/);
+		assert.doesNotMatch(call.system, /entryId|session_recall|copying the labels/);
+		assert.doesNotMatch(call.source, /\[entryId=/);
+	}
+	assert.ok(f.calls[0].source.includes(long));
 	save(session, first);
 
 	for (const exposure of ["hidden", "direct", "absent"] as const) {
@@ -507,9 +546,11 @@ test("without recall the full constraint footer counts against the handoff budge
 		assert.doesNotMatch(next.calls[0].source, /<user-constraints>|Read the full list with session_recall/);
 		assert.ok(next.calls[0].source.includes(JSON.stringify({ id: 1, text: long })));
 		if (exposure === "direct") {
+			assert.match(next.calls[0].source, /\[entryId=/);
 			assert.match(result.summary, /session_recall\(\{constraints:true\}\)/);
 			assert.ok(!result.summary.includes(long));
 		} else {
+			assert.doesNotMatch(next.calls[0].source, /\[entryId=/);
 			assert.equal(result.summary, "Summary" + footer);
 			assert.ok(next.calls[0].system.includes(`within ${budget} characters`));
 		}
@@ -1261,7 +1302,9 @@ test("a rewrite may reorder, repeat and drop citations while ranges keep only ex
 		const isolated = setup({ session, exposure });
 		const handoff = await isolated.success(prepare(session));
 		assert.equal(handoff.summary, "Summary");
-		assert.doesNotMatch(isolated.calls[0].system, /\[@number\]/);
+		assert.match(isolated.calls[0].system, /self-contained/);
+		assert.doesNotMatch(isolated.calls[0].system, /\[@number\]|entryId|session_recall/);
+		assert.doesNotMatch(isolated.calls[0].source, /\[entryId=/);
 	}
 });
 

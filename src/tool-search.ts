@@ -1,7 +1,7 @@
 import { createToolSearchExtension, type ExtensionAPI, type ToolDefinition, type ToolInfo } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Pointer } from "typebox/value";
-import { isDeclarableInputSchema, isDiscoverable, parseToolQuery, searchDescription } from "./tool-discovery.ts";
+import { isDeclarableInputSchema, isDiscoverable, parseToolQuery, searchDescription, signatureLookup } from "./tool-discovery.ts";
 import { defaultToolOptions, isGptModel } from "./tool-mode.ts";
 import { isRecord } from "./utils.ts";
 
@@ -74,7 +74,7 @@ export default function toolSearch(pi: ExtensionAPI): void {
 					}
 					const hasCodemode = loadout.declared.some(tool => tool.name === "codemode");
 					return { descriptions: { [tool.name]: description + (hasCodemode
-						? " Inside codemode, use api(...) or searchTools(query) to discover callable tools without loading them for direct use."
+						? " Inside codemode, `return await api(...)` shows signatures without loading tools for direct use. Use `await searchTools(query)` for programmatic searches."
 						: "") } };
 				},
 				async execute(...args) {
@@ -113,7 +113,7 @@ export default function toolSearch(pi: ExtensionAPI): void {
 							const group = [name];
 							while (i < visible.length && route(visible[i]) === entry) group.push(visible[i++]);
 							lines.push(entry === "direct" ? `Already available for direct calls: ${group.join(", ")}.`
-								: `Available inside codemode: ${group.join(", ")}. Use \`await api(name)\` for signatures or \`await tools.<name>(args)\` to call a tool.`);
+								: `Available inside codemode: ${group.join(", ")}. Inspect a signature with ${signatureLookup(name)} or call a tool with \`await tools.<name>(args)\`.`);
 						}
 					}
 					const unavailable = explicit ? names.filter(name => registered.has(name) && !route(name)) : [];
