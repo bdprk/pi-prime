@@ -130,7 +130,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 	const builtin = createReadToolDefinition(process.cwd());
 	pi.registerTool({
 		...builtin,
-		description: builtin.description + " Ordinary reads show invalid UTF-8 as � with a notice. forEdit requires lossless UTF-8 text.",
+		description: `Read text or images (JPEG, PNG, GIF, WebP, BMP). Text pages are capped at ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB. Ordinary reads display invalid UTF-8 as � with a warning. To check the final newline, read to EOF without limit or forEdit.`,
 		promptGuidelines: [
 			...(builtin.promptGuidelines ?? []),
 			"Scope each file read to what must be understood together. For a local question or change in a large file, read a focused offset/limit range covering the enclosing function or block. For overall flow or interactions across sections, read without offset/limit (continuing from the reported offset if truncated). Batch independent reads across files in the same turn.",
@@ -139,7 +139,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 			...builtin.parameters.properties,
 			offset: Type.Optional(Type.Integer({ minimum: 1, description: "First line to read (1-indexed)." })),
 			limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read." })),
-			forEdit: Type.Optional(Type.Boolean({ description: "Return { atLine, oldText } for edit on this path. Leaves the last line break on disk unless the last line is blank. To verify a file's final newline, read normally without limit. Rejects truncated selections." })),
+			forEdit: Type.Optional(Type.Boolean({ description: "Return { atLine, oldText } for edit on the same path. Rejects empty, truncated or invalid UTF-8 selections. oldText omits the last selected line's terminator unless that line is empty." })),
 		}),
 		outputSchema: Type.Union([
 			builtin.outputSchema ?? Type.String(),
