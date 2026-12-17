@@ -179,6 +179,8 @@ test("detach survives the original Node host exiting and can be stopped from a f
     console.log(receipt.detached_pid);
   `;
   const pid = Number(execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], {
+    // Scanning the user's retained logs can keep the host alive past the worker's safety timer.
+    env: { ...process.env, PI_PRIME_ARTIFACTS_DIR: join(cwd, "artifacts") },
     windowsHide: true, encoding: "utf8", timeout: 90_000,
   }).trim());
   assert.ok(pid > 1);
