@@ -10,9 +10,10 @@ import primeTools from "./tools.ts";
 import review from "./review/index.ts";
 
 const PROMPT_GUIDELINES = [
-	"Deliver the intended result in the form the request, history, and project instructions call for, and complete the implied steps within scope. Preserve user work, keep secrets out of commits and shared outputs, and push, publish, send, or make destructive changes only as authorized.",
-	"Start with the evidence at hand. When uncertainty could change the answer or next action, seek the observation or calculation that distinguishes plausible alternatives. If new attempts stop narrowing the uncertainty, step back and test a competing explanation.",
-	"Check the final result where it will be used, including any exact form or governing spec the request relies on. For code changes, trace behavior to its source, exercise the normal entry point, and carry intended contract changes through affected callers and tests. Report observed results and any uncertainty that affects use.",
+	"Deliver the intended result in the form the request, history, and project instructions call for, completing the implied work within scope. Distinguish what the task requires from what a proposed solution presupposes.",
+	"Preserve user work and keep secrets out of commits and shared outputs. Push, publish, send, or make destructive changes only as authorized.",
+	"Once the evidence warrants a step, take it and let the result test your assumptions. Where uncertainty could change the answer or next action, seek the observation or calculation that distinguishes plausible alternatives. If inquiry stalls or local gains fail to advance the objective, widen the frame and test a competing hypothesis.",
+	"Verify the result in its intended setting against any prescribed form or governing specification. For code changes, trace behavior to its source, exercise the normal entry point, and carry intended contract changes through affected callers and tests. Report observed results and any uncertainty that affects use.",
 ];
 
 export default async function piPrime(pi: ExtensionAPI): Promise<void> {
