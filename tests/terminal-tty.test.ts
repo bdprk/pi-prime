@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import terminal from "../src/terminal/index.ts";
-import { TerminalRuntime, type TerminalOutput } from "../src/terminal/runtime.ts";
+import { DEFAULT_WAIT_MS, TerminalRuntime, type TerminalOutput } from "../src/terminal/runtime.ts";
 import { createTerminalWorkspace, delay, node, shell, windows } from "./terminal-helpers.ts";
 
 const { cwd, start, terminalTools } = await createTerminalWorkspace();
@@ -366,6 +366,12 @@ test("default TTY settles promptly; explicit zero drains or starts without waiti
     assert.ok((burst.output + late.output).includes("WAVE_TWO"), "early quiet return must preserve later output");
     assert.ok(!late.output.includes("WAVE_ONE"));
     assert.equal((await runtime.write({ session_id: burst.session_id, chars: "quit\n", yield_time_ms: 5000 })).exit_code, 0);
+    const explicit = await runtime.exec({
+      cwd, tty: true, yield_time_ms: DEFAULT_WAIT_MS,
+      cmd: node("console.log('WAVE_ONE'); setTimeout(() => console.log('WAVE_TWO'), 350)"),
+    });
+    assert.equal(explicit.exit_code, 0, "an explicit wait must span the pause even when it equals the default");
+    assert.match(explicit.output, /WAVE_ONE\s+WAVE_TWO/);
     const spawning = performance.now();
     const pending = await runtime.exec({ cwd, cmd: shell("Start-Sleep -Seconds 20", "sleep 20"), yield_time_ms: 0 });
     assert.ok(pending.session_id);

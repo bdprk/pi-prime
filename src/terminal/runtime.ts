@@ -40,7 +40,7 @@ export function resolveBinaryPath(): string {
   if (isExecutable(DEV_BINARY)) return DEV_BINARY;
   throw new Error(`Missing executable native helper (${BINARY_NAME}).`);
 }
-const DEFAULT_WAIT_MS = 10_000;
+export const DEFAULT_WAIT_MS = 10_000;
 export const MAX_WAIT_MS = 300_000;
 const DEFAULT_COLLECT_MS = 30_000;
 const LIVE_HEARTBEAT_MS = 500;

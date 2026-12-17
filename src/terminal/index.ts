@@ -11,13 +11,13 @@ import { manageDetached, remindDetached } from "./detached.ts";
 import { createMftServiceController } from "./mft-service.ts";
 import { terminalOutputSchema } from "./output.ts";
 import { execRenderers, ioRenderers } from "./render.ts";
-import { getModelDisplay, MAX_WAIT_MS, resolveBinaryPath, shellPath, TerminalRuntime, type TerminalOutput } from "./runtime.ts";
+import { DEFAULT_OUTPUT_TOKENS, DEFAULT_WAIT_MS, getModelDisplay, MAX_WAIT_MS, resolveBinaryPath, shellPath, TerminalRuntime, type TerminalOutput } from "./runtime.ts";
 
-const waitTime = (usage: string) => Type.Optional(Type.Integer({
+const waitTime = (description: string) => Type.Optional(Type.Integer({ minimum: 0, description }));
+const budget = Type.Optional(Type.Integer({
   minimum: 0,
-  description: `How long this call waits for output or exit. ${usage} Each wait is capped at ${MAX_WAIT_MS} ms. Managed commands stay available via session_id.`,
+  description: `Approximate per-call output budget (default ${DEFAULT_OUTPUT_TOKENS} tokens). Truncation keeps the head and tail. Use 0 for status only. Later polls skip output consumed by this call, even if omitted. Consult full_output_path for the log when available.`,
 }));
-const budget = Type.Optional(Type.Integer({ minimum: 0, description: "Approximate output budget (default 8000 tokens). Use 0 for status only. Truncated output keeps the head and tail; full_output_path points to the log when available." }));
 const reloadKey = Symbol.for("pi-prime.terminal.reload");
 const processState = globalThis as typeof globalThis & {
   [reloadKey]?: WeakMap<ExtensionContext["sessionManager"], { runtime: TerminalRuntime; timer: NodeJS.Timeout }>;
@@ -149,10 +149,10 @@ export default function betterTerminal(pi: ExtensionAPI): void {
         "- A pipeline normally reports its last stage's status. With `set -o pipefail`, the rightmost nonzero status prevails, if any.",
         "- Quote paths and patterns intended for the receiving program. Leave globs unquoted for shell expansion. Use `--` before path arguments where supported.",
       ]).join("\n") }),
-      workdir: Type.Optional(Type.String({ description: "Working directory; defaults to the current project directory. Relative workdir values resolve from that directory." })),
-      tty: Type.Optional(Type.Boolean({ description: "Use a terminal for interactive programs. Its display can add spaces or wrap lines. For machine-readable output, keep the default pipe with stdin closed." })),
-      detach: Type.Optional(Type.Boolean({ description: "Launch independently of Pi with stdin closed. Returns the root process ID (detached_pid) and a growing log (full_output_path) immediately. No session_id or exit_code. Incompatible with tty=true. Wait and output limits do not apply." })),
-      yield_time_ms: waitTime("Default up to 10000 ms; with tty=true the default returns after a quiet output burst. Set a longer wait for long-running commands or to collect multiple output bursts. Use 0 to return promptly."),
+      workdir: Type.Optional(Type.String({ description: "Initial working directory. Pi's working directory is the default and the base for relative values." })),
+      tty: Type.Optional(Type.Boolean({ description: "Allocate a pseudo-terminal for interactive input. TTY output may wrap or pad lines. For machine-readable output, prefer the default pipes with stdin closed." })),
+      detach: Type.Optional(Type.Boolean({ description: "Launch independently of Pi with stdin closed. Returns the root PID (detached_pid) and live log path (full_output_path) immediately, without a session_id or exit_code. Incompatible with tty=true. Ignores yield_time_ms and max_output_tokens." })),
+      yield_time_ms: waitTime(`Wait up to ${DEFAULT_WAIT_MS} ms by default, capped at ${MAX_WAIT_MS} ms. With tty=true, a pause in visible output can end the wait early only when this parameter is omitted. Set 0 to return promptly.`),
       max_output_tokens: budget,
     }, { additionalProperties: false }),
     outputSchema: terminalOutputSchema,
@@ -191,7 +191,11 @@ export default function betterTerminal(pi: ExtensionAPI): void {
       session_id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Session ID returned by exec_command or a previous terminal_io call." }),
       chars: Type.Optional(Type.String({ maxLength: 131_072, description: "Input for a TTY. Append a newline to submit a line. Omit to collect output." })),
       interrupt: Type.Optional(Type.Boolean({ description: "Send Ctrl+C. Use with empty or omitted chars." })),
-      yield_time_ms: waitTime("Defaults: 30000 ms collecting pipe output, 1000 ms collecting TTY output, or 250 ms after input. Default TTY waits return after a quiet burst. Set a longer wait for long-running commands or to collect multiple output bursts. Use 0 to collect what is ready now."),
+      yield_time_ms: waitTime([
+        "How long this call waits for output or exit.",
+        "Defaults: 30000 ms collecting pipe output, 1000 ms collecting TTY output, or 250 ms after input. Default TTY waits return after a quiet burst. Set a longer wait for long-running commands or to collect multiple output bursts. Use 0 to collect what is ready now.",
+        `Each wait is capped at ${MAX_WAIT_MS} ms. Managed commands stay available via session_id.`,
+      ].join(" ")),
       max_output_tokens: budget,
     }, { additionalProperties: false }),
     outputSchema: terminalOutputSchema,
