@@ -36,6 +36,16 @@ test("write receipts distinguish queued creation and replacement and retain requ
 	}
 });
 
+test("write takes the BOM, line endings and final newline from the supplied text on every overwrite", async t => {
+	const cwd = await mkdtemp(join(tmpdir(), "pi-prime-write-"));
+	t.after(() => rm(cwd, { recursive: true, force: true }));
+	const path = join(cwd, "sample.txt");
+	for (const content of ["alpha\nbeta", "\uFEFFalpha\r\nbeta\n", "alpha\r\nbeta"]) {
+		await tool.execute("write", { path, content }, undefined, undefined, { cwd } as ExtensionToolContext);
+		assert.deepEqual(await readFile(path), Buffer.from(content, "utf8"));
+	}
+});
+
 test("Windows path checks cover normal, extended, UNC hosts, pipes, device and alternate-stream names", () => {
 	for (const path of [
 		"C:\\file.txt",

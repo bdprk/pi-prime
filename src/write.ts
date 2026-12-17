@@ -7,7 +7,7 @@ export default function write(pi: ExtensionAPI): void {
 	const builtin = createWriteToolDefinition(process.cwd());
 	pi.registerTool<typeof builtin.parameters, FileMutationOutcome>({
 		...builtin,
-		description: builtin.description + " Writes UTF-8 with exactly the supplied line endings; use edit to preserve surrounding text and existing line endings.",
+		description: "Create or overwrite a file in UTF-8. Missing parent directories are created. Line endings and any BOM are written exactly as supplied.",
 		renderResult: builtin.renderResult && ((result, options, theme, ctx) =>
 			builtin.renderResult!({ ...result, details: undefined }, options, theme, ctx)),
 		async execute(_id, args, signal, _onUpdate, ctx) {

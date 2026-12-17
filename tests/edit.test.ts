@@ -325,6 +325,31 @@ test("exact edits distinguish full-width characters and preserve mixed line endi
 	assert.doesNotMatch(JSON.stringify(tool.parameters), /allowFuzzy/);
 });
 
+test("ordinary multiline edits preserve each line ending when the break count is unchanged", async t => {
+	const original = "\uFEFFprefix\r\nhead\r\nkeep\nend\r\nfirst\nmiddle\r\nlast";
+	const f = await fixture(t, original);
+	await f.run([
+		{ oldText: "head\nkeep\nend", newText: "HEAD\nkeep\nend" },
+		{ oldText: "first\nmiddle\nlast", newText: "first\nMIDDLE\nlast" },
+	]);
+	assert.equal(await f.read(), original.replace("head", "HEAD").replace("middle", "MIDDLE"));
+});
+
+test("ordinary edits adding or removing lines use the local ending for the replacement", async t => {
+	const f = await fixture(t, "a\r\nb\nc\nd\ne\r\nf\r\n");
+	await f.run([
+		{ oldText: "a\nb\nc", newText: "a\nc" },
+		{ oldText: "d\ne\nf", newText: "d\ne\nextra\nf" },
+	]);
+	assert.equal(await f.read(), "a\r\nc\nd\ne\nextra\nf\r\n");
+});
+
+test("removing text between a bare CR and an LF keeps two line breaks", async t => {
+	const f = await fixture(t, "a\rb\nc");
+	await f.run([{ oldText: "a\nb\nc", newText: "a\n\nc" }]);
+	assert.equal((await f.read()).replace(/\r\n?/g, "\n"), "a\n\nc");
+});
+
 test("an unchanged replacement spanning mixed line endings keeps its original bytes", async t => {
 	const f = await fixture(t, "one\r\ntwo\nthree");
 	const result = await f.run([{ oldText: "one\ntwo\nthree", newText: "one\ntwo\nthree" }]);

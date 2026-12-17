@@ -389,7 +389,7 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 				const bomHint = includesBom && atLine > 1 && lines[start] !== "\uFEFF" ? " Only line 1 strips a BOM." : "";
 				throw new MatchError(i, `No exact match for edits[${i}].oldText in ${path}. ${hint}${bomHint} Use read with offset=${atLine} to check the block.`);
 			}
-			return { start, end, newText: toLF(newText), atLine, index: i };
+			return { start, end, newText: toLF(newText), index: i };
 		}
 		const needle = toLF(oldText);
 		const start = anchored ? 0 : normalized.indexOf(needle);
@@ -412,7 +412,7 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 			}
 			end = last + closing.length;
 		}
-		return { start, end, newText: toLF(newText), atLine, through, index: i };
+		return { start, end, newText: toLF(newText), through, index: i };
 	}).sort((a, b) => a.start - b.start);
 
 	// Only CRLF changes offsets. Follow the sorted edits once, preserving the original bytes between them.
@@ -432,7 +432,7 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 	};
 	let cursor = 0, previousEnd = 0;
 	let checkedChars = 0, checkedBytes = hasBom ? 3 : 0;
-	for (const { start, end, newText, atLine, through, index } of matches) {
+	for (const { start, end, newText, through, index } of matches) {
 		if (start < previousEnd) throw new Error(`The replacements overlap in ${path}. Merge them into one edit.`);
 		const from = rawOffset(start);
 		append(original.slice(cursor, from));
@@ -448,16 +448,23 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 				throw new MatchError(index, `The span in ${path} was not fully read or has changed. Use read with offset=${line}, limit=${count} and follow any truncation notice before retrying.`);
 			}
 		}
+		const matched = original.slice(from, cursor);
 		if (normalized.slice(start, end) === newText) {
-			append(original.slice(from, cursor));
+			append(matched);
 			continue;
 		}
-		// A line-based transform with the same number of breaks can keep each original EOL.
-		if ((atLine !== undefined || through !== undefined) && newText.includes("\n")) {
-			const endings = original.slice(from, cursor).match(/\r\n?|\n/g);
-			if (endings && endings.length === newText.match(/\n/g)?.length) {
-				let i = 0;
-				append(newText.replace(/\n/g, () => endings[i++]!));
+		// Preserve line endings by position whenever the break counts agree.
+		if (newText.includes("\n") && matched.includes("\r")) {
+			const endings = matched.match(/\r\n?|\n/g);
+			if (endings && endings.length === countBreaks(newText, 0, newText.length)) {
+				// append keeps a bare CR and a following LF distinct if a line becomes empty.
+				let pos = 0;
+				for (const ending of endings) {
+					const next = newText.indexOf("\n", pos);
+					append(newText.slice(pos, next) + ending);
+					pos = next + 1;
+				}
+				append(newText.slice(pos));
 				continue;
 			}
 		}
