@@ -8,11 +8,11 @@ import { decodeUtf8Text, mutateFile, openRegularForRead, resolveFilePath, valida
 
 const replacement = Type.Object({
 	oldText: Type.String({ description: "Exact original text, including whitespace." }),
-	through: Type.Optional(Type.String({ minLength: 1, description: "For a long span already read, use oldText for the exact opening and through for the exact closing. Both are replaced. The closing must be unique after the opening." })),
+	through: Type.Optional(Type.String({ minLength: 1, description: "Exact closing text, included in the match. Must occur exactly once after oldText ends." })),
 	newText: Type.String({ description: "Replacement text." }),
 	atLine: Type.Optional(Type.Integer({
 		minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
-		description: "First line of oldText in the original file (1-based). Match complete lines here only. The final newline may be omitted.",
+		description: "1-based starting line of oldText in the original file. Complete lines only. Final newline optional.",
 	})),
 });
 export type Edit = Static<typeof replacement>;
@@ -22,7 +22,7 @@ const retrySchema = Type.Object({
 	newText: Type.Optional(Type.String()),
 	atLine: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
 	through: Type.Optional(Type.String({ minLength: 1 })),
-}, { additionalProperties: false, description: "Instead of edits, use the id from a failed batch and only the changed fields of the failed item. All replacements are checked again." });
+}, { additionalProperties: false, description: "Omit edits. Pass the returned single-use id plus any changed fields of the failed item. The entire batch is rechecked." });
 
 class MatchError extends Error {
 	readonly index: number;
@@ -479,7 +479,7 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 	const builtin = createEditToolDefinition(process.cwd());
 	const parameters = Type.Object({
 		path: builtin.parameters.properties.path,
-		edits: Type.Optional(Type.Array(replacement, { description: "Non-overlapping replacements, all matched against the original file." })),
+		edits: Type.Optional(Type.Array(replacement, { description: "Non-overlapping replacements. All must match the original file before any are applied." })),
 		retry: Type.Optional(retrySchema),
 	});
 	pi.registerTool<typeof parameters, EditToolDetails & FileMutationOutcome>({
