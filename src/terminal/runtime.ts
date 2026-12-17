@@ -42,7 +42,7 @@ export function resolveBinaryPath(): string {
 }
 export const DEFAULT_WAIT_MS = 10_000;
 export const MAX_WAIT_MS = 300_000;
-const DEFAULT_COLLECT_MS = 30_000;
+export const DEFAULT_IO_WAIT_MS = { pipe: 30_000, tty: 1_000, input: 250 } as const;
 const LIVE_HEARTBEAT_MS = 500;
 const MAX_SESSIONS = 64;
 const LOCK_WAIT_TIMEOUT = Symbol("lockWaitTimeout");
@@ -746,10 +746,8 @@ export class TerminalRuntime {
     const session = this.sessions.get(options.session_id);
     if (!session) return this.completedResult(options.session_id, started, chars);
     if (session.closing) throw new Error(`Terminal session ${session.id} is closing.`);
-    const yieldMs = Math.min(
-      MAX_WAIT_MS,
-      Math.max(0, options.yield_time_ms ?? (chars ? 250 : session.tty ? 1000 : DEFAULT_COLLECT_MS)),
-    );
+    const defaultWait = DEFAULT_IO_WAIT_MS[chars ? "input" : session.tty ? "tty" : "pipe"];
+    const yieldMs = Math.min(MAX_WAIT_MS, Math.max(0, options.yield_time_ms ?? defaultWait));
     const deadline = started + yieldMs;
     // A zero-wait pure poll yields immediately when another caller already owns this session's lock,
     // without queuing behind a long collector or draining bytes after its budget expired.

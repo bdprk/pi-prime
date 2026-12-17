@@ -11,7 +11,10 @@ import { manageDetached, remindDetached } from "./detached.ts";
 import { createMftServiceController } from "./mft-service.ts";
 import { terminalOutputSchema } from "./output.ts";
 import { execRenderers, ioRenderers } from "./render.ts";
-import { DEFAULT_OUTPUT_TOKENS, DEFAULT_WAIT_MS, getModelDisplay, MAX_WAIT_MS, resolveBinaryPath, shellPath, TerminalRuntime, type TerminalOutput } from "./runtime.ts";
+import {
+  DEFAULT_IO_WAIT_MS, DEFAULT_OUTPUT_TOKENS, DEFAULT_WAIT_MS, getModelDisplay, MAX_WAIT_MS,
+  resolveBinaryPath, shellPath, TerminalRuntime, type TerminalOutput,
+} from "./runtime.ts";
 
 const waitTime = (description: string) => Type.Optional(Type.Integer({ minimum: 0, description }));
 const budget = Type.Optional(Type.Integer({
@@ -176,25 +179,20 @@ export default function betterTerminal(pi: ExtensionAPI): void {
     name: "terminal_io",
     label: "Terminal session",
     description: [
-      "Exchange I/O with a managed command by session_id. Each call collects new output and returns the exit status when available. Optionally supply TTY input or send Ctrl+C.",
-      "- Omit chars to poll. Later polls do not replay output you already collected.",
-      "- For TTY input, append a newline to chars to submit a line.",
-      "- To send Ctrl+C, set interrupt=true and omit chars.",
-      "",
-      "Result: exit_code when finished, or session_id for further calls. interrupt_sent=true confirms Ctrl+C was sent.",
-      "Ctrl+C terminates non-TTY process trees with termination_reason='ctrl_c'; TTY applications may handle it and continue. After exit, it collects any remaining output and the exit status.",
-      ...(windows ? ["On Windows, non-TTY Ctrl+C forcibly terminates the process tree; application SIGINT handlers and finally cleanup do not run reliably. Use tty=true for interactive interrupt handling, or the application's shutdown command for graceful cleanup."] : []),
-      "cancelled=true means this wait was cancelled; the session remains available. Its retained full_output_path includes output consumed before cancellation; later polls report the same log.",
+      "Exchange I/O with a managed command by session_id. Each call collects new output and returns exit_code on completion or session_id for further calls. Omit both chars and interrupt to poll.",
+      "A TTY application may handle Ctrl+C and continue. Without a TTY, interruption forcibly terminates the managed process tree (termination_reason='ctrl_c'). Use the application's shutdown mechanism when cleanup matters.",
+      "cancelled=true applies only to this wait. Submitted input may already have taken effect. Resume polling with the same session_id. When available, consult full_output_path for output consumed before cancellation.",
     ].join("\n"),
     promptSnippet: "Collect output, send input, or interrupt a terminal session",
     parameters: Type.Object({
-      session_id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Session ID returned by exec_command or a previous terminal_io call." }),
-      chars: Type.Optional(Type.String({ maxLength: 131_072, description: "Input for a TTY. Append a newline to submit a line. Omit to collect output." })),
-      interrupt: Type.Optional(Type.Boolean({ description: "Send Ctrl+C. Use with empty or omitted chars." })),
+      session_id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Managed session ID from exec_command, terminal_io, or terminal_sessions." }),
+      chars: Type.Optional(Type.String({ maxLength: 131_072, description: "TTY input. Append a newline to submit a line. stdin_pending_bytes counts bytes still queued for delivery." })),
+      interrupt: Type.Optional(Type.Boolean({ description: "Request Ctrl+C with chars omitted. interrupt_sent=true acknowledges the request. Check exit_code for completion. After exit, this call simply collects any remaining output and status." })),
       yield_time_ms: waitTime([
-        "How long this call waits for output or exit.",
-        "Defaults: 30000 ms collecting pipe output, 1000 ms collecting TTY output, or 250 ms after input. Default TTY waits return after a quiet burst. Set a longer wait for long-running commands or to collect multiple output bursts. Use 0 to collect what is ready now.",
-        `Each wait is capped at ${MAX_WAIT_MS} ms. Managed commands stay available via session_id.`,
+        `Output wait in milliseconds, capped at ${MAX_WAIT_MS}.`,
+        `Defaults to ${DEFAULT_IO_WAIT_MS.pipe} for pipe polls, ${DEFAULT_IO_WAIT_MS.tty} for TTY polls, and ${DEFAULT_IO_WAIT_MS.input} after input or an interrupt.`,
+        "Only a default TTY wait can end early on a pause in visible output.",
+        "Set 0 to collect what is ready now.",
       ].join(" ")),
       max_output_tokens: budget,
     }, { additionalProperties: false }),

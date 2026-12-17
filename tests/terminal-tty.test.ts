@@ -235,6 +235,35 @@ test("TTY survives cancelled wait; native line endings and Unicode input are inc
   } finally { await runtime.dispose(); }
 });
 
+test("a TTY can handle Ctrl+C and apply input even when the response wait is cancelled", async t => {
+  const runtime = new TerminalRuntime();
+  t.after(() => runtime.dispose());
+  const cmd = node(`
+    process.stdin.setRawMode(true);
+    process.stdin.on("data", chunk => {
+      for (const key of chunk.toString()) {
+        if (key === "\\x03") console.log("HANDLED");
+        if (key === "x") process.stdout.write("APPLIED\\n", () => process.exit(0));
+      }
+    });
+    console.log("READY");
+  `);
+  const { session_id, output } = await runtime.exec({ cwd, cmd, tty: true });
+  assert.ok(session_id && output.includes("READY"), output);
+  const interrupt = await runtime.write({ session_id, interrupt: true });
+  assert.equal(interrupt.interrupt_sent, true);
+  assert.equal(interrupt.session_id, session_id);
+
+  // The first update comes after input has been enqueued. Resume with a poll only.
+  const controller = new AbortController();
+  const cancelled = await runtime.write({ session_id, chars: "x", signal: controller.signal, update: () => controller.abort() });
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.session_id, session_id);
+  const final = await runtime.write({ session_id, yield_time_ms: 5000 });
+  assert.equal(final.exit_code, 0);
+  assert.match(interrupt.output + cancelled.output + final.output, /HANDLED\s+APPLIED/);
+});
+
 test("a backpressured TTY reports pending bytes and remains usable until a large write drains", { timeout: 30_000 }, async t => {
   const run = terminalTools(t);
   const gate = join(cwd, "start-stdin-reader");
