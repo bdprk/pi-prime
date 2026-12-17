@@ -216,11 +216,15 @@ export default function betterTerminal(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "terminal_sessions",
     label: "Terminal sessions",
-    description: "List managed terminal sessions or close one by ID. Detached processes are outside this list. Close requests termination of a managed live tree. If the root has exited, background descendants may continue. For interactive Ctrl+C, use terminal_io.",
-    promptSnippet: "List terminal sessions or close a selected session and its process tree",
+    description: [
+      "List managed terminal sessions without consuming output, or close one by ID. Detached processes are excluded.",
+      "Closing can discard unread output, even after the command exits. Use terminal_io to collect output or send Ctrl+C to an interactive program.",
+      "If the root process is still running, close requests termination of the managed process tree. If it has already exited, background descendants may continue.",
+    ].join("\n"),
+    promptSnippet: "Inspect managed terminal sessions or close one by ID",
     parameters: Type.Object({
-      action: Type.Optional(Type.Enum(["list", "close"], { type: "string", description: "Use list (the default) to inspect sessions, or close to stop the selected session's process tree." })),
-      session_id: Type.Optional(Type.Integer({ minimum: 1, description: "Required for action=close. Use a session ID from exec_command or this tool's list." })),
+      action: Type.Optional(Type.Enum(["list", "close"], { type: "string", description: "list (default) returns a snapshot. close returns close_status and the remaining sessions." })),
+      session_id: Type.Optional(Type.Integer({ minimum: 1, description: "Required for action=close. Omit for action=list." })),
     }, { additionalProperties: false }),
     outputSchema: Type.Object({
       closed_session_id: Type.Optional(Type.Integer()),

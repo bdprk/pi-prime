@@ -482,18 +482,59 @@ test("escaped Ctrl+C spellings remain ordinary TTY input", async () => {
   } finally { await runtime.dispose(); }
 });
 
+// Hold the command until its session ID is known. Even a zero wait can return a fast exit.
+function deferredExit() {
+  const gate = join(cwd, randomUUID());
+  const cmd = node(`
+    const timer = setInterval(() => {
+      if (!require("node:fs").existsSync(${JSON.stringify(gate)})) return;
+      clearInterval(timer);
+      console.log("DONE");
+      process.exitCode = 7;
+    }, 10);
+  `) + (windows ? "; exit $LASTEXITCODE" : "");
+  return { cmd, release: () => writeFile(gate, "") };
+}
+
+test("terminal_sessions lists exited sessions without draining output and close releases it", async t => {
+  const run = terminalTools(t);
+  const list = async () => {
+    const result = await run("terminal_sessions", {});
+    return (result.structuredContent as { sessions: ReturnType<TerminalRuntime["list"]> }).sessions;
+  };
+  for (const closeFirst of [false, true]) {
+    const { cmd, release } = deferredExit();
+    const started = await run("exec_command", { cmd, yield_time_ms: 0 });
+    const { session_id } = started.structuredContent as TerminalOutput;
+    assert.ok(session_id);
+    await assert.rejects(run("terminal_sessions", { session_id }), /action=list without an ID/);
+    await release();
+    const deadline = performance.now() + 5000;
+    while ((await list())[0]?.status === "running" && performance.now() < deadline) await delay(10);
+    const [exited] = await list();
+    assert.equal(exited?.session_id, session_id);
+    assert.equal(exited.status, "exited");
+    assert.equal(exited.exit_code, 7);
+    if (closeFirst) {
+      const closed = await run("terminal_sessions", { action: "close", session_id });
+      assert.deepEqual(closed.structuredContent, { closed_session_id: session_id, close_status: "root_exited", sessions: [] });
+    }
+    const result = (await run("terminal_io", { session_id })).structuredContent as TerminalOutput;
+    assert.equal(result.exit_code, 7);
+    assert.equal(result.output.trim(), closeFirst ? "" : "DONE");
+    assert.deepEqual(await list(), []);
+  }
+});
+
 test("Ctrl+C after exit collects unread output without claiming an interrupt", async () => {
   const runtime = new TerminalRuntime();
   try {
     for (const tty of [false, true]) {
-      // Release the command after obtaining its ID; yield_time_ms=0 can still return a fast exit.
-      const release = join(cwd, randomUUID());
-      const cmd = node(`const fs=require('node:fs');setInterval(()=>{if(fs.existsSync(${JSON.stringify(release)})){console.log('DONE');process.exit(7)}},10)`)
-        + (windows ? "; exit $LASTEXITCODE" : "");
+      const { cmd, release } = deferredExit();
       const initial = await runtime.exec({ cwd, tty, cmd, yield_time_ms: 0 });
       const session_id = initial.session_id;
       assert.ok(session_id);
-      await writeFile(release, "");
+      await release();
       const deadline = performance.now() + 5000;
       while (runtime.sessions.get(session_id)?.exitCode === null && performance.now() < deadline) await delay(10);
       assert.equal(runtime.sessions.get(session_id)?.exitCode, 7);
