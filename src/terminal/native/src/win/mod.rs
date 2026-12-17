@@ -8,7 +8,7 @@ pub use job::JobObject;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 
-// Windows argv quoting for both CreateProcessW and service commands.
+// Windows argv quoting for CreateProcessW.
 pub(crate) fn quoted(args: &[&OsStr]) -> Vec<u16> {
     let mut out = Vec::new();
     for (i, arg) in args.iter().enumerate() {

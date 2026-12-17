@@ -182,6 +182,10 @@ export class FsRuntime {
         send: () => {
           // An externally supplied helper can silently ignore unknown fields.
           // Decline only searches that need these options, like any unsupported plan.
+          if (op.op !== "du" && (op.rg_types?.length || op.rg_cwd) && !this.grepOptions.includes("rg_filters")) {
+            req.reject(new Error("Native helper lacks support for rg_filters"));
+            return;
+          }
           if (op.op === "shell_grep") {
             for (const flag of ["smart_case", "preserve_cr"] as const) {
               if (op[flag] && !this.grepOptions.includes(flag)) {

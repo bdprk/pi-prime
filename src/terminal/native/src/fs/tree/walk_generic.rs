@@ -608,7 +608,7 @@ impl Query {
                 }
                 drop(stack);
                 self.merge_directory(acc)?;
-                return self.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel);
+                return self.finish(cancel);
             }
             if !can_descend {
                 continue;
@@ -711,7 +711,7 @@ impl Query {
                 self.merge_directory(rest)?;
             }
         }
-        self.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel)
+        self.finish(cancel)
     }
 
     pub(super) fn walk(
@@ -743,49 +743,41 @@ impl Query {
             rules,
         }];
         let mut inline_acc = self.new_accumulator();
-        #[cfg(windows)]
-        let mut service_probed = false;
         while let Some(dir) = pending.pop() {
             if self.unordered_early_stop_reached() {
                 self.mark_early_stopped();
                 break;
             }
             let visited = self.inline_dirs.fetch_add(1, Relaxed);
-            if visited >= INLINE_DIRS {
-                #[cfg(windows)]
-                if let Some(result) = self.try_service_query(&mut service_probed, cancel)? {
-                    return Ok(result);
-                }
-                if ACTIVE_DISK_WALKS.load(Relaxed) < MAX_PARALLEL_DISK_WALKS {
-                    pending.push(dir);
-                    self.merge_directory(std::mem::take(&mut inline_acc))?;
-                    let _walk_guard = DiskWalkGuard::enter();
-                    let reduced = pool.install(|| {
-                        pending
-                            .into_par_iter()
-                            .try_fold(
-                                || self.new_accumulator(),
-                                |mut local, dir| -> Result<Accumulator> {
-                                    if self.unordered_early_stop_reached() {
-                                        self.mark_early_stopped();
-                                        return Ok(local);
-                                    }
-                                    self.walk_parallel(dir, cancel, &mut local)?;
-                                    Ok(local)
-                                },
-                            )
-                            .try_reduce(
-                                || self.new_accumulator(),
-                                |mut a, b| {
-                                    self.merge_into(&mut a, b)?;
-                                    self.flush_streaming_spill(&mut a)?;
-                                    Ok(a)
-                                },
-                            )
-                    })?;
-                    self.merge_directory(reduced)?;
-                    break;
-                }
+            if visited >= INLINE_DIRS && ACTIVE_DISK_WALKS.load(Relaxed) < MAX_PARALLEL_DISK_WALKS {
+                pending.push(dir);
+                self.merge_directory(std::mem::take(&mut inline_acc))?;
+                let _walk_guard = DiskWalkGuard::enter();
+                let reduced = pool.install(|| {
+                    pending
+                        .into_par_iter()
+                        .try_fold(
+                            || self.new_accumulator(),
+                            |mut local, dir| -> Result<Accumulator> {
+                                if self.unordered_early_stop_reached() {
+                                    self.mark_early_stopped();
+                                    return Ok(local);
+                                }
+                                self.walk_parallel(dir, cancel, &mut local)?;
+                                Ok(local)
+                            },
+                        )
+                        .try_reduce(
+                            || self.new_accumulator(),
+                            |mut a, b| {
+                                self.merge_into(&mut a, b)?;
+                                self.flush_streaming_spill(&mut a)?;
+                                Ok(a)
+                            },
+                        )
+                })?;
+                self.merge_directory(reduced)?;
+                break;
             }
             pending.extend(
                 self.visit_directory(dir, cancel, &mut inline_acc)?
@@ -794,6 +786,6 @@ impl Query {
             );
         }
         self.merge_directory(inline_acc)?;
-        self.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel)
+        self.finish(cancel)
     }
 }

@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct SpillOptions {
     pub log_path: PathBuf,
     pub max_output_bytes: usize,
@@ -24,7 +24,7 @@ pub struct SpillOptions {
     pub eol: String,
 }
 
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Default, Debug, Serialize)]
 pub struct SpillResult {
     pub head_b64: String,
     pub tail_b64: String,

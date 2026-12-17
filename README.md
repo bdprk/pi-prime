@@ -56,7 +56,7 @@ We compared pi-prime with [22 official baselines](https://arena.frontierharness.
 ## Core Features
 
 <details>
-<summary><strong>Persistent Rust Terminal &amp; High-Speed Filesystem</strong> — survives <code>/reload</code>, search &amp; listing up to 91.5× faster</summary>
+<summary><strong>Persistent Rust Terminal &amp; High-Speed Filesystem</strong> — survives <code>/reload</code>, up to 91.5× faster than Codex CLI for file listings in v0.1.20 benchmarks</summary>
 
 **Persistent Rust Terminal** keeps PTY / ConPTY sessions alive across `/reload`. Use `/terminal` to reconnect. When `exec_command` returns a `session_id`, `terminal_io` reads new output and can send input if you started the command with `tty=true`.
 
@@ -70,7 +70,9 @@ To keep a service running after you quit Pi, use `exec_command({ cmd: "npm run d
   </picture>
 </p>
 
-**High-Speed Filesystem**: Common searches, directory listings, and simple commands transparently take native Rust fast paths (including NTFS MFT / USN and unprivileged parallel queries on Windows) instead of spawning a shell every time.
+The **high-speed filesystem** runs common searches, directory listings, and simple commands in the persistent Rust helper. On Windows it uses parallel `NtQueryDirectoryFile` calls under your account. It needs no administrator privileges and installs no system service.
+
+Use `rg -t ts -n 'parseConfig' src` to search TypeScript or `rg --files -g '*.ts' -g '!*.test.ts'` to list files without tests. Both can run in the helper. File types follow your installed ripgrep, and repeated searches by type can reuse the workspace index.
 
 <p align="center">
   <picture>
@@ -204,10 +206,10 @@ Run `/model` and start typing to fuzzy-search across all providers:
 
 ## Installation & Updates
 
-**Upgrading to 0.1.33** — If you use `write_stdin` in a `--tools` list or a Code Mode script, rename it to `terminal_io`. For example, `tools.write_stdin({ session_id })` becomes `tools.terminal_io({ session_id })`. The arguments are unchanged.
+**Upgrading to 0.1.34 on Windows** — If a previous version installed the filesystem service, run `/terminal fs uninstall` in that version before updating. The update leaves existing services untouched.
 
 <details>
-<summary><strong>Requirements, try once, and updates</strong> — Node.js 22.19+, PowerShell 7 on Windows, optional NTFS indexing service</summary>
+<summary><strong>Requirements, try once, and updates</strong> — Node.js 22.19+, PowerShell 7 on Windows</summary>
 
 Requires the latest stable [Pi](https://pi.dev) and Node.js 22.19.0 or newer. Windows requires PowerShell 7 (`pwsh`); Linux and macOS use `bash`.
 
@@ -216,8 +218,6 @@ pi install npm:pi-prime                # Install the extension
 pi -e npm:pi-prime                     # Try once without installing
 pi update --extension npm:pi-prime     # Update the extension
 ```
-
-On Windows, the first interactive start may prompt UAC approval for the optional read-only NTFS indexing service; declining keeps unprivileged parallel directory queries working normally.
 
 </details>
 

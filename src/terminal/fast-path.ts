@@ -7,7 +7,7 @@ import { wallSeconds, type TerminalOutput } from "./runtime.ts";
 import { supported } from "./shell-lexer.ts";
 import { planFastPath, type ShellPlan } from "./shell-plan.ts";
 import type { Row } from "./shell-render.ts";
-import { customIgnores, expandsInBash, MAX_LOG_BYTES, nativeLines, windows, type Context } from "./fast-path/eval.ts";
+import { expandsInBash, MAX_LOG_BYTES, nativeLines, prepareExternal, windows, type Context } from "./fast-path/eval.ts";
 import { outputRows } from "./fast-path/output.ts";
 import { disk, grepRows, strings } from "./fast-path/sources.ts";
 import { tree } from "./fast-path/tree-query.ts";
@@ -62,7 +62,8 @@ export async function tryExecuteFastPath(
     if (!windows && plan.source.style === "fd" && plan.source.absolute) {
       for (const t of plan.targets) t.path = await realpath(t.path);
     }
-    supported(!(await expandsInBash(plan)) && !(await customIgnores(plan)));
+    supported(!(await expandsInBash(plan)));
+    await prepareExternal(plan, ctx.signal);
     // fd uses the native walker's GetLongPathNameW. realpath would also
     // replace junction names when any component contains a tilde.
     if (windows && plan.source.style !== "fd") {

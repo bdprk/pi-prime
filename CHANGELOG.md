@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.34] - 2026-12-18
+
+- Accelerate ripgrep searches and file listings with `-t`, `-T`, mixed include and exclude globs, and multiple path globs. File types come from the installed `rg`. Repeated type-filtered searches can use the workspace content index.
+- Honor explicit Git inclusions for hidden paths and preserve ripgrep's precedence between globs, Git rules and file types in both directory walks and indexed searches.
+- Run Windows filesystem fast paths with the current user's permissions. Removed the volume index, system service, administrator prompts and service management commands. Parallel directory traversal and workspace content indexing remain available.
+- If an older version installed the Windows service, run `/terminal fs uninstall` in that version before updating. The update leaves existing Windows services untouched.
+
 ## [0.1.33] - 2026-12-17
 
 - Rename `write_stdin` to `terminal_io`. Update explicit tool lists and Code Mode calls such as `tools.write_stdin(...)` to use the new name. The arguments are unchanged. The old name is no longer registered.

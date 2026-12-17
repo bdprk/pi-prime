@@ -45,7 +45,48 @@ test("rg overrides apply before hidden and Git filters, except on explicit files
     "rg --files -g '*.txt' alpha.ts",
     "rg --files -g '*.ts' --sort path",
     "rg --files -g 'src/*.ts' src --sort path",
+    "rg --files -g '!*.ts' -g 'alpha.ts'",
+    "rg --files --iglob '!*.TS' --iglob 'ALPHA.ts'",
+    "rg --files -g 'src/*.ts' -g '.nested/*.ts' --hidden",
+    "rg --files -g '*.txt' -g 'src/*.ts'",
+    "rg -g '*.ts' -g '!src/*.ts' -g 'src/nested.ts' -l needle",
+    "rg -g 'src/*.ts' -g 'src/*.txt' -n needle src",
+    "rg --files --iglob 'ALPHA.TS' -g '!*.ts'",
   ]) await compare(cmd, !cmd.includes("--sort"));
+});
+
+test("rg type selections honor the installed definitions, explicit files and ignore rules", async t => {
+  if (!hasBinary("rg")) return t.skip("rg not installed");
+  const cwd = await fixture(t);
+  await mkdir(join(cwd, ".git"));
+  await writeFile(join(cwd, ".gitignore"), "ignored.ts\nnode_modules/\n!.keep\n");
+  await mkdir(join(cwd, ".nested"));
+  for (const file of ["ignored.ts", ".keep", ".hidden.ts", "src/component.tsx", "src/code.mts",
+    "src/code.cts", "src/test.js", "src/alpha.test.ts", ".nested/child.ts", "composer.lock"])
+    await writeFile(join(cwd, file), "needle\n");
+  if (win) execFileSync("attrib.exe", ["+H", join(cwd, "src/nested.ts")]);
+  const compare = compareWalk(t, cwd);
+  for (const cmd of [
+    "rg --files -t ts",
+    "rg --files -Tts",
+    "rg --files -tjs --type=ts --type-not js",
+    "rg --files --type-not=ts --type ts",
+    "rg --files --type ts -T ts",
+    "rg --files -t ts -g '!*.test.ts'",
+    "rg --files -t js -g 'ignored.ts'",
+    "rg --files -t ts --no-ignore --hidden",
+    "rg --files -tjson",
+    "rg --files -tjs alpha.ts",
+    "rg -ntts needle",
+    "rg -n -t ts -T js needle src",
+    "rg -Tts -l needle",
+    "rg -t js needle alpha.ts",
+    "rg -t ts -g '!*.test.ts' -c needle",
+    "rg -t js -g '*.ts' -l needle",
+  ]) await compare(cmd, true);
+  await compare("rg --files -t piPrimeNonexistentType", true, "shell");
+  await compare("rg -t rust needle", true, "shell");
+  await compare("rg -t rust needle .", true, "shell");
 });
 
 test("rg respects flag precedence, trailing matches, late NULs and explicit hidden searches", async t => {

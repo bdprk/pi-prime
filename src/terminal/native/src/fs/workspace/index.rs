@@ -21,7 +21,6 @@ pub(super) enum Phase {
 }
 pub(super) struct State {
     pub(super) phase: Phase,
-    pub(super) backend: &'static str,
     pub(super) retry_at: Option<Instant>,
     pub(super) refreshing: bool,
 }
@@ -54,7 +53,6 @@ pub(super) struct WorkspaceIndex {
     pub(super) git_dirs: Mutex<HashSet<PathBuf>>,
     pub(super) root_id: Mutex<Option<(u64, u64)>>,
     pub(super) root: PathBuf,
-    pub(super) allow_volume: bool,
     pub(super) state: Mutex<State>,
     pub(super) tree: Mutex<Tree>,
     pub(super) dirty: Arc<Mutex<Dirty>>,
@@ -138,7 +136,7 @@ impl WorkspaceIndex {
                 None
             };
             *ws.root_id.lock().unwrap() = verified_root_id;
-            let scan = || -> Result<&'static str> {
+            let scan = || -> Result<()> {
                 ws.shell_fallback_dirs.lock().unwrap().clear();
                 ws.git_dirs.lock().unwrap().clear();
                 anyhow::ensure!(attached, "watcher unavailable");
@@ -155,14 +153,10 @@ impl WorkspaceIndex {
                 for record in ws.tree.lock().unwrap().records.values_mut() {
                     record.seen = false;
                 }
-                let source = DirectorySource::load(&ws.root, ws.allow_volume, &ws.stopped)?;
-                ws.build_dir(
-                    &source,
-                    Directory {
-                        path: ws.root.clone(),
-                        inherited: Rules::inherited(&ws.root),
-                    },
-                )?;
+                ws.build_dir(Directory {
+                    path: ws.root.clone(),
+                    inherited: Rules::inherited(&ws.root),
+                })?;
                 anyhow::ensure!(
                     !ws.watch_failed.load(Ordering::Relaxed),
                     "ignore file watcher unavailable"
@@ -181,12 +175,11 @@ impl WorkspaceIndex {
                 for key in removed {
                     tree.remove(&key);
                 }
-                Ok(source.backend)
+                Ok(())
             };
             let result = scan();
             let mut state = ws.state.lock().unwrap();
-            if let Ok(backend) = result {
-                state.backend = backend;
+            if result.is_ok() {
                 state.phase = Phase::Ready;
                 state.retry_at = None;
             } else {
@@ -195,12 +188,12 @@ impl WorkspaceIndex {
         });
     }
 
-    pub(super) fn build_dir(&self, source: &DirectorySource, dir: Directory) -> Result<()> {
+    fn build_dir(&self, dir: Directory) -> Result<()> {
         check_cancel(&self.stopped)?;
         let top = dir.path == self.root;
         let listing = dir.path.clone();
         let (rules, entries, custom, has_git) =
-            match dir.entries(source, true, |p| self.watch_rule(&git_exclude(p))) {
+            match dir.entries(|p| self.watch_rule(&git_exclude(p))) {
                 Ok(e) => e,
                 Err(e) if top => return Err(e.into()),
                 Err(_) => {
@@ -272,13 +265,10 @@ impl WorkspaceIndex {
             }
         }
         subdirs.into_par_iter().try_for_each(|path| -> Result<()> {
-            self.build_dir(
-                source,
-                Directory {
-                    path,
-                    inherited: rules.clone(),
-                },
-            )
+            self.build_dir(Directory {
+                path,
+                inherited: rules.clone(),
+            })
         })
     }
 
@@ -347,12 +337,12 @@ impl WorkspaceIndex {
             .any(|e| e.name == ".gitignore" && e.searchable());
         let rules = inherited.enter(dir_path, has_git, has_gitignore);
         let mut current = HashMap::new();
-        for info in infos {
+        for mut info in infos {
             if info.name == ".git" {
                 continue;
             }
             let child = dir_path.join(&info.name);
-            if !rules.ignored(&child, info.traversable()) {
+            if rules.include_in_index(&child, &mut info) {
                 current.insert(order_key(&child), (child, info));
             }
         }
@@ -517,7 +507,7 @@ impl WorkspaceIndex {
             }
             return self.refresh_dir(&path, cancel);
         }
-        let Ok(info) = platform::entry_info(&path) else {
+        let Ok(mut info) = platform::entry_info(&path) else {
             return Ok(self
                 .tree
                 .lock()
@@ -533,7 +523,7 @@ impl WorkspaceIndex {
                 parent.join(".gitignore").is_file(),
             )
         });
-        if rules.is_none_or(|r| r.ignored(&path, info.traversable())) {
+        if rules.is_none_or(|r| !r.include_in_index(&path, &mut info)) {
             return Ok(self
                 .tree
                 .lock()

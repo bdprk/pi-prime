@@ -1,13 +1,9 @@
-#[cfg(windows)]
-mod ntfs_mft;
 mod ops;
 mod platform;
 mod shell_grep;
 mod spill;
 mod tree;
 mod trigram;
-#[cfg(windows)]
-pub(crate) mod win_service;
 mod workspace;
 
 use crate::{MAX_ERROR_CHARS, bounded, emit, request_id};
@@ -15,7 +11,7 @@ use anyhow::{Result, ensure};
 use platform::StorageKind;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::borrow::Cow;
 use std::collections::{HashMap, hash_map::Entry};
 use std::io::{BufRead, Write};
@@ -28,17 +24,8 @@ use std::sync::{
 use std::time::Duration;
 use workspace::WorkspaceManager;
 
-const PIPE_NAME: &str = r"\\.\pipe\pi-prime-fs-mft-v1";
 const MAX_ACTIVE_REQUESTS: usize = 64;
 const MAX_BULK_REQUESTS: usize = 32;
-pub fn service_status() -> Value {
-    #[cfg(windows)]
-    return win_service::status();
-    #[cfg(not(windows))]
-    json!({"supported":false,"installed":false,"running":false,"reachable":false,
-        "service_state":"absent","pipe_error":null,"supports_ensure":false,"managed":true,
-        "version":null,"binary_version":env!("CARGO_PKG_VERSION"),"elevated":false,"pipe":PIPE_NAME})
-}
 
 pub(in crate::fs) fn default_true() -> bool {
     true
@@ -93,7 +80,7 @@ pub(super) fn pool_sized(name: &'static str, threads: usize) -> Result<ThreadPoo
         .thread_name(move |i| format!("{name}-{i}"))
         .build()?)
 }
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn pool(name: &'static str) -> Result<ThreadPool> {
     pool_sized(
         name,
@@ -184,7 +171,6 @@ enum Operation {
         #[serde(flatten)]
         options: Box<ops::ShellGrepOptions>,
     },
-    ServiceStatus,
     Cancel {
         target_id: u64,
     },
@@ -224,7 +210,6 @@ impl Request {
             Operation::Du { path, options } => {
                 encode_reply(id, ops::du(&path, &options, cancel, disk.for_path(&path))?)
             }
-            Operation::ServiceStatus => encode_reply(id, service_status()),
             Operation::Cancel { .. } => unreachable!("cancel is handled by the reader"),
         }
     }
@@ -323,7 +308,7 @@ fn dispatch_requests(
 }
 
 pub fn run_bridge() -> Result<()> {
-    let grep_options = ["smart_case", "preserve_cr"];
+    let grep_options = ["smart_case", "preserve_cr", "rg_filters"];
     #[cfg(windows)]
     emit(
         json!({"event":"ready", "grepOptions":grep_options, "shellCulture":platform::shell_culture()}),
@@ -344,8 +329,6 @@ pub fn run_bridge() -> Result<()> {
                 Err(mpsc::RecvTimeoutError::Timeout)
             ) {
                 manager.evict_idle();
-                #[cfg(windows)]
-                ntfs_mft::local().evict_idle();
             }
         });
         let process = |req: Request, cancel: Arc<AtomicBool>| {
@@ -398,6 +381,7 @@ pub fn run_bridge() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::fs;
     use std::io::BufReader;
     use std::path::Path;
@@ -622,7 +606,7 @@ mod tests {
                     .expect("small request waited for the disk pool");
                 let value: Value = serde_json::from_slice(&result.unwrap()).unwrap();
                 match id {
-                    0..=8 => continue, // A Windows volume service or congestion-aware inline walk can complete early.
+                    0..=8 => continue, // A congestion-aware inline walk can complete early.
                     9 => assert_eq!(value["result"]["total_matched"], 63),
                     10 => assert_eq!(value["result"]["total_matches"], 1),
                     _ => unreachable!(),
@@ -667,6 +651,7 @@ mod tests {
                     ack = true;
                 }
                 41 => {
+                    assert_eq!(msg["result"]["backend"], platform::DIRECTORY_BACKEND);
                     assert_eq!(msg["result"]["entries"][0]["rel_path"], "one");
                     assert!(completed < 16);
                     quick = true;
@@ -677,6 +662,7 @@ mod tests {
                     completed += 1;
                 }
                 20..35 => {
+                    assert_eq!(msg["result"]["backend"], platform::DIRECTORY_BACKEND);
                     assert_eq!(msg["result"]["file_count"], 1);
                     completed += 1;
                 }
@@ -686,7 +672,9 @@ mod tests {
         assert!(cancelled);
         bridge
             .send(json!({"id":50,"op":"shell_grep","path":tmp.0,"pattern":"hello","literal":true}));
-        assert_eq!(bridge.reply()["result"]["rows"][0]["path"], "short/one");
+        let grep = bridge.reply();
+        assert_eq!(grep["result"]["backend"], platform::DIRECTORY_BACKEND);
+        assert_eq!(grep["result"]["rows"][0]["path"], "short/one");
         bridge.send(json!({"id":51,"op":"du","path":tmp.0}));
         bridge.eof();
     }
@@ -708,28 +696,5 @@ mod tests {
         assert_eq!(disk_pool_threads(16, StorageKind::Hdd, None), 2);
         assert_eq!(disk_pool_threads(16, StorageKind::Network, None), 4);
         assert_eq!(disk_pool_threads(16, StorageKind::Hdd, Some(5)), 5);
-    }
-
-    #[test]
-    fn service_status_cli_and_bridge_agree_on_protocol_shape() {
-        let out = Command::new(executable())
-            .arg("--service-status")
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let cli: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let mut bridge = Bridge::new();
-        bridge.send(json!({"id":1,"op":"service_status"}));
-        let reply = bridge.reply();
-        for status in [&cli, &reply["result"]] {
-            assert_eq!(status["supported"], cfg!(windows));
-            assert_eq!(status["pipe"], PIPE_NAME);
-            assert_eq!(status["binary_version"], env!("CARGO_PKG_VERSION"));
-            for key in ["installed", "running", "reachable", "elevated"] {
-                assert!(status[key].is_boolean());
-            }
-            assert_eq!(status["version"].is_string(), status["reachable"] == true);
-        }
-        bridge.eof();
     }
 }

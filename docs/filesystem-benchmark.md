@@ -15,7 +15,7 @@ On [public GitHub Actions runners](https://github.com/l1ngzi/pi-prime/actions/ru
 ## Why It Is Fast
 
 - **Transparent native fast paths**: Common file searches, directory walks, disk-usage checks, and simple Git commands run inside the persistent Rust engine without spawning a fresh shell per call—zero extra model-facing tools required.
-- **Windows-native acceleration**: Uses an optional read-only NTFS MFT / USN service (`pi-prime-fs-svc`) when approved, and falls back to an unprivileged parallel `NtQueryDirectoryFile` engine if UAC is declined.
+- **Windows directory queries** use parallel `NtQueryDirectoryFile` calls with the current user's permissions. The figures here are from v0.1.20, which also supported an optional system service. The current implementation runs entirely under the user's account.
 - **Cross-platform parity**: Linux and macOS take native concurrent Rust traversal and search paths, verified in CI for matching exit codes and output line counts.
 
 ## Native Shell Parity

@@ -1,6 +1,5 @@
 use super::super::display_path;
-#[cfg(windows)]
-use super::super::platform::{self, DirEntryInfo};
+use super::super::platform;
 use super::super::shell_grep::{ShellGrepOptions, ShellGrepResult, shell_grep};
 use super::super::trigram::QueryPlan;
 use notify::{Event, EventKind};
@@ -32,8 +31,14 @@ fn grep(m: &WorkspaceManager, p: &Path, needle: &str) -> ShellGrepResult {
 
 fn warm_files(m: &WorkspaceManager, p: &Path) -> Option<Vec<String>> {
     let root = fs::canonicalize(p).unwrap();
-    let (entries, _) = m
-        .warm_candidates_or_start(&root, p, &QueryPlan::FullScan, false, |e| e.file, &RUN)
+    let entries = m
+        .warm_candidates_or_start(
+            &root,
+            &QueryPlan::FullScan,
+            SearchScope::default(),
+            |e| e.file,
+            &RUN,
+        )
         .unwrap()?;
     let mut files: Vec<String> = entries
         .into_iter()
@@ -188,7 +193,13 @@ fn replaced_directories_and_root_trigger_reconcile_and_refresh_honors_cancel() {
     // While a refresh is active, non-blocking warm queries return None immediately.
     ws.state.lock().unwrap().refreshing = true;
     let nonblocking = m
-        .warm_candidates_or_start(&repo, &repo, &QueryPlan::FullScan, false, |_| true, &RUN)
+        .warm_candidates_or_start(
+            &repo,
+            &QueryPlan::FullScan,
+            SearchScope::default(),
+            |_| true,
+            &RUN,
+        )
         .unwrap();
     assert!(nonblocking.is_none());
     ws.state.lock().unwrap().refreshing = false;
@@ -230,84 +241,96 @@ fn replaced_directories_and_root_trigger_reconcile_and_refresh_honors_cancel() {
     }
 }
 
-#[cfg(windows)]
 #[test]
-fn volume_walk_and_index_build_share_ignore_rules_and_keep_virtual_entries() {
-    use crate::fs::ntfs_mft::MftTreeEntry;
+fn cold_and_indexed_search_apply_the_same_nested_ignore_rules() {
     let t = Temp::new();
     t.write(".git/info/exclude", "excluded\n");
     t.write(".gitignore", "*.log\nignored/\n");
     t.write("nested/.gitignore", "!keep.log\n");
-    t.write("nested/keep.log", "indexed");
-    t.write("nested/drop.log", "ignored");
-    t.write("ignored/child", "ignored");
-    t.write("excluded", "ignored");
-    let snapshot = || {
-        let mut rows = Vec::new();
-        let mut todo = vec![(0, t.0.clone())];
-        while let Some((parent, dir)) = todo.pop() {
-            for info in platform::scan_dir_entries(&dir, true).unwrap() {
-                if info.traversable() {
-                    todo.push((rows.len() as u32 + 1, dir.join(&info.name)));
-                }
-                rows.push(MftTreeEntry { parent, info });
-            }
-        }
-        rows.push(MftTreeEntry {
-            parent: 0,
-            info: DirEntryInfo {
-                name: "only-in-mft".into(),
-                is_file: true,
-                ..Default::default()
-            },
-        });
-        DirectorySource::from_rows(&t.0, rows, "mft_service", &RUN).unwrap()
-    };
-    let start = || Directory {
-        path: t.0.clone(),
-        inherited: Rules::inherited(&t.0),
-    };
-    let source = snapshot();
-    let mut cold = Vec::new();
-    let mut todo = vec![start()];
-    while let Some(dir) = todo.pop() {
-        let (rules, entries, _, _) = dir.entries(&source, false, |_| {}).unwrap();
-        for (path, info) in entries {
-            if info.traversable() {
-                todo.push(Directory {
-                    path: path.clone(),
-                    inherited: rules.clone(),
-                });
-            }
-            cold.push(path);
-        }
-    }
-    cold.sort();
-    assert!(cold.contains(&t.0.join("only-in-mft")) && cold.contains(&t.0.join("nested/keep.log")));
-    for ignored in [
-        "excluded",
-        "ignored",
-        "ignored/child",
+    for file in [
+        "nested/keep.log",
         "nested/drop.log",
-        ".git",
+        "ignored/child",
+        "excluded",
+        ".git/hidden",
     ] {
-        assert!(!cold.contains(&t.0.join(ignored)));
+        t.write(file, "needle");
     }
+
     let m = WorkspaceManager::new().unwrap();
     let gate = pause_builders(&m);
-    let ws = m.workspace(&t.0, true);
-    ws.build_dir(&snapshot(), start()).unwrap();
-    let mut warm: Vec<_> = ws
-        .tree
-        .lock()
-        .unwrap()
-        .records
-        .values()
-        .map(|r| r.entry.path.to_path_buf())
-        .collect();
-    warm.sort();
-    assert_eq!(cold, warm);
+    let cold = grep(&m, &t.0, "needle");
+    assert!(!cold.indexed);
+    assert_eq!(cold.backend, platform::DIRECTORY_BACKEND);
+    assert_eq!(cold.rows.len(), 1);
+    assert_eq!(cold.rows[0].path, "nested/keep.log");
     drop(gate);
+    eventually(|| {
+        let warm = grep(&m, &t.0, "needle");
+        if !warm.indexed {
+            return false;
+        }
+        assert_eq!(warm.backend, platform::DIRECTORY_BACKEND);
+        assert_eq!(warm.rows.len(), 1);
+        assert_eq!(warm.rows[0].path, cold.rows[0].path);
+        true
+    });
+}
+
+#[test]
+fn type_filters_keep_git_and_hidden_precedence_after_indexing_and_edits() {
+    use crate::fs::tree::RgTypeFilter;
+    let t = Temp::new();
+    t.write(".git/info/exclude", "");
+    t.write(".gitignore", "ignored.ts\n!.included/\n!.visible\n");
+    for file in [
+        "ignored.ts",
+        ".hidden.ts",
+        ".hidden/child.ts",
+        ".included/a.ts",
+        ".visible",
+        "ordinary.ts",
+        "other.js",
+    ] {
+        t.write(file, "type_needle");
+    }
+    let manager = WorkspaceManager::new().unwrap();
+    let query = |negate: bool, needle: &str| {
+        let opts = ShellGrepOptions {
+            rg_types: vec![RgTypeFilter {
+                globs: vec!["*.ts".into()],
+                negate,
+            }],
+            require_git: true,
+            ..grep_opts(false)
+        };
+        let result = shell_grep(&manager, &t.0, needle, &opts, &RUN).unwrap();
+        (
+            result.indexed,
+            result
+                .rows
+                .into_iter()
+                .map(|row| row.path)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let gate = pause_builders(&manager);
+    let (indexed, before) = query(false, "type_needle");
+    assert!(!indexed);
+    assert_eq!(before, [".hidden.ts", ".included/a.ts", "ordinary.ts"]);
+    let (_, excluded) = query(true, "type_needle");
+    assert_eq!(excluded, [".visible", "other.js"]);
+    drop(gate);
+    eventually(|| query(false, "type_needle").0);
+    assert_eq!(query(false, "type_needle").1, before);
+    assert_eq!(query(true, "type_needle").1, excluded);
+    assert_eq!(query(false, "absent_from_all_files"), (true, vec![]));
+    t.write(".hidden.ts", "after edit");
+    t.write("src/.added.ts", "type_needle");
+    eventually(|| {
+        let (indexed, paths) = query(false, "type_needle");
+        indexed && paths == [".included/a.ts", "ordinary.ts", "src/.added.ts"]
+    });
 }
 
 #[test]
@@ -472,10 +495,10 @@ fn lru_and_idle_eviction_release_watchers() {
     let dirs: Vec<_> = (0..9).map(|_| Temp::new()).collect();
     let m = WorkspaceManager::new().unwrap();
     for t in &dirs[..8] {
-        m.workspace(&t.0, cfg!(windows));
+        m.workspace(&t.0);
     }
-    m.workspace(&dirs[0].0, cfg!(windows));
-    m.workspace(&dirs[8].0, cfg!(windows));
+    m.workspace(&dirs[0].0);
+    m.workspace(&dirs[8].0);
     assert_eq!(m.active().len(), 8);
     assert!(!m.active().iter().any(|w| w.root == dirs[1].0));
     m.cache.lock().unwrap().front_mut().unwrap().0 = Instant::now() - IDLE;
@@ -490,7 +513,7 @@ fn replays_events_after_a_file_was_indexed_before_publishing_ready() {
     let file = t.write("sample", "before");
     let m = WorkspaceManager::new().unwrap();
     let gate = pause_builders(&m);
-    let ws = m.workspace(&t.0, cfg!(windows));
+    let ws = m.workspace(&t.0);
     let publishing = ws.state.lock().unwrap();
     drop(gate);
     eventually(|| {

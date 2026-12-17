@@ -1,7 +1,9 @@
 use super::super::spill::{SpillOptions, SpillResult};
+use super::super::workspace::Rules;
 use anyhow::Result;
 use globset::{GlobBuilder, GlobMatcher};
 use ignore::overrides::{Override, OverrideBuilder};
+use ignore::types::{Types, TypesBuilder};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -9,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 pub(in crate::fs) const INLINE_DIRS: usize = 64;
 pub(super) const MAX_PARALLEL_DISK_WALKS: usize = 4;
 pub(super) const STREAMING_SPILL_FLUSH_BYTES: usize = 64 * 1024;
-pub(in crate::fs) static ACTIVE_DISK_WALKS: AtomicUsize = AtomicUsize::new(0);
+pub(super) static ACTIVE_DISK_WALKS: AtomicUsize = AtomicUsize::new(0);
 
 pub(in crate::fs) struct DiskWalkGuard;
 impl DiskWalkGuard {
@@ -24,7 +26,7 @@ impl Drop for DiskWalkGuard {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize)]
 pub struct GlobFilter {
     pub pattern: String,
     pub case_sensitive: bool,
@@ -33,45 +35,92 @@ pub struct GlobFilter {
 }
 pub type RegexFilter = GlobFilter;
 
-/// rg's command-line globs decide individual entries before hidden/ignore
-/// filtering. A positive file match doesn't automatically open its parents.
-pub(in crate::fs) struct RgGlobs {
-    matcher: Override,
-    prefix: Option<std::path::PathBuf>,
+#[derive(Clone, Deserialize)]
+pub struct RgTypeFilter {
+    pub globs: Vec<String>,
+    pub negate: bool,
 }
 
-impl RgGlobs {
-    pub fn new(globs: &[GlobFilter], prefix: Option<&str>) -> Result<Self> {
-        if globs.is_empty() {
-            return Ok(Self {
-                matcher: Override::empty(),
-                prefix: None,
-            });
-        }
-        let mut builder = OverrideBuilder::new("");
-        for g in globs {
-            builder
-                .case_insensitive(!g.case_sensitive)?
-                .add(&g.pattern)?;
-        }
+pub(in crate::fs) struct RgFilters {
+    matcher: Override,
+    prefix: Option<std::path::PathBuf>,
+    types: Option<Types>,
+}
+
+impl RgFilters {
+    pub fn new(
+        globs: &[GlobFilter],
+        selections: &[RgTypeFilter],
+        cwd: Option<&str>,
+        prefix: Option<&str>,
+    ) -> Result<Self> {
+        let matcher = if globs.is_empty() {
+            Override::empty()
+        } else {
+            let mut builder = OverrideBuilder::new(cwd.unwrap_or_default());
+            for g in globs {
+                builder
+                    .case_insensitive(!g.case_sensitive)?
+                    .add(&g.pattern)?;
+            }
+            builder.build()?
+        };
+        let types = if selections.is_empty() {
+            None
+        } else {
+            let mut builder = TypesBuilder::new();
+            for (i, selection) in selections.iter().enumerate() {
+                // Use the installed rg's definitions, retaining the order of -t and -T.
+                let name = i.to_string();
+                for glob in &selection.globs {
+                    builder.add(&name, glob)?;
+                }
+                if selection.negate {
+                    builder.negate(&name);
+                } else {
+                    builder.select(&name);
+                }
+            }
+            Some(builder.build()?)
+        };
         let prefix = prefix.filter(|p| *p != "." && globs.iter().any(|g| g.pattern.contains('/')));
         Ok(Self {
-            matcher: builder.build()?,
+            matcher,
             prefix: prefix.map(Into::into),
+            types,
         })
     }
 
-    pub fn skip(&self, rel: &Path, dir: bool) -> Option<bool> {
-        if self.matcher.is_empty() {
-            return None;
+    pub fn type_allows(&self, rel: &Path) -> bool {
+        self.types
+            .as_ref()
+            .is_none_or(|types| !types.matched(rel, false).is_ignore())
+    }
+
+    // Overrides win outright. A type can reveal a hidden file but cannot
+    // reopen an ignored path or a hidden parent. None leaves hidden filtering to the caller.
+    pub fn skip(&self, root: &Path, rel: &Path, dir: bool, rules: Option<&Rules>) -> Option<bool> {
+        if !self.matcher.is_empty() {
+            let full = self.prefix.as_ref().map(|prefix| prefix.join(rel));
+            let decision = self.matcher.matched(full.as_deref().unwrap_or(rel), dir);
+            if !decision.is_none() {
+                return Some(decision.is_ignore());
+            }
         }
-        let full = self.prefix.as_ref().map(|prefix| prefix.join(rel));
-        let decision = self.matcher.matched(full.as_deref().unwrap_or(rel), dir);
-        (!decision.is_none()).then(|| decision.is_ignore())
+        let git = rules.and_then(|r| r.decision(&root.join(rel), dir));
+        if git != Some(true)
+            && let Some(types) = &self.types
+        {
+            let decision = types.matched(rel, dir);
+            if !decision.is_none() {
+                return Some(decision.is_ignore());
+            }
+        }
+        git
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Predicate {
     All {
@@ -101,14 +150,14 @@ pub enum Predicate {
     Empty,
 }
 
-#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PsRecurse {
     Names,
     Items,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct TreeQueryOptions {
     pub min_depth: usize,
@@ -118,8 +167,9 @@ pub struct TreeQueryOptions {
     pub skip_win_hidden: bool,
     #[serde(default)]
     pub skip_win_system: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rg_globs: Vec<GlobFilter>,
+    pub rg_cwd: Option<String>,
+    pub rg_types: Vec<RgTypeFilter>,
     pub respect_gitignore: bool,
     pub require_git: bool,
     pub name_globs: Vec<GlobFilter>,
@@ -146,7 +196,6 @@ pub struct TreeQueryOptions {
     // Compound shell predicates retain their boolean structure through pushdown.
     pub predicate: Option<Predicate>,
     pub powershell_order: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub ps_recurse: Option<PsRecurse>,
     pub directory_order: bool,
     pub sort_directory_names: bool,
@@ -155,7 +204,6 @@ pub struct TreeQueryOptions {
     pub reject_links: bool,
     #[serde(default)]
     pub early_stop: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub omit_metadata: bool,
     #[serde(default)]
     pub spill: Option<SpillOptions>,
@@ -176,6 +224,8 @@ impl Default for TreeQueryOptions {
             skip_win_hidden: false,
             skip_win_system: false,
             rg_globs: vec![],
+            rg_cwd: None,
+            rg_types: vec![],
             respect_gitignore: false,
             require_git: false,
             name_globs: vec![],
@@ -214,20 +264,20 @@ impl Default for TreeQueryOptions {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Debug)]
 pub struct TreeQueryEntry {
     pub rel_path: String,
     pub is_dir: bool,
     pub is_symlink: bool,
     pub is_hidden: bool,
     #[cfg(windows)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub attributes: Option<u32>,
     pub size: u64,
     pub allocated_bytes: u64,
     pub mtime_ms: i64,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize)]
 pub struct MeasureStats {
     pub count: u64,
     pub sum: u64,
@@ -235,13 +285,13 @@ pub struct MeasureStats {
     pub max: Option<u64>,
     pub avg: Option<f64>,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Serialize)]
 pub struct GroupRow {
     pub key: String,
     pub count: u64,
     pub total_size: u64,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 pub struct TreeQueryResult {
     pub backend: String,
     pub root: String,
@@ -250,13 +300,13 @@ pub struct TreeQueryResult {
     pub measure: Option<MeasureStats>,
     pub groups: Vec<GroupRow>,
     pub truncated: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub early_stopped: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub spill: Option<SpillResult>,
 }
 
-// Compile once per request; both disk and volume walks use the same pruning rules.
+// Compile exclusion patterns once per request.
 pub(in crate::fs) struct Excludes(Vec<GlobMatcher>);
 impl Excludes {
     pub fn new(patterns: &[String]) -> Result<Self> {

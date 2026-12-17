@@ -3,6 +3,8 @@ import { readdir, stat } from "node:fs/promises";
 import { basename, delimiter, dirname, join, matchesGlob, resolve, sep } from "node:path";
 import type { FsRuntime } from "../fs-runtime.ts";
 import type { MeasureStats, Predicate, TreeQueryEntry, TreeQueryOptions } from "../fs-types.ts";
+import { supported } from "../shell-lexer.ts";
+import { filterProcess } from "../shell-pwsh-render.ts";
 import { hasNonStandardAsciiCaseLocale, isPsRegexPortable } from "../shell-predicates.ts";
 import type { ShellPlan, Target } from "../shell-plan.ts";
 import { field, isDirInfo, type Row, type Value } from "../shell-render.ts";
@@ -27,21 +29,21 @@ export function nativeLines(plan: ShellPlan): boolean {
   return !plan.member && !plan.stages.length && ["rg", "rg-files", "fd", "grep"].includes(plan.source.style);
 }
 
-function onPath(name: string, cwd: string): boolean {
+function onPath(name: string, cwd: string) {
   const env = process.env.PATH ?? "";
-  return env.split(delimiter).some((d) => {
+  for (const d of env.split(delimiter)) {
     const dir = d.replace(/^"|"$/g, "");
+    if (windows && !dir) continue;
     const path = resolve(cwd, dir, name + (windows ? ".exe" : ""));
     try {
       accessSync(path, windows ? constants.F_OK : constants.X_OK);
-      return statSync(path).isFile();
-    } catch {
-      return false;
-    }
-  });
+      const info = statSync(path);
+      if (info.isFile()) return { path, info };
+    } catch {}
+  }
 }
 export async function expandsInBash(plan: ShellPlan) {
-  if (!windows && (process.env.BASH_ENV || process.env["BASH_FUNC_" + plan.source.style + "%%"])) return true;
+  if (!windows && (process.env.BASH_ENV || process.env["BASH_FUNC_" + (plan.binary ?? plan.source.style) + "%%"])) return true;
   for (const pattern of plan.shellGlobs) {
     const parent = dirname(pattern);
     if (/[*?[]/.test(parent)) return true;
@@ -51,24 +53,51 @@ export async function expandsInBash(plan: ShellPlan) {
   }
   return false;
 }
-export async function customIgnores(plan: ShellPlan) {
-  const binaries = new Set<string>();
-  if (plan.binary) binaries.add(plan.binary);
-  for (const stage of plan.stages) {
-    if (stage.op === "select" && stage.binary) binaries.add(stage.binary);
+// The type definitions can differ across rg releases. Keep one successful
+// catalog in memory and invalidate it when the executable changes.
+let rgCatalog: { key: string; types: Map<string, string[]> } | undefined;
+async function resolveRgTypes(plan: ShellPlan, binary: NonNullable<ReturnType<typeof onPath>>, signal?: AbortSignal) {
+  if (!plan.rgTypes || plan.source.op === "du") return;
+  const { path, info } = binary;
+  const key = JSON.stringify([path, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs]);
+  if (rgCatalog?.key !== key) {
+    const listing = await filterProcess(path, ["--type-list"], plan.cwd, "", signal);
+    const types = new Map<string, string[]>();
+    for (const line of listing.toString("utf8").trimEnd().split(/\r?\n/)) {
+      const match = /^([a-zA-Z0-9]+): (.+)$/.exec(line);
+      supported(match);
+      types.set(match[1], match[2].split(", "));
+    }
+    rgCatalog = { key, types };
   }
-  for (const binary of binaries) if (!onPath(binary, plan.cwd)) return true;
-  if (!plan.binary) return false;
-  if (plan.binary === "rg" && process.env.RIPGREP_CONFIG_PATH) return true;
+  const { types } = rgCatalog;
+  plan.source.options.rg_types = plan.rgTypes.map(({ name, negate }) => {
+    const globs = types.get(name);
+    supported(globs);
+    return { globs, negate };
+  });
+}
+
+export async function prepareExternal(plan: ShellPlan, signal?: AbortSignal) {
+  for (const stage of plan.stages) {
+    if (stage.op === "select" && stage.binary) supported(onPath(stage.binary, plan.cwd));
+  }
+  if (!plan.binary) return;
+  const binary = onPath(plan.binary, plan.cwd);
+  supported(binary && !(plan.binary === "rg" && process.env.RIPGREP_CONFIG_PATH));
   for (const t of plan.targets) {
     let dir = (await stat(t.path)).isDirectory() ? t.path : dirname(t.path);
     for (;;) {
-      if ([".ignore", ".rgignore", ".fdignore"].some((name) => existsSync(join(dir, name)))) return true;
+      supported(![".ignore", ".rgignore", ".fdignore"].some((name) => existsSync(join(dir, name))));
       if (existsSync(join(dir, ".git")) || dirname(dir) === dir) break;
       dir = dirname(dir);
     }
   }
-  return false;
+  if (plan.source.op !== "du" && plan.source.options.rg_globs?.some(g => g.pattern.includes("/"))) {
+    // Absolute operands are displayed verbatim, but rg anchors overrides at the command's cwd.
+    plan.source.options.rg_cwd = plan.cwd;
+  }
+  if (plan.rgTypes) await resolveRgTypes(plan, binary, signal);
 }
 
 export function displayPath(t: Target, rel: string, style: string) {

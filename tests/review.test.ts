@@ -116,7 +116,7 @@ const direct = { ...model, id: "check", provider: "other", reasoning: true, thin
 const directTools = ["codemode", "edit", "exec_command", "read", "terminal_io", "terminal_sessions", "write"];
 
 async function setup(t: TestContext, persist: boolean | "local" = false) {
-	for (const key of ["PI_PRIME_REVIEW_MODEL", "PI_PRIME_REVIEW_MCP", "PI_PRIME_MFT_SERVICE"]) {
+	for (const key of ["PI_PRIME_REVIEW_MODEL", "PI_PRIME_REVIEW_MCP"]) {
 		const prior = process.env[key];
 		delete process.env[key];
 		t.after(() => {
@@ -124,7 +124,6 @@ async function setup(t: TestContext, persist: boolean | "local" = false) {
 			else process.env[key] = prior;
 		});
 	}
-	process.env.PI_PRIME_MFT_SERVICE = "0";
 	process.env.PI_PRIME_REVIEW_MODEL = "other/check:max";
 	t.mock.method(ModelRegistry.prototype, "getAvailable", () => [direct]);
 	const f = await fixture(t, persist);

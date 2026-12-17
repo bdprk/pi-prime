@@ -1,4 +1,3 @@
-use super::super::platform;
 use super::super::trigram::{QueryPlan, TrigramIndex};
 use super::super::{
     env_threads, index_pool_threads, logical_cpus, pool_sized, search_pool_threads,
@@ -48,14 +47,11 @@ impl WorkspaceManager {
         }
     }
 
-    pub(super) fn workspace(&self, dir: &Path, allow_volume: bool) -> Arc<WorkspaceIndex> {
+    pub(super) fn workspace(&self, dir: &Path) -> Arc<WorkspaceIndex> {
         let root = workspace_root(dir);
         self.evict_idle();
         let mut cache = self.cache.lock().unwrap();
-        let ws = if let Some(pos) = cache
-            .iter()
-            .position(|(_, ws)| ws.root == root && ws.allow_volume == allow_volume)
-        {
+        let ws = if let Some(pos) = cache.iter().position(|(_, ws)| ws.root == root) {
             cache.remove(pos).unwrap().1
         } else {
             if cache.len() == MAX_WORKSPACES {
@@ -66,11 +62,9 @@ impl WorkspaceManager {
                 git_dirs: Default::default(),
                 root_id: Default::default(),
                 root,
-                allow_volume,
                 dirty: Default::default(),
                 state: Mutex::new(State {
                     phase: Phase::Warming,
-                    backend: platform::DIRECTORY_BACKEND,
                     retry_at: None,
                     refreshing: false,
                 }),
@@ -97,21 +91,13 @@ impl WorkspaceManager {
     pub fn warm_candidates_or_start(
         &self,
         search: &Path,
-        original: &Path,
         plan: &QueryPlan,
-        skip_hidden: bool,
+        scope: SearchScope,
         filter: impl Fn(&SearchEntry) -> bool,
         cancel: &AtomicBool,
-    ) -> Result<Option<(Vec<SearchEntry>, &'static str)>> {
-        #[cfg(windows)]
-        let allow_volume = crate::fs::ntfs_mft::same_route(original, search);
-        #[cfg(not(windows))]
-        let allow_volume = {
-            let _ = original;
-            false
-        };
-        let ws = self.workspace(search, allow_volume);
-        let Some(state) = ws.ready_guard(cancel)? else {
+    ) -> Result<Option<Vec<SearchEntry>>> {
+        let ws = self.workspace(search);
+        let Some(_guard) = ws.ready_guard(cancel)? else {
             return Ok(None);
         };
         anyhow::ensure!(
@@ -128,8 +114,7 @@ impl WorkspaceManager {
         if search != ws.root && !tree.paths.contains_key(&order_key(search)) {
             return Ok(None);
         }
-        let entries = tree.select(search, plan, skip_hidden, &filter, cancel)?;
-        Ok(Some((entries, state.backend)))
+        tree.select(search, plan, scope, &filter, cancel)
     }
 
     /// Opportunistically query an already-warm workspace without starting new background indexing.
@@ -137,10 +122,10 @@ impl WorkspaceManager {
         &self,
         search: &Path,
         plan: &QueryPlan,
-        skip_hidden: bool,
+        scope: SearchScope,
         filter: impl Fn(&SearchEntry) -> bool,
         cancel: &AtomicBool,
-    ) -> Result<Option<(Vec<SearchEntry>, &'static str)>> {
+    ) -> Result<Option<Vec<SearchEntry>>> {
         let ws = {
             let cache = self.cache.lock().unwrap();
             cache
@@ -152,7 +137,7 @@ impl WorkspaceManager {
         let Some(ws) = ws else {
             return Ok(None);
         };
-        let Some(state) = ws.ready_guard(cancel)? else {
+        let Some(_guard) = ws.ready_guard(cancel)? else {
             return Ok(None);
         };
         if ws
@@ -164,12 +149,10 @@ impl WorkspaceManager {
         {
             return Ok(None);
         }
-        let entries = ws
-            .tree
+        ws.tree
             .lock()
             .unwrap()
-            .select(search, plan, skip_hidden, &filter, cancel)?;
-        Ok(Some((entries, state.backend)))
+            .select(search, plan, scope, &filter, cancel)
     }
 
     #[cfg(test)]

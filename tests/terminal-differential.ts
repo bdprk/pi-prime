@@ -65,7 +65,10 @@ test("generated terminal differential", async t => {
         "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n" + command]
       : [shellPath(), "-c", command];
     await t.test(cmd, async () => {
-      const ref = spawnSync(bin, args, { cwd, encoding: "utf8", windowsHide: true, timeout: 10_000 });
+      // An empty stdin pipe makes rg read it instead of walking the implicit search root.
+      const ref = spawnSync(bin, args, {
+        cwd, encoding: "utf8", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "pipe"],
+      });
       if (ref.error) throw ref.error;
       assert.equal(ref.stderr, "");
       if (expectedStatus !== undefined) assert.equal(ref.status, expectedStatus);
@@ -181,8 +184,23 @@ test("generated terminal differential", async t => {
   }
   await check(["rg", "-n", "ddd", "src/vendor/with space.ts"]);
   await check(["rg", "--files", "--sort", "path"]);
+  for (const root of [cwd, join(cwd, "src")]) {
+    const filters = ["-g", "src/*.ts", "-g", "src/nested/*.ts", "-g", "!**/vendor/**"];
+    await check(["rg", "--files", ...filters, root], true);
+    await check(["rg", "-l", ...filters, ".", root], true);
+  }
+  for (const filter of [
+    ["-t", "ts"], ["-Tts"], ["--type=ts", "--type-not=rust"],
+    ["-g", "*.ts", "-g", "!*.test.ts"], ["-g", "!*.ts", "-g", "ignored.ts"],
+    ["-g", "src/*.ts", "-g", "src/nested/*.ts"], ["-g", "src/*.ts", "-g", "*.rs"],
+    ["-tts", "-g", "!src/vendor/**"], ["--iglob", "*.TS", "-g", "!*.ts"],
+  ]) {
+    await check(["rg", "--files", ...filter], true);
+    await check(["rg", "-l", ...filter, "."], true);
+  }
 
   await delegated(["rg", "-n", "--only-matching", "hit", "sample.txt"]);
+  await delegated(["rg", "--files", "--type=piPrimeNonexistentType"], true);
   await delegated(["rg", "-S", "(?x)hit #HELLO", "sample.txt"], true);
   await check(["rg", "-FS", "(?x)hit #HELLO", "sample.txt"]);
 

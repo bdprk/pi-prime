@@ -3,6 +3,10 @@ export interface GlobFilter {
   case_sensitive: boolean;
   negate?: boolean;
 }
+interface RgTypeFilter {
+  globs: string[];
+  negate: boolean;
+}
 export type Predicate =
   | { op: "all" | "any"; terms: Predicate[] }
   | { op: "not"; term: Predicate }
@@ -39,6 +43,8 @@ export interface TreeQueryOptions {
   skip_win_hidden?: boolean;
   skip_win_system?: boolean;
   rg_globs?: GlobFilter[];
+  rg_cwd?: string;
+  rg_types?: RgTypeFilter[];
   respect_gitignore?: boolean;
   require_git?: boolean;
   name_globs?: GlobFilter[];
@@ -121,6 +127,8 @@ export interface TreeQueryResult {
 }
 export interface ShellGrepOptions {
   rg_globs?: GlobFilter[];
+  rg_cwd?: string;
+  rg_types?: RgTypeFilter[];
   path_prefix?: string;
   include_globs?: string[];
   exclude_globs?: string[];

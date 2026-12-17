@@ -10,7 +10,7 @@ mod win;
 #[cfg(windows)]
 mod windows_input;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Deserializer, Value, json};
 #[cfg(windows)]
@@ -164,7 +164,7 @@ pub(crate) fn resolve_windows_cwd(cwd: &Path) -> Result<PathBuf> {
     {
         return Ok(clean);
     }
-    bail!(
+    anyhow::bail!(
         "workdir exceeds Windows' 260-character process working-directory limit and no 8.3 short path is available: {}",
         cwd.display()
     );
@@ -422,25 +422,6 @@ fn main() -> Result<()> {
             #[cfg(windows)]
             clear_std_handle_inherit()?;
             return fs::run_bridge();
-        }
-        Some("--service-status") => {
-            anyhow::ensure!(
-                raw_args.len() == 2,
-                "Unexpected argument for --service-status"
-            );
-            println!("{}", fs::service_status());
-            return Ok(());
-        }
-        Some(
-            mode @ ("--install-service"
-            | "--ensure-service"
-            | "--uninstall-service"
-            | "--fs-service"),
-        ) => {
-            #[cfg(windows)]
-            return fs::win_service::run(mode, &raw_args[2..]);
-            #[cfg(not(windows))]
-            bail!("{mode} is only supported on Windows");
         }
         _ => {}
     }

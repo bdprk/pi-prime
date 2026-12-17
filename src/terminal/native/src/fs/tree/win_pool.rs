@@ -1,5 +1,4 @@
 use super::super::check_cancel;
-use super::super::platform;
 use anyhow::Result;
 use std::collections::VecDeque;
 use std::sync::{
@@ -395,9 +394,7 @@ impl<S: WinWalkStrategy> WinWalkPool<S> {
             return Err(err);
         }
 
-        let res = walk_pool
-            .query
-            .finish_locked(platform::DIRECTORY_BACKEND, cancel);
+        let res = walk_pool.query.finish(cancel);
         drop(walk_pool);
         res
     }

@@ -129,13 +129,24 @@ impl Rules {
         self
     }
 
-    pub(in crate::fs) fn ignored(&self, path: &Path, dir: bool) -> bool {
+    pub(in crate::fs) fn decision(&self, path: &Path, dir: bool) -> Option<bool> {
         self.0
             .iter()
             .rev()
             .map(|g| g.matched(path, dir))
             .find(|m| !m.is_none())
-            .is_some_and(|m| m.is_ignore())
+            .map(|m| m.is_ignore())
+    }
+
+    // Cache visibility after explicit Git inclusions. Type selection belongs
+    // to the individual query and can override hidden files, never ancestors.
+    fn include_in_index(&self, path: &Path, info: &mut DirEntryInfo) -> bool {
+        match self.decision(path, info.traversable()) {
+            Some(true) => return false,
+            Some(false) => info.is_hidden = false,
+            None => info.is_hidden |= info.name.as_encoded_bytes().starts_with(b"."),
+        }
+        true
     }
 
     // An explicit search root can be valid even when an ancestor walk would
@@ -157,72 +168,11 @@ impl Rules {
                 current.join(".gitignore").is_file(),
             );
             current.push(component);
-            if component.as_os_str() == ".git" || rules.ignored(&current, true) {
+            if component.as_os_str() == ".git" || rules.decision(&current, true) == Some(true) {
                 return None;
             }
         }
         Some(rules)
-    }
-}
-
-pub(super) struct DirectorySource {
-    pub(super) backend: &'static str,
-    #[cfg(windows)]
-    pub(super) groups: Option<Mutex<HashMap<PathBuf, Vec<DirEntryInfo>>>>,
-}
-impl DirectorySource {
-    pub(super) fn load(path: &Path, allow_volume: bool, cancel: &AtomicBool) -> Result<Self> {
-        #[cfg(windows)]
-        if allow_volume && let Some((rows, backend)) = crate::fs::win_service::walk(path, cancel)? {
-            return Self::from_rows(path, rows, backend, cancel);
-        }
-        #[cfg(not(windows))]
-        let _ = (path, allow_volume, cancel);
-        Ok(Self::disk())
-    }
-    pub(super) fn disk() -> Self {
-        Self {
-            backend: platform::DIRECTORY_BACKEND,
-            #[cfg(windows)]
-            groups: None,
-        }
-    }
-    #[cfg(windows)]
-    pub(super) fn from_rows(
-        path: &Path,
-        rows: Vec<crate::fs::ntfs_mft::MftTreeEntry>,
-        backend: &'static str,
-        cancel: &AtomicBool,
-    ) -> Result<Self> {
-        let mut dirs = HashMap::from([(0u32, path.to_owned())]);
-        let mut groups: HashMap<PathBuf, Vec<DirEntryInfo>> = HashMap::new();
-        for (i, row) in rows.into_iter().enumerate() {
-            check_cancel(cancel)?;
-            let parent = dirs
-                .get(&row.parent)
-                .ok_or_else(|| anyhow::anyhow!("Missing parent in NTFS tree"))?;
-            let name = Path::new(&row.info.name);
-            anyhow::ensure!(
-                name.file_name() == Some(row.info.name.as_os_str()),
-                "Invalid name in NTFS tree"
-            );
-            let child = row.info.traversable().then(|| parent.join(name));
-            groups.entry(parent.clone()).or_default().push(row.info);
-            if let Some(child) = child {
-                dirs.insert(u32::try_from(i + 1)?, child);
-            }
-        }
-        Ok(Self {
-            backend,
-            groups: Some(Mutex::new(groups)),
-        })
-    }
-    pub(super) fn entries(&self, path: &Path, metadata: bool) -> io::Result<Vec<DirEntryInfo>> {
-        #[cfg(windows)]
-        if let Some(groups) = &self.groups {
-            return Ok(groups.lock().unwrap().remove(path).unwrap_or_default());
-        }
-        platform::scan_dir_entries(path, metadata)
     }
 }
 
@@ -235,11 +185,9 @@ pub(super) struct Directory {
 impl Directory {
     pub(super) fn entries(
         self,
-        source: &DirectorySource,
-        metadata: bool,
         gitfile: impl FnOnce(&Path),
     ) -> io::Result<(Rules, DirEntryList, bool, bool)> {
-        let infos = source.entries(&self.path, metadata)?;
+        let infos = platform::scan_dir_entries(&self.path, true)?;
         let custom_ignore = infos
             .iter()
             .any(|e| matches!(e.name.to_str(), Some(".ignore" | ".rgignore" | ".fdignore")));
@@ -257,12 +205,14 @@ impl Directory {
         );
         let entries = infos
             .into_iter()
-            .filter_map(|info| {
+            .filter_map(|mut info| {
                 if info.name == ".git" {
                     return None;
                 }
                 let path = self.path.join(&info.name);
-                (!rules.ignored(&path, info.traversable())).then_some((path, info))
+                rules
+                    .include_in_index(&path, &mut info)
+                    .then_some((path, info))
             })
             .collect();
         Ok((rules, entries, custom_ignore, has_git))
@@ -283,6 +233,13 @@ impl From<&DirEntryInfo> for Stamp {
             id: e.file_id,
         }
     }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::fs) struct SearchScope {
+    pub skip_hidden_dirs: bool,
+    pub skip_hidden_files: bool,
+    pub require_files: bool,
 }
 
 #[derive(Clone)]
@@ -400,47 +357,47 @@ impl Tree {
         &self,
         search: &Path,
         entry: &SearchEntry,
+        scope: SearchScope,
         hidden_cache: &mut HashMap<PathBuf, bool>,
     ) -> Result<bool> {
+        if scope.skip_hidden_files && entry.is_hidden {
+            return Ok(true);
+        }
+        if !scope.skip_hidden_dirs {
+            return Ok(false);
+        }
         let Ok(rel) = entry.path.strip_prefix(search) else {
             return Ok(false);
         };
-        if rel
-            .components()
-            .any(|c| c.as_os_str().as_encoded_bytes().starts_with(b"."))
+        for ancestor in rel
+            .ancestors()
+            .skip(1)
+            .take_while(|p| !p.as_os_str().is_empty())
         {
-            return Ok(true);
-        }
-        #[cfg(windows)]
-        {
-            if entry.is_hidden {
-                return Ok(true);
-            }
-            for ancestor in rel
-                .ancestors()
-                .skip(1)
-                .take_while(|p| !p.as_os_str().is_empty())
+            #[cfg(not(windows))]
+            if !ancestor
+                .file_name()
+                .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
             {
-                if let Some(&h) = hidden_cache.get(ancestor) {
-                    if h {
-                        return Ok(true);
-                    }
-                    continue;
-                }
-                let full = search.join(ancestor);
-                let h = if let Some(&id) = self.paths.get(&order_key(&full)) {
-                    self.records[&id].entry.is_hidden
-                } else {
-                    platform::entry_info(&full)?.is_hidden
-                };
-                hidden_cache.insert(ancestor.to_owned(), h);
+                continue;
+            }
+            if let Some(&h) = hidden_cache.get(ancestor) {
                 if h {
                     return Ok(true);
                 }
+                continue;
+            }
+            let full = search.join(ancestor);
+            let h = if let Some(&id) = self.paths.get(&order_key(&full)) {
+                self.records[&id].entry.is_hidden
+            } else {
+                platform::entry_info(&full)?.is_hidden
+            };
+            hidden_cache.insert(ancestor.to_owned(), h);
+            if h {
+                return Ok(true);
             }
         }
-        #[cfg(not(windows))]
-        let _ = hidden_cache;
         Ok(false)
     }
 
@@ -448,43 +405,53 @@ impl Tree {
         &self,
         search: &Path,
         plan: &QueryPlan,
-        skip_hidden: bool,
+        scope: SearchScope,
         filter: &impl Fn(&SearchEntry) -> bool,
         cancel: &AtomicBool,
-    ) -> Result<Vec<SearchEntry>> {
+    ) -> Result<Option<Vec<SearchEntry>>> {
         let mut out = Vec::new();
         let base = path_key(search);
         let mut hidden_cache = HashMap::new();
-        if let CandidateSet::Docs(ids) = self.grams.query_candidates(plan) {
+        let candidates = self.grams.query_candidates(plan);
+        let pruned = matches!(candidates, CandidateSet::Docs(_));
+        if let CandidateSet::Docs(ids) = candidates {
             for id in ids {
                 check_cancel(cancel)?;
                 let e = &self.records[&id].entry;
                 if path_key(&e.path).starts_with(&base)
                     && filter(e)
-                    && (!skip_hidden || !self.is_hidden_under(search, e, &mut hidden_cache)?)
+                    && !self.is_hidden_under(search, e, scope, &mut hidden_cache)?
                 {
                     out.push(e.clone());
                 }
             }
-        } else {
-            let max_depth = self.paths.last_key_value().map_or(0, |((d, _), _)| *d);
-            for depth in base.components().count() + 1..=max_depth {
-                for ((d, path), id) in self.paths.range((depth, base.clone())..) {
-                    if *d != depth || !path.starts_with(&base) {
-                        break;
+            if !scope.require_files || !out.is_empty() {
+                return Ok(Some(out));
+            }
+        }
+        // For a filtered search with no trigram hits, finding one eligible
+        // filename proves "no match" without reopening any file. Otherwise
+        // leave the empty-search diagnostic to the normal walk and CLI.
+        let max_depth = self.paths.last_key_value().map_or(0, |((d, _), _)| *d);
+        for depth in base.components().count() + 1..=max_depth {
+            for ((d, path), id) in self.paths.range((depth, base.clone())..) {
+                if *d != depth || !path.starts_with(&base) {
+                    break;
+                }
+                check_cancel(cancel)?;
+                let e = &self.records[id].entry;
+                if !self.grams.is_binary(*id)
+                    && filter(e)
+                    && !self.is_hidden_under(search, e, scope, &mut hidden_cache)?
+                {
+                    if pruned {
+                        return Ok(Some(out));
                     }
-                    check_cancel(cancel)?;
-                    let e = &self.records[id].entry;
-                    if !self.grams.is_binary(*id)
-                        && filter(e)
-                        && (!skip_hidden || !self.is_hidden_under(search, e, &mut hidden_cache)?)
-                    {
-                        out.push(e.clone());
-                    }
+                    out.push(e.clone());
                 }
             }
         }
-        Ok(out)
+        Ok((!scope.require_files || !out.is_empty()).then_some(out))
     }
 }
 

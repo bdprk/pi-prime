@@ -56,7 +56,7 @@ pi install npm:pi-prime
 ## 核心特性
 
 <details>
-<summary><strong>持久化 Rust 终端与高速文件系统</strong> — 跨 <code>/reload</code> 不掉线，高频搜索与列目录最高快 91.5×</summary>
+<summary><strong>持久化 Rust 终端与高速文件系统</strong> — 跨 <code>/reload</code> 不掉线，v0.1.20 实测列目录比 Codex CLI 快达 91.5×</summary>
 
 **持久化 Rust 终端**让 PTY / ConPTY 会话在 `/reload` 后继续运行，用 `/terminal` 就能接回。`exec_command` 返回 `session_id` 后，用 `terminal_io` 读取新增输出。启动时设了 `tty=true`，还可以向程序发送输入。
 
@@ -70,7 +70,9 @@ pi install npm:pi-prime
   </picture>
 </p>
 
-**高速文件系统**：常用搜索、目录枚举与简单命令透明走原生 Rust 快路径（Windows 支持 NTFS MFT / USN 与非提权并行查询），免去反复拉起 Shell。
+**高速文件系统**通过常驻 Rust 进程执行常用搜索、目录枚举和简单命令，免去反复启动 Shell 的开销。Windows 下使用当前用户的权限并行调用 `NtQueryDirectoryFile`，无需管理员权限，也不安装系统服务。
+
+用 `rg -t ts -n 'parseConfig' src` 搜索 TypeScript 代码，或用 `rg --files -g '*.ts' -g '!*.test.ts'` 列出排除测试文件后的清单，两者都能走快路径。文件类型沿用本机 ripgrep 的定义，按类型重复搜索时可以复用工作区索引。
 
 <p align="center">
   <picture>
@@ -204,10 +206,10 @@ pi install npm:pi-prime
 
 ## 安装与更新
 
-**升级到 0.1.33** — 如果你的 `--tools` 列表或 Code Mode 脚本里写了 `write_stdin`，请改成 `terminal_io`。例如，把 `tools.write_stdin({ session_id })` 改成 `tools.terminal_io({ session_id })`，参数不变。
+**Windows 升级到 0.1.34** — 如果旧版装过文件系统服务，请先在旧版中执行 `/terminal fs uninstall`，再更新扩展。更新不会自动卸载已有服务。
 
 <details>
-<summary><strong>安装要求、临时试用与更新</strong> — Node.js 22.19+、Windows PowerShell 7、可选 NTFS 索引服务</summary>
+<summary><strong>安装要求、临时试用与更新</strong> — Node.js 22.19+、Windows PowerShell 7</summary>
 
 使用最新稳定版 [Pi](https://pi.dev) 和 Node.js 22.19.0 或更新版本。Windows 需要 PowerShell 7（`pwsh`），Linux 和 macOS 使用 `bash`。
 
@@ -216,8 +218,6 @@ pi install npm:pi-prime                # 安装扩展
 pi -e npm:pi-prime                     # 不安装，单次临时试用
 pi update --extension npm:pi-prime     # 更新扩展
 ```
-
-Windows 首次交互启动时，安装可选的只读 NTFS 索引服务可能弹出 UAC 提示；取消后，普通权限的并行目录查询仍照常可用。
 
 </details>
 

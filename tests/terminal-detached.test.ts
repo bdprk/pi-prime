@@ -13,7 +13,6 @@ import { alive, createTerminalWorkspace, delay } from "./terminal-helpers.ts";
 const { cwd } = await createTerminalWorkspace();
 const agentDir = join(cwd, "agent");
 process.env.PI_CODING_AGENT_DIR = agentDir;
-process.env.PI_PRIME_MFT_SERVICE = "0";
 
 async function openPi(t: TestContext, mode: "tui" | "rpc" = "tui") {
   const settingsManager = SettingsManager.inMemory();
@@ -56,7 +55,7 @@ async function openPi(t: TestContext, mode: "tui" | "rpc" = "tui") {
     assert.ok(detached_pid && full_output_path);
     return { pid: detached_pid, log: full_output_path };
   };
-  return { session, messages, dialog, confirmations, close, launch };
+  return { session, messages, errors, dialog, confirmations, close, launch };
 }
 
 async function until(check: () => boolean) {
@@ -116,7 +115,10 @@ test("detach startup notice only covers closed Pi sessions, and confirmed stop r
   assert.equal(next.dialog.options.length, 0, "startup cannot open a modal");
   await next.session.reload();
   assert.equal(next.messages.length, 1);
-  const manage = () => next.session.prompt("/terminal detached");
+  const manage = async () => {
+    await next.session.prompt("/terminal detached");
+    assert.deepEqual(next.errors, []);
+  };
   await manage();
   assert.equal(next.dialog.options.length, 2);
   assert.equal(next.dialog.options[0], "Keep running");

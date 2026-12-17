@@ -58,6 +58,10 @@ export type Source =
       filename?: boolean;
     }
   | { op: "du"; style: "du"; options: DuOptions; unit: number | "human"; total: boolean; summary: boolean };
+export interface RgType {
+  name: string;
+  negate: boolean;
+}
 export interface ShellPlan {
   cwd: string;
   locations: string[];
@@ -68,6 +72,7 @@ export interface ShellPlan {
   member?: string;
   lastExit: boolean;
   binary?: string;
+  rgTypes?: RgType[];
   silent: boolean;
   shellGlobs: string[];
 }
@@ -386,7 +391,7 @@ export function planFastPath(
     const name = first![0]!.toLowerCase();
     const args = first!.slice(1);
     cwd = u.cwd;
-    let parsed: { source: Source; targets: Target[]; binary?: string };
+    let parsed: Pick<ShellPlan, "source" | "targets" | "binary" | "rgTypes">;
     if (
       platform === "win32" &&
       ((name === "dir" && args.some((a) => /^\/[sb]$/i.test(a))) ||

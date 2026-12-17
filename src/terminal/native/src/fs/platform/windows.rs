@@ -326,8 +326,7 @@ pub fn entry_info(path: &Path) -> io::Result<DirEntryInfo> {
         is_file: meta.is_file(),
         is_symlink: meta.is_symlink(),
         is_reparse_point: meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0,
-        // Match NTFS $MFT and PowerShell/Node on Windows: directories never report
-        // internal $INDEX_ALLOCATION B-tree bytes as file size.
+        // Match PowerShell and Node: directory index storage is not file data.
         logical_size: if is_dir { 0 } else { meta.len() },
         allocated_size: if is_dir { 0 } else { meta.len() },
         mtime_ns: mtime_ns(&meta),
@@ -461,8 +460,13 @@ fn handle_path(handle: &DirHandle) -> io::Result<PathBuf> {
 }
 
 #[cfg(test)]
-pub(super) fn handle_identity(handle: &OwnedHandle) -> io::Result<(u32, u64, u32)> {
-    let info = handle_info(handle)?;
+pub(super) fn child_identity(
+    parent: &DirHandle,
+    name_utf16: &[u16],
+) -> io::Result<(u32, u64, u32)> {
+    // Only the identity check needs attributes. Traversal needs list access alone.
+    let handle = open_child(parent, name_utf16, FILE_READ_ATTRIBUTES)?;
+    let info = handle_info(&handle.0)?;
     let id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
     Ok((info.dwVolumeSerialNumber, id, info.dwFileAttributes))
 }
@@ -484,46 +488,13 @@ fn ntstatus_to_io_error(status: i32) -> io::Error {
 
 const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
-const FILE_OPEN_FOR_BACKUP_INTENT: u32 = 0x0000_4000;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-
-fn process_has_backup_privilege() -> bool {
-    use winapi::um::processthreadsapi::{GetCurrentProcess, OpenProcessToken};
-    use winapi::um::securitybaseapi::PrivilegeCheck;
-    use winapi::um::winbase::LookupPrivilegeValueW;
-    static HAS: OnceLock<bool> = OnceLock::new();
-    *HAS.get_or_init(|| unsafe {
-        let mut tok = null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 {
-            return false;
-        }
-        let _owned = OwnedHandle::from_raw_handle(tok.cast());
-        let name: Vec<u16> = "SeBackupPrivilege\0".encode_utf16().collect();
-        let mut luid = LUID {
-            LowPart: 0,
-            HighPart: 0,
-        };
-        if LookupPrivilegeValueW(null(), name.as_ptr(), &mut luid) == 0 {
-            return false;
-        }
-        let mut set = PRIVILEGE_SET {
-            PrivilegeCount: 1,
-            Control: PRIVILEGE_SET_ALL_NECESSARY,
-            Privilege: [LUID_AND_ATTRIBUTES {
-                Luid: luid,
-                Attributes: 0,
-            }],
-        };
-        let mut result = 0;
-        PrivilegeCheck(tok, &mut set, &mut result) != 0 && result != 0
-    })
-}
 
 /// A directory handle opened with `FILE_LIST_DIRECTORY | SYNCHRONIZE` and full sharing.
 /// `NtOpenFile` with `RootDirectory = handle` is read-only in the NT Object Manager and
 /// thread-safe across concurrent child opens, while `NtQueryDirectoryFile` runs exclusively
 /// on the owning thread before fanning out to children.
-pub struct DirHandle(pub(super) OwnedHandle);
+pub struct DirHandle(OwnedHandle);
 
 fn is_clean_absolute(path: &Path) -> bool {
     if !path.is_absolute() {
@@ -570,25 +541,12 @@ pub fn open_dir_exact(path: &Path) -> io::Result<DirHandle> {
     .map(DirHandle)
 }
 
-/// Open a direct child entry relative to an already-authorized parent directory handle
-/// using NT native `NtOpenFile` (exact UTF-16 component, no Win32 normalization, full
-/// kernel ACL/TRAVERSE/sharing/reparse enforcement).
-pub fn open_dir_child_access(
-    parent: &OwnedHandle,
-    name_utf16: &[u16],
-    access: u32,
-    dir: bool,
-) -> io::Result<OwnedHandle> {
-    open_dir_child_opts(parent, name_utf16, access, dir, true)
+/// Open an exact UTF-16 child directory without following reparse points.
+pub fn open_dir_child(parent: &DirHandle, name_utf16: &[u16]) -> io::Result<DirHandle> {
+    open_child(parent, name_utf16, FILE_LIST_DIRECTORY)
 }
 
-fn open_dir_child_opts(
-    parent: &OwnedHandle,
-    name_utf16: &[u16],
-    access: u32,
-    dir: bool,
-    backup_intent: bool,
-) -> io::Result<OwnedHandle> {
+fn open_child(parent: &DirHandle, name_utf16: &[u16], access: u32) -> io::Result<DirHandle> {
     let Some(open_fn) = ntdll_api().and_then(|api| api.open) else {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -612,7 +570,7 @@ fn open_dir_child_opts(
     };
     let attrs = ObjectAttributes {
         length: size_of::<ObjectAttributes>() as u32,
-        root_directory: parent.as_raw_handle().cast(),
+        root_directory: parent.0.as_raw_handle().cast(),
         object_name: &unicode,
         attributes: 0,
         security_descriptor: null_mut(),
@@ -623,38 +581,22 @@ fn open_dir_child_opts(
         information: 0,
     };
     let mut handle: HANDLE = null_mut();
-    let mut options = FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT;
-    if backup_intent {
-        options |= FILE_OPEN_FOR_BACKUP_INTENT;
-    }
-    if dir {
-        options |= FILE_DIRECTORY_FILE;
-    }
     let status = unsafe {
         open_fn(
             &mut handle,
-            access,
+            access | SYNCHRONIZE,
             &attrs,
             &mut io,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            options,
+            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
         )
     };
     if status < 0 || handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(ntstatus_to_io_error(status));
     }
-    Ok(unsafe { OwnedHandle::from_raw_handle(handle.cast()) })
-}
-
-pub fn open_dir_child(parent: &DirHandle, name_utf16: &[u16]) -> io::Result<DirHandle> {
-    open_dir_child_opts(
-        &parent.0,
-        name_utf16,
-        FILE_LIST_DIRECTORY | SYNCHRONIZE,
-        true,
-        process_has_backup_privilege(),
-    )
-    .map(DirHandle)
+    Ok(DirHandle(unsafe {
+        OwnedHandle::from_raw_handle(handle.cast())
+    }))
 }
 
 pub struct RawDirEntry<'a> {
@@ -688,11 +630,15 @@ impl RawDirEntry<'_> {
     pub fn traversable(&self) -> bool {
         self.is_dir() && !self.is_reparse_point()
     }
-    pub fn to_dir_entry_info(&self, volume: u64) -> DirEntryInfo {
+    #[inline]
+    pub fn is_system(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_SYSTEM != 0
+    }
+    pub fn info_without_name(&self) -> DirEntryInfo {
         let is_dir = self.is_dir();
         let reparse = self.is_reparse_point();
         DirEntryInfo {
-            name: OsString::from_wide(self.name_utf16),
+            name: OsString::new(),
             attributes: Some(self.attributes),
             is_dir,
             is_file: !is_dir,
@@ -702,8 +648,15 @@ impl RawDirEntry<'_> {
             logical_size: self.logical_size,
             allocated_size: self.allocated_size,
             mtime_ns: self.mtime_ns,
-            file_id: (self.file_id != 0).then_some((volume, self.file_id)),
+            file_id: None,
             nlink: None,
+        }
+    }
+    pub fn to_dir_entry_info(&self, volume: u64) -> DirEntryInfo {
+        DirEntryInfo {
+            name: OsString::from_wide(self.name_utf16),
+            file_id: (self.file_id != 0).then_some((volume, self.file_id)),
+            ..self.info_without_name()
         }
     }
 }
@@ -1175,7 +1128,7 @@ mod tests {
     }
 
     #[test]
-    fn non_resident_directories_report_zero_sizes_to_match_mft() {
+    fn non_resident_directories_report_zero_sizes() {
         let t = Temp::new();
         let big = t.0.join("big");
         fs::create_dir(&big).unwrap();

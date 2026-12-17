@@ -8,7 +8,6 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { planFastPath, tryExecuteFastPath } from "../src/terminal/fast-path.ts";
 import { FsBridgeError, FsRuntime } from "../src/terminal/fs-runtime.ts";
-import { probeServiceStatus } from "../src/terminal/mft-service.ts";
 import { addDotNetMonths, findExpression } from "../src/terminal/shell-predicates.ts";
 import { TerminalRuntime } from "../src/terminal/runtime.ts";
 import { win, fixture, toggle, hasBinary } from "./terminal-fast-path-helpers.ts";
@@ -391,7 +390,6 @@ test("lazy bridge errors stay distinct and an unavailable helper silently yields
   );
   const ctx = { fs: () => missing, outputDirectory: cwd, allocLogId: () => 1, retainLog: () => {} };
   assert.equal(await tryExecuteFastPath("find . -type f", cwd, ctx), null);
-  assert.equal((await probeServiceStatus()).supported, win);
 });
 
 test("PowerShell pipeline, fd, find, rg --files, du, and head/tail syntax enumeration & fail-closed boundaries", () => {
@@ -504,7 +502,7 @@ test("PowerShell pipeline, fd, find, rg --files, du, and head/tail syntax enumer
   }
   assert.equal(plan("gci | Where-Object -Not PSIsContainer -eq $false"), null);
   assert.equal(plan("gci | ? { $_.LastWriteTime -gt (Get-Date).AddMonths(-1.5) }"), null);
-  // Curly quotes (anywhere including inside ASCII quotes), explicit Mode filters, mixed/multi-path rg globs,
+  // Curly quotes (anywhere including inside ASCII quotes), explicit Mode filters,
   // head/tail on PowerShell objects, Int32 overflow, -not binary precedence, -Line:$false, grep --color, and BSD-unsupported GNU flags fail closed.
   assert.equal(plan("gci | ? { $_.Name -in \u201ca,b\u201d }"), null);
   assert.equal(plan("gci 'hello\u201cworld'"), null);
@@ -514,10 +512,10 @@ test("PowerShell pipeline, fd, find, rg --files, du, and head/tail syntax enumer
   assert.equal(plan("gci | measure -Line:$false"), null);
   assert.equal(plan("gci | head -n 1"), null);
   assert.equal(plan("find . | Out-String | head -n 1", "linux"), null);
-  assert.equal(plan("rg --files -g '!*.ts' -g 'alpha.ts'", "linux"), null);
-  assert.equal(plan("rg --files --iglob '!*.ts' --iglob 'alpha.ts'", "linux"), null);
-  assert.equal(plan("rg --files -g 'a/*.ts' -g 'b/*.ts'", "linux"), null);
-  assert.equal(plan("rg --files -g '*.ts' -g 'b/*.txt'", "linux"), null);
+  assert.equal(plan("rg --files --type-add 'mine:*.ts' -tmine", "linux"), null);
+  assert.equal(plan("rg -t all needle", "linux"), null);
+  assert.equal(plan("rg --files --type-not=", "linux"), null);
+  assert.equal(plan("grep -rt ts needle", "linux"), null);
   assert.equal(plan("grep -rn --color needle .", "linux"), null);
   assert.equal(plan("du --apparent-size -B1 .", "darwin"), null);
   assert.equal(plan("du -b .", "darwin"), null);

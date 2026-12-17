@@ -9,19 +9,23 @@ use super::types::*;
 use crate::fs::{pool, tests::Temp};
 static RUN: AtomicBool = AtomicBool::new(false);
 
-#[cfg(windows)]
 #[test]
-fn no_ignore_vcs_still_checks_nested_ignore_files_before_service_handoff() {
+fn no_ignore_vcs_still_defers_to_the_cli_for_nested_custom_ignore_files() {
     let t = Temp::new();
     let opts = TreeQueryOptions {
         require_git: true,
         respect_gitignore: false,
         ..Default::default()
     };
-    let q = Query::new(&t.0, &opts).unwrap();
-    let mut probed = false;
-    assert!(q.try_service_query(&mut probed, &RUN).unwrap().is_none());
-    assert!(!probed);
+    let pool = pool("custom-ignore").unwrap();
+    t.write("nested/.gitignore", "*.log\n");
+    t.write("nested/keep.log", "data");
+    let r = tree_query(&t.0, &opts, &RUN, &pool).unwrap();
+    assert!(r.entries.iter().any(|e| e.rel_path == "nested/keep.log"));
+
+    t.write("nested/.rgignore", "*.log\n");
+    let err = tree_query(&t.0, &opts, &RUN, &pool).err().unwrap();
+    assert!(err.to_string().contains("Custom ignore file"));
 }
 
 #[test]
@@ -48,7 +52,7 @@ fn full_listing_sorts_once_above_one_hundred_thousand_and_keeps_a_bounded_sorted
             matches!(q.result.lock().unwrap().rows, Rows::All(_)),
             n <= cap
         );
-        let r = q.finish("test").unwrap();
+        let r = q.finish(&RUN).unwrap();
         assert_eq!(r.total_matched, n as u64);
         assert_eq!(r.truncated, n > cap);
         assert_eq!(r.entries.len(), n.min(cap));
@@ -179,7 +183,7 @@ fn tree_aggregation_pruning_ignore_depth_hidden_and_bounded_top_k() {
             .unwrap();
     }
     assert_eq!(q.result.lock().unwrap().rows.len(), 2);
-    assert_eq!(q.finish("test").unwrap().entries[0].size, 4998);
+    assert_eq!(q.finish(&RUN).unwrap().entries[0].size, 4998);
 }
 #[test]
 fn non_unicode_entries_do_not_abort_aggregates_or_evicted_top_k() {
@@ -231,15 +235,18 @@ fn non_unicode_entries_do_not_abort_aggregates_or_evicted_top_k() {
         ..Default::default()
     };
 
-    // 1. prune() must handle dotfile detection without rejecting non-Unicode names.
+    // 1. Pruning must handle dotfile detection without rejecting non-Unicode names.
     let prune_opts = TreeQueryOptions {
         skip_dotfiles: true,
         ..Default::default()
     };
     let pq = Query::new(root, &prune_opts).unwrap();
-    assert!(!pq.prune(Path::new(&weird_name), &weird_small).unwrap());
     assert!(
-        pq.prune(Path::new(&weird_hidden.name), &weird_hidden)
+        !pq.prune_walk(Path::new(&weird_name), &weird_small, None)
+            .unwrap()
+    );
+    assert!(
+        pq.prune_walk(Path::new(&weird_hidden.name), &weird_hidden, None)
             .unwrap()
     );
 
@@ -256,7 +263,7 @@ fn non_unicode_entries_do_not_abort_aggregates_or_evicted_top_k() {
             .unwrap();
         q.record(Path::new("big.txt"), &normal, 1, &[1], || Ok(false))
             .unwrap();
-        let res = q.finish("test").unwrap();
+        let res = q.finish(&RUN).unwrap();
         assert_eq!(res.total_matched, 2);
         if mode == "measure" {
             let m = res.measure.unwrap();
@@ -287,7 +294,7 @@ fn non_unicode_entries_do_not_abort_aggregates_or_evicted_top_k() {
         .unwrap();
     q.record(Path::new("big.txt"), &normal, 1, &[1], || Ok(false))
         .unwrap();
-    let res = q.finish("test").unwrap();
+    let res = q.finish(&RUN).unwrap();
     assert_eq!(res.entries.len(), 1);
     assert_eq!(res.entries[0].rel_path, "big.txt");
 
@@ -303,7 +310,7 @@ fn non_unicode_entries_do_not_abort_aggregates_or_evicted_top_k() {
         .unwrap();
     q2.record(Path::new(&weird_name), &weird_huge, 1, &[1], || Ok(false))
         .unwrap();
-    assert!(q2.finish("test").is_err());
+    assert!(q2.finish(&RUN).is_err());
 }
 #[test]
 fn spill_mode_bypasses_max_collect_in_both_streaming_and_ordered_modes() {
@@ -411,10 +418,9 @@ fn single_thread_pool_promotes_past_inline_threshold_and_groups_ext_deterministi
     assert_eq!(g.groups.len(), 1);
     assert!(matches!(g.groups[0].key.as_str(), ".txt" | ".TXT"));
     assert_eq!((g.groups[0].count, g.groups[0].total_size), (80, 320));
+    assert_eq!(g.backend, platform::DIRECTORY_BACKEND);
     #[cfg(windows)]
-    if g.backend != "mft_service" {
-        assert_eq!(g.groups[0].key.as_str(), ".TXT");
-    }
+    assert_eq!(g.groups[0].key.as_str(), ".TXT");
     // Mid-walk cancellation must abort cleanly.
     let cancelled = AtomicBool::new(true);
     assert!(tree_query(&t.0, &o, &cancelled, &one).is_err());
@@ -518,7 +524,7 @@ fn group_ext_preserves_first_seen_casing() {
     q1.record_into(&mut batch, Path::new("b.TXT"), &upper, 1, &[], || Ok(false))
         .unwrap();
     q1.merge_directory(batch).unwrap();
-    let r1 = q1.finish("test").unwrap();
+    let r1 = q1.finish(&RUN).unwrap();
     assert_eq!(r1.groups.len(), 1);
     assert_eq!(
         (
@@ -534,7 +540,7 @@ fn group_ext_preserves_first_seen_casing() {
         .unwrap();
     q2.record(Path::new("a.txt"), &lower, 1, &[], || Ok(false))
         .unwrap();
-    let r2 = q2.finish("test").unwrap();
+    let r2 = q2.finish(&RUN).unwrap();
     assert_eq!(r2.groups[0].key.as_str(), ".TXT");
 
     // On Windows NTFS, directory enumeration yields `a.txt` before `b.TXT`.

@@ -2,7 +2,7 @@ mod scan;
 #[cfg(test)]
 mod tests;
 
-use super::tree::{GlobFilter, TreeQueryOptions};
+use super::tree::{GlobFilter, RgTypeFilter, TreeQueryOptions};
 use super::{check_cancel, default_true};
 use anyhow::{Result, ensure};
 use regex::bytes::{Regex, RegexBuilder};
@@ -22,6 +22,8 @@ pub(super) const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 #[serde(default)]
 pub struct ShellGrepOptions {
     pub rg_globs: Vec<GlobFilter>,
+    pub rg_cwd: Option<String>,
+    pub rg_types: Vec<RgTypeFilter>,
     pub path_prefix: Option<String>,
     pub include_globs: Vec<String>,
     pub exclude_globs: Vec<String>,
@@ -59,6 +61,8 @@ impl Default for ShellGrepOptions {
     fn default() -> Self {
         Self {
             rg_globs: vec![],
+            rg_cwd: None,
+            rg_types: vec![],
             path_prefix: None,
             include_globs: vec![],
             exclude_globs: vec![],

@@ -8,7 +8,6 @@ import { Type } from "typebox";
 import { resolveFilePath } from "../file-contract.ts";
 import { addSourceContext, type DiagnosticCommand } from "./diagnostics.ts";
 import { manageDetached, remindDetached } from "./detached.ts";
-import { createMftServiceController } from "./mft-service.ts";
 import { terminalOutputSchema } from "./output.ts";
 import { execRenderers, ioRenderers } from "./render.ts";
 import {
@@ -247,8 +246,6 @@ export default function betterTerminal(pi: ExtensionAPI): void {
     },
   });
 
-  const mft = createMftServiceController();
-
   pi.on("session_start", async (event, ctx) => {
     await stop();
     ended = false;
@@ -258,13 +255,11 @@ export default function betterTerminal(pi: ExtensionAPI): void {
       clearTimeout(saved.timer);
       runtime = saved.runtime;
     }
-    mft.onSessionStart(event.reason, ctx);
     if (event.reason === "startup" && ctx.hasUI && ctx.mode === "tui") {
       await remindDetached(resolveBinaryPath(), ctx).catch(error => console.warn("[pi-prime] Detached process check failed.", error));
     }
   });
   pi.on("session_shutdown", async (event, ctx) => {
-    mft.onSessionShutdown(event.reason, ctx);
     if (event.reason !== "reload" || !runtime) return stop();
     const active = runtime;
     runtime = undefined;
@@ -280,28 +275,24 @@ export default function betterTerminal(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("terminal", {
-    description: "List terminal sessions, /terminal close <id|all>, /terminal detached, or /terminal fs [status|install|uninstall].",
+    description: "List terminal sessions, /terminal close <id|all>, or /terminal detached.",
     async handler(args, ctx) {
       const [command, target, extra] = args.trim().split(/\s+/);
       if (command === "detached") {
         if (target) throw new Error("Usage: /terminal detached");
         return manageDetached(resolveBinaryPath(), ctx);
       }
-      if (command === "fs") {
-        if (extra || target && !["status", "install", "uninstall"].includes(target)) throw new Error("Usage: /terminal fs [status|install|uninstall]");
-        await mft.runFsCommand(target, ctx);
-        return;
-      }
-      const active = await get();
       if (!command) {
+        const active = await get();
         const lines = active.list().map(session => `${session.session_id} ${session.status === "running" ? "running" : `exited ${session.exit_code}`} ${session.tty ? "TTY" : "pipe"} ${session.command}`);
         ctx.ui.notify(lines.join("\n") || "No terminal sessions.", "info");
       } else if (command === "close" && target && !extra) {
-        const ids = target === "all" ? [...active.sessions.keys()] : /^\d+$/.test(target) ? [Number(target)] : [];
-        if (!ids.length && target !== "all") throw new Error("Usage: /terminal close <session_id|all>");
+        if (target !== "all" && !/^\d+$/.test(target)) throw new Error("Usage: /terminal close <session_id|all>");
+        const active = await get();
+        const ids = target === "all" ? [...active.sessions.keys()] : [Number(target)];
         const results = await Promise.all(ids.map(async id => `${id} · ${closeNotes[await active.close(id)]}`));
         ctx.ui.notify(results.join("\n") || "No terminal sessions.", "info");
-      } else throw new Error("Usage: /terminal [close <session_id|all> | detached | fs [status|install|uninstall]]");
+      } else throw new Error("Usage: /terminal [close <session_id|all> | detached]");
     },
   });
 }

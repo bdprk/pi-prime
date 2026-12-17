@@ -15,10 +15,10 @@ use super::accumulator::*;
 use super::filter::*;
 use super::types::*;
 
-pub(in crate::fs) struct Query {
+pub(super) struct Query {
     pub(super) opts: TreeQueryOptions,
     pub(super) root: PathBuf,
-    rg_globs: RgGlobs,
+    rg_filters: RgFilters,
     pub(super) predicate: Option<Expr>,
     pub(super) names: Vec<Filter>,
     pub(super) all: Vec<Filter>,
@@ -35,7 +35,7 @@ pub(in crate::fs) struct Query {
     pub(super) needs_path_for_filter: bool,
     pub(super) cap: usize,
     pub(super) tail_only: bool,
-    pub(in crate::fs) ordered: bool,
+    pub(super) ordered: bool,
     pub(super) spill: Option<SpillFormatter>,
     pub(super) streaming_spill: bool,
     pub(super) inline_dirs: AtomicUsize,
@@ -162,7 +162,12 @@ impl Query {
             || predicate.as_ref().is_some_and(Expr::needs_metadata);
         Ok(Self {
             root: root.to_path_buf(),
-            rg_globs: RgGlobs::new(&opts.rg_globs, opts.path_prefix.as_deref())?,
+            rg_filters: RgFilters::new(
+                &opts.rg_globs,
+                &opts.rg_types,
+                opts.rg_cwd.as_deref(),
+                opts.path_prefix.as_deref(),
+            )?,
             opts: opts.clone(),
             cap,
             tail_only,
@@ -192,7 +197,7 @@ impl Query {
             result: Mutex::new(result),
         })
     }
-    pub(in crate::fs) fn new_accumulator(&self) -> Accumulator {
+    pub(super) fn new_accumulator(&self) -> Accumulator {
         let mut acc = Accumulator::default();
         if self.tail_only && self.cap < usize::MAX {
             acc.rows = Rows::Bottom(BinaryHeap::new());
@@ -206,35 +211,13 @@ impl Query {
         acc
     }
     #[inline]
-    pub(in crate::fs) fn unordered_early_stop_reached(&self) -> bool {
+    pub(super) fn unordered_early_stop_reached(&self) -> bool {
         self.early_stop_reached
             .load(std::sync::atomic::Ordering::Acquire)
     }
     #[inline]
-    pub(in crate::fs) fn mark_early_stopped(&self) {
+    pub(super) fn mark_early_stopped(&self) {
         self.early_stopped.store(true, Relaxed);
-    }
-    #[cfg(windows)]
-    pub(super) fn try_service_query(
-        &self,
-        service_probed: &mut bool,
-        cancel: &AtomicBool,
-    ) -> Result<Option<TreeQueryResult>> {
-        if *service_probed
-            || self.opts.checks_ignore_files()
-            || self.opts.ps_recurse.is_some()
-            || !self.opts.rg_globs.is_empty()
-            || self.opts.spill.is_some()
-        {
-            return Ok(None);
-        }
-        *service_probed = true;
-        let kind = platform::storage_kind(&self.root);
-        if kind == platform::StorageKind::Network {
-            return Ok(None);
-        }
-        let warm_only = kind != platform::StorageKind::Hdd;
-        crate::fs::win_service::query_tree(&self.root, &self.opts, warm_only, true, cancel)
     }
     pub(super) fn prune_walk(
         &self,
@@ -242,16 +225,15 @@ impl Query {
         info: &DirEntryInfo,
         rules: Option<&Rules>,
     ) -> Result<bool> {
-        if let Some(skip) = self.rg_globs.skip(rel, info.traversable()) {
-            return Ok(skip);
-        }
-        Ok(self.prune(rel, info)?
-            || rules.is_some_and(|r| r.ignored(&self.root.join(rel), info.traversable())))
-    }
-    pub fn prune(&self, rel: &Path, info: &DirEntryInfo) -> Result<bool> {
-        if self.opts.skip_dotfiles && info.name.as_encoded_bytes().starts_with(b".")
-            || self.opts.skip_win_hidden && info.is_hidden
-            || self.opts.skip_win_system && info.is_system()
+        let hidden = || {
+            self.opts.skip_dotfiles && info.name.as_encoded_bytes().starts_with(b".")
+                || self.opts.skip_win_hidden && info.is_hidden
+                || self.opts.skip_win_system && info.is_system()
+        };
+        if self
+            .rg_filters
+            .skip(&self.root, rel, info.traversable(), rules)
+            .unwrap_or_else(hidden)
         {
             return Ok(true);
         }
@@ -267,19 +249,15 @@ impl Query {
         Ok(false)
     }
     #[cfg(windows)]
-    pub(in crate::fs) fn needs_rel_path(&self) -> bool {
+    pub(super) fn needs_rel_path(&self) -> bool {
         self.needs_text || !self.dir_excludes.is_empty() || self.opts.mode == "entries"
     }
     #[cfg(windows)]
-    pub(in crate::fs) fn needs_empty(&self) -> bool {
-        self.needs_empty
-    }
-    #[cfg(windows)]
-    pub(in crate::fs) fn matched_count(&self) -> usize {
+    pub(super) fn matched_count(&self) -> usize {
         self.result.lock().unwrap().count as usize
     }
     #[cfg(windows)]
-    pub(in crate::fs) fn early_stop_limit(&self) -> Option<usize> {
+    pub(super) fn early_stop_limit(&self) -> Option<usize> {
         let o = &self.opts;
         if !o.early_stop
             || o.mode != "entries"
@@ -298,14 +276,14 @@ impl Query {
         Some(k)
     }
     #[cfg(windows)]
-    pub(in crate::fs) fn prune_raw(
+    pub(super) fn prune_raw(
         &self,
         parent_rel: &Path,
         scratch_rel: &mut PathBuf,
-        raw: &RawEntryView<'_>,
+        raw: &platform::RawDirEntry<'_>,
     ) -> bool {
         if self.opts.skip_dotfiles && raw.name_utf16.first() == Some(&46)
-            || self.opts.skip_win_hidden && raw.is_hidden
+            || self.opts.skip_win_hidden && raw.is_hidden()
             || self.opts.skip_win_system && raw.is_system()
         {
             return true;
@@ -345,21 +323,22 @@ impl Query {
         )
     }
     #[cfg(windows)]
-    pub(in crate::fs) fn record_raw_into(
+    pub(super) fn record_raw_into(
         &self,
         a: &mut Accumulator,
         parent_rel: &Path,
         scratch_rel: &mut PathBuf,
-        raw: &RawEntryView<'_>,
+        raw: &platform::RawDirEntry<'_>,
         (depth, order): (usize, &[usize]),
         empty: impl FnOnce() -> Result<bool>,
     ) -> Result<()> {
         let o = &self.opts;
         ensure!(
-            !o.reject_links || !raw.is_reparse_point && !raw.is_symlink,
+            !o.reject_links || !raw.is_reparse_point(),
             "Link requires shell traversal"
         );
-        if depth < o.min_depth || !raw.kind_matches(&o.entry_kind) {
+        let info = raw.info_without_name();
+        if depth < o.min_depth || !entry_kind_matches(&info, &o.entry_kind) {
             return Ok(());
         }
         let size = raw.logical_size;
@@ -374,14 +353,13 @@ impl Query {
             && if raw.traversable() {
                 empty()?
             } else {
-                raw.searchable() && size == 0
+                info.searchable() && size == 0
             };
         if o.empty_only && !empty {
             return Ok(());
         }
         if !self.needs_text && o.mode != "entries" {
             if let Some(predicate) = &self.predicate {
-                let info = raw.to_entry_info_without_name();
                 let s = Subject {
                     info: &info,
                     root: &self.root,
@@ -400,7 +378,7 @@ impl Query {
                 "count" => {}
                 "measure" => {
                     let m = &mut a.stats;
-                    if !o.powershell_order || !raw.is_dir {
+                    if !o.powershell_order || !info.is_dir {
                         m.count += 1;
                         m.sum += size;
                         m.min = Some(m.min.unwrap_or(size).min(size));
@@ -412,7 +390,11 @@ impl Query {
             }
             return Ok(());
         }
-        let info = raw.to_entry_info();
+        use std::os::windows::ffi::OsStringExt;
+        let info = DirEntryInfo {
+            name: std::ffi::OsString::from_wide(raw.name_utf16),
+            ..info
+        };
         scratch_rel.clear();
         if !parent_rel.as_os_str().is_empty() {
             scratch_rel.push(parent_rel);
@@ -420,7 +402,7 @@ impl Query {
         scratch_rel.push(&info.name);
         self.record_into_checked(a, scratch_rel, &info, order, empty)
     }
-    pub(in crate::fs) fn record_into(
+    pub(super) fn record_into(
         &self,
         a: &mut Accumulator,
         rel: &Path,
@@ -520,20 +502,21 @@ impl Query {
         Ok(true)
     }
     #[cfg(windows)]
-    pub(in crate::fs) fn match_raw_pure(
+    pub(super) fn match_raw_pure(
         &self,
         parent_rel: &Path,
         scratch_rel: &mut PathBuf,
         scratch_name: &mut String,
-        raw: &RawEntryView<'_>,
+        raw: &platform::RawDirEntry<'_>,
         depth: usize,
     ) -> Result<Option<MatchedRaw>> {
         let o = &self.opts;
         ensure!(
-            !o.reject_links || !raw.is_reparse_point && !raw.is_symlink,
+            !o.reject_links || !raw.is_reparse_point(),
             "Link requires shell traversal"
         );
-        if depth < o.min_depth || !raw.kind_matches(&o.entry_kind) {
+        let info = raw.info_without_name();
+        if depth < o.min_depth || !entry_kind_matches(&info, &o.entry_kind) {
             return Ok(None);
         }
         let size = raw.logical_size;
@@ -544,7 +527,6 @@ impl Query {
         if o.min_mtime_ms.is_some_and(|v| mtime < v) || o.max_mtime_ms.is_some_and(|v| mtime > v) {
             return Ok(None);
         }
-        let info = raw.to_entry_info_without_name();
         let name_non_unicode = decode_utf16_into(raw.name_utf16, scratch_name);
         let mut built_rel = false;
         if self.needs_text {
@@ -620,10 +602,9 @@ impl Query {
         Ok(Some(MatchedRaw {
             rel_path,
             name: scratch_name.clone(),
-            name_utf16: raw.name_utf16.to_vec(),
-            is_dir: raw.is_dir,
-            is_symlink: raw.is_symlink,
-            is_hidden: raw.is_hidden,
+            is_dir: info.is_dir,
+            is_symlink: info.is_symlink,
+            is_hidden: info.is_hidden,
             attributes: raw.attributes,
             size,
             allocated_bytes: raw.allocated_size,
@@ -665,7 +646,7 @@ impl Query {
     }
 
     #[cfg(windows)]
-    pub(in crate::fs) fn record_matched_into(
+    pub(super) fn record_matched_into(
         &self,
         a: &mut Accumulator,
         m: MatchedRaw,
@@ -855,11 +836,7 @@ impl Query {
         }
         Ok(())
     }
-    pub(in crate::fs) fn merge_into(
-        &self,
-        dst: &mut Accumulator,
-        batch: Accumulator,
-    ) -> Result<()> {
+    pub(super) fn merge_into(&self, dst: &mut Accumulator, batch: Accumulator) -> Result<()> {
         if batch.count == 0 && batch.spill_buf.is_empty() {
             return Ok(());
         }
@@ -934,36 +911,21 @@ impl Query {
         }
         Ok(())
     }
-    pub(in crate::fs) fn merge_directory(&self, batch: Accumulator) -> Result<()> {
+    pub(super) fn merge_directory(&self, batch: Accumulator) -> Result<()> {
         if batch.count == 0 && batch.spill_buf.is_empty() {
             return Ok(());
         }
         let mut a = self.result.lock().unwrap();
         self.merge_into(&mut a, batch)
     }
-    #[cfg(test)]
-    pub fn finish(self, backend: &str) -> Result<TreeQueryResult> {
-        self.finish_with_cancel(backend, &AtomicBool::new(false))
-    }
-    pub(in crate::fs) fn finish_with_cancel(
-        self,
-        backend: &str,
-        cancel: &AtomicBool,
-    ) -> Result<TreeQueryResult> {
-        self.finish_locked(backend, cancel)
-    }
-    pub(super) fn finish_locked(
-        &self,
-        backend: &str,
-        cancel: &AtomicBool,
-    ) -> Result<TreeQueryResult> {
+    pub(super) fn finish(&self, cancel: &AtomicBool) -> Result<TreeQueryResult> {
         check_cancel(cancel)?;
         let a = std::mem::take(&mut *self.result.lock().unwrap());
         let o = &self.opts;
         let early_stopped = self.early_stopped.load(Relaxed);
         if let Some(sink) = a.sink {
             return Ok(TreeQueryResult {
-                backend: backend.into(),
+                backend: platform::DIRECTORY_BACKEND.into(),
                 root: self.root.to_string_lossy().into_owned(),
                 entries: Vec::new(),
                 total_matched: a.count,
@@ -1017,7 +979,7 @@ impl Query {
             }
             check_cancel(cancel)?;
             return Ok(TreeQueryResult {
-                backend: backend.into(),
+                backend: platform::DIRECTORY_BACKEND.into(),
                 root: self.root.to_string_lossy().into_owned(),
                 entries: Vec::new(),
                 total_matched: a.count,
@@ -1040,7 +1002,7 @@ impl Query {
         let mut stats = a.stats;
         stats.avg = (stats.count > 0).then(|| stats.sum as f64 / stats.count as f64);
         Ok(TreeQueryResult {
-            backend: backend.into(),
+            backend: platform::DIRECTORY_BACKEND.into(),
             root: self.root.to_string_lossy().into_owned(),
             entries,
             total_matched: a.count,
@@ -1087,7 +1049,7 @@ pub fn tree_query(
                 .is_some_and(|k| query.result.lock().unwrap().count as usize >= k)
         {
             query.mark_early_stopped();
-            return query.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel);
+            return query.finish(cancel);
         }
         let workspace = super::super::workspace::workspace_root(&root);
         let rules =
@@ -1098,5 +1060,5 @@ pub fn tree_query(
             };
         return query.walk(rules, cancel, pool);
     }
-    query.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel)
+    query.finish(cancel)
 }

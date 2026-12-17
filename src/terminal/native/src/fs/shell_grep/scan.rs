@@ -1,5 +1,5 @@
-use super::super::tree::{Excludes, GlobFilter, INLINE_DIRS, RgGlobs, normalized, tree_query};
-use super::super::workspace::{Rules, WorkspaceManager};
+use super::super::tree::{Excludes, GlobFilter, INLINE_DIRS, RgFilters, normalized, tree_query};
+use super::super::workspace::{Rules, SearchScope, WorkspaceManager};
 use super::super::{check_cancel, display_path, platform, trigram};
 use super::*;
 use anyhow::{Result, bail, ensure};
@@ -318,8 +318,21 @@ pub(super) struct WalkDir {
     pub(super) rules: Option<Rules>,
 }
 
+impl ShellGrepOptions {
+    fn scope(&self) -> SearchScope {
+        SearchScope {
+            skip_hidden_dirs: !self.include_hidden,
+            skip_hidden_files: !self.include_hidden && !self.rg_types.iter().any(|t| !t.negate),
+            require_files: self.filtered(),
+        }
+    }
+    fn filtered(&self) -> bool {
+        !self.rg_globs.is_empty() || !self.rg_types.is_empty()
+    }
+}
+
 pub(super) struct FusedGrep<'a> {
-    rg_globs: RgGlobs,
+    rg_filters: RgFilters,
     saw_candidate: AtomicBool,
     pub(super) root: &'a Path,
     pub(super) opts: &'a ShellGrepOptions,
@@ -408,22 +421,26 @@ impl<'a> FusedGrep<'a> {
         let Some(plan) = &self.warm_plan else {
             return Ok(false);
         };
-        let Some((entries, _)) = self.manager.warm_candidates(
+        let Some(entries) = self.manager.warm_candidates(
             dir_path,
             plan,
-            !self.opts.include_hidden,
+            self.opts.scope(),
             |e| {
                 e.file
                     && e.path.starts_with(dir_path)
-                    && e.path
-                        .strip_prefix(self.root)
-                        .is_ok_and(|rel| self.accepts(Path::new(display_path(rel).as_ref())))
+                    && e.path.strip_prefix(self.root).is_ok_and(|rel| {
+                        self.rg_filters.type_allows(rel)
+                            && self.accepts(Path::new(display_path(rel).as_ref()))
+                    })
             },
             cancel,
         )?
         else {
             return Ok(false);
         };
+        if self.opts.filtered() {
+            self.saw_candidate.store(true, Relaxed);
+        }
         self.used_index.store(true, Relaxed);
         for e in entries {
             if self.overflow.load(Relaxed) {
@@ -489,14 +506,11 @@ impl<'a> FusedGrep<'a> {
                 continue;
             }
             if self
-                .rg_globs
-                .skip(&child, info.traversable())
+                .rg_filters
+                .skip(self.root, &child, info.traversable(), rules.as_ref())
                 .unwrap_or_else(|| {
-                    (!self.opts.include_hidden
-                        && (info.name.as_encoded_bytes().starts_with(b".") || info.is_hidden))
-                        || rules
-                            .as_ref()
-                            .is_some_and(|r| r.ignored(&self.root.join(&child), info.traversable()))
+                    !self.opts.include_hidden
+                        && (info.name.as_encoded_bytes().starts_with(b".") || info.is_hidden)
                 })
             {
                 continue;
@@ -524,7 +538,7 @@ impl<'a> FusedGrep<'a> {
                 }
             }
         }
-        if !files.is_empty() && !self.opts.rg_globs.is_empty() {
+        if !files.is_empty() && self.opts.filtered() {
             self.saw_candidate.store(true, Relaxed);
         }
         Ok((files, subdirs))
@@ -593,13 +607,12 @@ impl<'a> FusedGrep<'a> {
         // Let the installed rg decide whether an empty search needs its
         // "No files were searched" diagnostic (implicit vs explicit roots).
         ensure!(
-            self.opts.rg_globs.is_empty() || self.saw_candidate.load(Relaxed),
-            "Empty glob search requires rg"
+            !self.opts.filtered() || self.saw_candidate.load(Relaxed),
+            "Empty filtered search requires rg"
         );
         let mut matched = self.matched.into_inner().unwrap();
         matched.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut out = assemble_result(
-            platform::DIRECTORY_BACKEND,
             self.used_index.load(Relaxed),
             matched.into_iter().map(|(_, f)| f),
             self.opts,
@@ -636,7 +649,6 @@ fn append_file_matches(
 
 pub(super) fn scan_bounded_batches(
     pool: &rayon::ThreadPool,
-    backend: &str,
     indexed: bool,
     files: &[(PathBuf, String, Option<u64>)],
     o: &ShellGrepOptions,
@@ -644,7 +656,7 @@ pub(super) fn scan_bounded_batches(
     cancel: &AtomicBool,
 ) -> Result<ShellGrepResult> {
     let mut out = ShellGrepResult {
-        backend: backend.into(),
+        backend: platform::DIRECTORY_BACKEND.into(),
         indexed,
         ..Default::default()
     };
@@ -679,13 +691,12 @@ pub(super) fn scan_bounded_batches(
 }
 
 pub(super) fn assemble_result(
-    backend: &str,
     indexed: bool,
     items: impl IntoIterator<Item = FileRows>,
     o: &ShellGrepOptions,
 ) -> ShellGrepResult {
     let mut out = ShellGrepResult {
-        backend: backend.into(),
+        backend: platform::DIRECTORY_BACKEND.into(),
         indexed,
         ..Default::default()
     };
@@ -724,7 +735,12 @@ pub fn shell_grep(
     let dir = root.is_dir();
     let includes = Excludes::new(&o.include_globs)?;
     let excludes = Excludes::new(&o.exclude_globs)?;
-    let rg_globs = RgGlobs::new(&o.rg_globs, o.path_prefix.as_deref())?;
+    let rg_filters = RgFilters::new(
+        &o.rg_globs,
+        &o.rg_types,
+        o.rg_cwd.as_deref(),
+        o.path_prefix.as_deref(),
+    )?;
     let accepts = |rel: &Path| {
         (o.include_globs.is_empty() || includes.matches(rel)) && !excludes.matches(rel)
     };
@@ -740,12 +756,7 @@ pub fn shell_grep(
                 other => items.push(other?),
             }
         }
-        return Ok(assemble_result(
-            platform::DIRECTORY_BACKEND,
-            false,
-            items,
-            o,
-        ));
+        return Ok(assemble_result(false, items, o));
     }
 
     // Indexed single-workspace path (trigram-pruned candidates)
@@ -765,12 +776,16 @@ pub fn shell_grep(
 
     if trigram_eligible && (!o.require_git || root_in_git) {
         let plan = trigram::plan_query(pattern, o.literal, ignore_case);
-        if let Some((entries, backend)) = manager.warm_candidates_or_start(
+        if let Some(entries) = manager.warm_candidates_or_start(
             &root,
-            path,
             &plan,
-            !o.include_hidden,
-            |e| e.file && e.path.strip_prefix(&root).is_ok_and(&accepts),
+            o.scope(),
+            |e| {
+                e.file
+                    && e.path
+                        .strip_prefix(&root)
+                        .is_ok_and(|rel| rg_filters.type_allows(rel) && accepts(rel))
+            },
             cancel,
         )? {
             let mut files: Vec<(PathBuf, String, Option<u64>)> = Vec::with_capacity(entries.len());
@@ -779,7 +794,7 @@ pub fn shell_grep(
                 files.push((e.path.to_path_buf(), normalized(rel)?.into_owned(), None));
             }
             files.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-            return scan_bounded_batches(pool, backend, true, &files, o, &matcher, cancel);
+            return scan_bounded_batches(pool, true, &files, o, &matcher, cancel);
         }
     }
 
@@ -804,7 +819,7 @@ pub fn shell_grep(
             .filter(|e| accepts(Path::new(&e.rel_path)))
             .map(|e| (root.join(&e.rel_path), e.rel_path, Some(e.size)))
             .collect();
-        return scan_bounded_batches(pool, &tree.backend, false, &files, o, &matcher, cancel);
+        return scan_bounded_batches(pool, false, &files, o, &matcher, cancel);
     }
 
     // Single-phase fused Walk + Grep: zero candidate path buffer, zero full-tree sort,
@@ -817,7 +832,7 @@ pub fn shell_grep(
     };
     let warm_plan = trigram_eligible.then(|| trigram::plan_query(pattern, o.literal, ignore_case));
     FusedGrep {
-        rg_globs,
+        rg_filters,
         saw_candidate: AtomicBool::new(false),
         root: &root,
         opts: o,

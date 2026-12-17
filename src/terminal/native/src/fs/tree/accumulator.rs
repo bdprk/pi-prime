@@ -1,5 +1,3 @@
-#[cfg(windows)]
-use super::super::platform::{self, DirEntryInfo};
 use super::super::spill::SpillSink;
 use super::super::workspace::Rules;
 use anyhow::Result;
@@ -129,94 +127,13 @@ impl Default for Rows {
     }
 }
 #[derive(Default)]
-pub(in crate::fs) struct Accumulator {
+pub(super) struct Accumulator {
     pub(super) count: u64,
     pub(super) stats: MeasureStats,
     pub(super) groups: BTreeMap<String, GroupRow>,
     pub(super) rows: Rows,
     pub(super) spill_buf: Vec<u8>,
     pub(super) sink: Option<SpillSink>,
-}
-impl Accumulator {
-    #[cfg(windows)]
-    pub(in crate::fs) fn count(&self) -> u64 {
-        self.count
-    }
-}
-#[cfg(windows)]
-pub(in crate::fs) struct RawEntryView<'a> {
-    pub name_utf16: &'a [u16],
-    pub attributes: u32,
-    pub is_dir: bool,
-    pub is_reparse_point: bool,
-    pub is_symlink: bool,
-    pub is_hidden: bool,
-    pub logical_size: u64,
-    pub allocated_size: u64,
-    pub mtime_ns: i128,
-}
-#[cfg(windows)]
-impl<'a> RawEntryView<'a> {
-    #[inline]
-    pub fn from_platform(raw: &'a platform::RawDirEntry<'a>) -> Self {
-        Self {
-            name_utf16: raw.name_utf16,
-            attributes: raw.attributes,
-            is_dir: raw.is_dir(),
-            is_reparse_point: raw.is_reparse_point(),
-            is_symlink: raw.is_symlink(),
-            is_hidden: raw.is_hidden(),
-            logical_size: raw.logical_size,
-            allocated_size: raw.allocated_size,
-            mtime_ns: raw.mtime_ns,
-        }
-    }
-    #[inline]
-    pub fn is_system(&self) -> bool {
-        self.attributes & winapi::um::winnt::FILE_ATTRIBUTE_SYSTEM != 0
-    }
-    #[inline]
-    pub fn traversable(&self) -> bool {
-        self.is_dir && !self.is_symlink && !self.is_reparse_point
-    }
-    #[inline]
-    pub fn searchable(&self) -> bool {
-        !self.is_dir && !self.is_symlink && !self.is_reparse_point
-    }
-    #[inline]
-    pub(super) fn kind_matches(&self, k: &str) -> bool {
-        match k {
-            "all" => true,
-            "files" => self.searchable(),
-            "dirs" => self.traversable(),
-            "symlinks" => self.is_symlink,
-            "ps_dirs" => self.is_dir,
-            "ps_files" => !self.is_dir,
-            _ => false,
-        }
-    }
-    pub(super) fn to_entry_info_without_name(&self) -> DirEntryInfo {
-        DirEntryInfo {
-            name: std::ffi::OsString::new(),
-            attributes: Some(self.attributes),
-            is_dir: self.is_dir,
-            is_file: !self.is_dir,
-            is_symlink: self.is_symlink,
-            is_reparse_point: self.is_reparse_point,
-            is_hidden: self.is_hidden,
-            logical_size: self.logical_size,
-            allocated_size: self.allocated_size,
-            mtime_ns: self.mtime_ns,
-            file_id: None,
-            nlink: None,
-        }
-    }
-    pub(super) fn to_entry_info(&self) -> DirEntryInfo {
-        use std::os::windows::ffi::OsStringExt;
-        let mut info = self.to_entry_info_without_name();
-        info.name = std::ffi::OsString::from_wide(self.name_utf16);
-        info
-    }
 }
 #[cfg(windows)]
 pub(super) fn record_group_ext_utf16(
@@ -281,10 +198,9 @@ pub(super) fn record_group_ext_utf16(
     row.total_size += size;
 }
 #[cfg(windows)]
-pub(in crate::fs) struct MatchedRaw {
+pub(super) struct MatchedRaw {
     pub rel_path: String,
     pub name: String,
-    pub name_utf16: Vec<u16>,
     pub is_dir: bool,
     pub is_symlink: bool,
     pub is_hidden: bool,

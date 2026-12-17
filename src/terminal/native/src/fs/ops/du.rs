@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Mutex, atomic::AtomicBool};
 use std::time::Instant;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(default)]
 pub struct DuOptions {
     pub max_depth: usize,
@@ -46,14 +46,13 @@ impl Default for DuOptions {
     }
 }
 
-#[derive(Default, Deserialize, Serialize, Clone, Copy)]
+#[derive(Default, Serialize, Clone, Copy)]
 pub struct Totals {
     pub allocated_bytes: u64,
     pub logical_bytes: u64,
     pub file_count: u64,
     pub dir_count: u64,
     pub error_count: u64,
-    #[serde(default)]
     pub multiple_links: bool,
 }
 impl Totals {
@@ -67,7 +66,7 @@ impl Totals {
             multiple_links: !e.traversable() && e.nlink.is_some_and(|n| n > 1),
         }
     }
-    pub(in crate::fs) fn add(&mut self, child: Self) {
+    fn add(&mut self, child: Self) {
         self.allocated_bytes += child.allocated_bytes;
         self.logical_bytes += child.logical_bytes;
         self.file_count += child.file_count;
@@ -76,7 +75,7 @@ impl Totals {
         self.multiple_links |= child.multiple_links;
     }
 }
-#[derive(Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Serialize, Eq, PartialEq)]
 pub struct DuRow {
     pub path: String,
     pub is_dir: bool,
@@ -101,7 +100,7 @@ impl PartialOrd for DuRow {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 pub struct Du {
     pub backend: String,
     pub path: String,
@@ -119,7 +118,7 @@ struct DiskWalk<'a> {
     top: Mutex<DuRows>,
 }
 #[derive(Default)]
-pub(in crate::fs) struct DuRows(BinaryHeap<Reverse<DuRow>>);
+struct DuRows(BinaryHeap<Reverse<DuRow>>);
 impl DuRows {
     pub fn collect(
         &mut self,
@@ -754,22 +753,6 @@ pub fn du(
     let absolute: std::path::PathBuf = platform::long_path(&std::path::absolute(path)?)
         .components()
         .collect();
-    // On SSDs/NVMe, try a ready-only resident `$MFT` query (triggering background warm-up if cold,
-    // never stalling the foreground walk); on spinning HDDs wait synchronously for `$MFT`.
-    #[cfg(windows)]
-    {
-        let kind = platform::storage_kind(&absolute);
-        if kind != platform::StorageKind::Network {
-            let warm_only = kind != platform::StorageKind::Hdd;
-            if let Some(mut result) =
-                crate::fs::win_service::du(&absolute, opts, warm_only, true, cancel)?
-            {
-                result.path = path.to_string_lossy().into_owned();
-                result.elapsed_ms = start.elapsed().as_millis() as u64;
-                return Ok(result);
-            }
-        }
-    }
     let info = platform::entry_info(&absolute).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             anyhow::anyhow!("Path not found: {}", path.display())

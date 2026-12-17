@@ -1,6 +1,6 @@
 import type { DuOptions, ShellGrepOptions, TreeQueryOptions } from "./fs-types.ts";
 import { numberArg, paths, type Platform, supported, wildcard, word } from "./shell-lexer.ts";
-import { target, type Source, type Target } from "./shell-plan.ts";
+import { target, type RgType, type Source, type Target } from "./shell-plan.ts";
 import { and, basicRegex, combine, escaped, findExpression, fnmatchGlob, glob } from "./shell-predicates.ts";
 
 export function parseFind(
@@ -151,7 +151,7 @@ export function parseGrep(
   a: string[],
   p: Platform,
   cwd: string,
-): { source: Source; targets: Target[]; binary?: string } {
+): { source: Source; targets: Target[]; binary?: string; rgTypes?: RgType[] } {
   const rg = cmd === "rg";
   const files = rg && a.includes("--files");
   const q: TreeQueryOptions = {
@@ -183,20 +183,13 @@ export function parseGrep(
   let basic = cmd === "grep";
   let unrestricted = 0;
   let sortPath = false;
-  let posGlobCount = 0;
-  let hasPosPathGlob = false;
-  let hasNegGlob = false;
+  const types: RgType[] = [];
+  const addType = (name: string, negate: boolean) => {
+    // "all" expands to the complete catalog. Let the CLI handle it and custom definitions.
+    supported(/^[a-zA-Z0-9]+$/.test(name) && name !== "all");
+    types.push({ name, negate });
+  };
   const addRgGlob = (pat: string, cs: boolean) => {
-    if (pat.startsWith("!")) {
-      hasNegGlob = true;
-    } else {
-      posGlobCount++;
-      if (pat.includes("/")) hasPosPathGlob = true;
-    }
-    // Keep mixed or overlapping path overrides on the CLI. For supported subsets
-    // the native walker applies rg's overrides before hidden and ignore rules.
-    supported(!(posGlobCount > 0 && hasNegGlob));
-    supported(!(hasPosPathGlob && posGlobCount > 1));
     const options = files ? q : o;
     (options.rg_globs ??= []).push({ pattern: pat, case_sensitive: cs });
   };
@@ -239,6 +232,10 @@ export function parseGrep(
         addRgGlob(v.includes("=") ? v.slice(8) : next(), false);
         continue;
       }
+      if (rg && /^--type(-not)?(=|$)/.test(v)) {
+        addType(v.includes("=") ? v.slice(v.indexOf("=") + 1) : next(), v.startsWith("--type-not"));
+        continue;
+      }
       if (rg && files && (v === "--sort" || v.startsWith("--sort="))) {
         const sortKey = v.includes("=") ? v.slice(7) : next();
         supported(sortKey === "path");
@@ -257,7 +254,7 @@ export function parseGrep(
       supported(flags.length && !v.startsWith("--"));
       for (let j = 0; j < flags.length; j++) {
         const f = flags[j]!;
-        supported((rg ? (files ? "ug" : "iSsFwxvnNlcmeABCgu") : "rRnHhlLcivwxFEIsmABCe").includes(f));
+        supported((rg ? (files ? "ugtT" : "iSsFwxvnNlcmeABCgutT") : "rRnHhlLcivwxFEIsmABCe").includes(f));
         const value = () => {
           const rest = flags.slice(j + 1);
           j = flags.length;
@@ -351,6 +348,10 @@ export function parseGrep(
           case "g":
             addRgGlob(value(), true);
             break;
+          case "t":
+          case "T":
+            addType(value(), f === "T");
+            break;
           case "u":
             unrestricted++;
             externalIgnore(files ? q : o, "--no-ignore");
@@ -366,6 +367,8 @@ export function parseGrep(
     }
   }
   supported(recurse && (files || pattern !== undefined));
+  // rg registers --iglob after --glob, preserving order within each group.
+  (files ? q : o).rg_globs?.sort((a, b) => Number(b.case_sensitive) - Number(a.case_sensitive));
   // An extended-mode comment can swallow rg's enclosing regex group and
   // produce a syntax error even though the standalone pattern would compile.
   if (rg && !o.literal && pattern?.includes("#")) supported(!/\(\?[imsRUu-]*x/.test(pattern));
@@ -382,6 +385,7 @@ export function parseGrep(
     source,
     targets: targets.length ? targets : [{ ...target(".", cwd, p), implicit: true }],
     binary: rg ? "rg" : undefined,
+    ...(types.length ? { rgTypes: types } : {}),
   };
 }
 

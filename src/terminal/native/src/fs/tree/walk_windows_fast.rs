@@ -99,15 +99,12 @@ fn scan_fast_dir(
             query.mark_early_stopped();
             return ControlFlow::Break(FastScanStop::EarlyStop);
         }
-        let view = RawEntryView::from_platform(raw);
-        if query.prune_raw(rel, scratch_rel, &view) {
+        if query.prune_raw(rel, scratch_rel, raw) {
             return ControlFlow::Continue(());
         }
-        if let Err(e) =
-            query.record_raw_into(acc, rel, scratch_rel, &view, (depth + 1, &[]), || {
-                platform::dir_handle_is_empty(handle, raw.name_utf16).map_err(Into::into)
-            })
-        {
+        if let Err(e) = query.record_raw_into(acc, rel, scratch_rel, raw, (depth + 1, &[]), || {
+            platform::dir_handle_is_empty(handle, raw.name_utf16).map_err(Into::into)
+        }) {
             return ControlFlow::Break(FastScanStop::Failed(e));
         }
         if query.streaming_spill
@@ -116,7 +113,7 @@ fn scan_fast_dir(
         {
             return ControlFlow::Break(FastScanStop::Failed(e));
         }
-        if can_descend && view.traversable() {
+        if can_descend && raw.traversable() {
             subdirs.push(raw.name_utf16.to_vec());
         }
         ControlFlow::Continue(())
@@ -311,7 +308,6 @@ impl Query {
             step_hook: None,
         };
         let mut inline_scratch = strategy.new_scratch(&self);
-        let mut service_probed = false;
 
         while let Some(task) = pending.pop() {
             check_cancel(cancel)?;
@@ -320,15 +316,10 @@ impl Query {
                 break;
             }
             let visited = self.inline_dirs.fetch_add(1, Relaxed);
-            if visited >= INLINE_DIRS {
-                if let Some(result) = self.try_service_query(&mut service_probed, cancel)? {
-                    return Ok(result);
-                }
-                if ACTIVE_DISK_WALKS.load(Relaxed) < MAX_PARALLEL_DISK_WALKS {
-                    pending.push(task);
-                    self.merge_directory(std::mem::take(&mut inline_scratch.acc))?;
-                    return WinWalkPool::execute(self, pending, strategy, cancel, pool);
-                }
+            if visited >= INLINE_DIRS && ACTIVE_DISK_WALKS.load(Relaxed) < MAX_PARALLEL_DISK_WALKS {
+                pending.push(task);
+                self.merge_directory(std::mem::take(&mut inline_scratch.acc))?;
+                return WinWalkPool::execute(self, pending, strategy, cancel, pool);
             }
             let (handle, rel, depth) = match task {
                 FastTask::Open { handle, rel, depth } => (handle, rel, depth),
@@ -379,6 +370,6 @@ impl Query {
             }
         }
         self.merge_directory(inline_scratch.acc)?;
-        self.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel)
+        self.finish(cancel)
     }
 }

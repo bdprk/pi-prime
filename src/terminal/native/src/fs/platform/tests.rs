@@ -88,9 +88,7 @@ fn enumerates_long_directory_names_and_multiple_nt_buffers() {
 #[test]
 fn relative_nt_open_preserves_trailing_dots_reparse_boundaries_and_id_full() {
     use std::os::windows::ffi::OsStrExt;
-    use winapi::um::winnt::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, SYNCHRONIZE,
-    };
+    use winapi::um::winnt::FILE_ATTRIBUTE_REPARSE_POINT;
     let root = Temp::new();
     let plain = root.0.join("sib");
     let dotted_verbatim = fs::canonicalize(&root.0).unwrap().join("sib.");
@@ -119,14 +117,9 @@ fn relative_nt_open_preserves_trailing_dots_reparse_boundaries_and_id_full() {
     let dot_u16: Vec<u16> = std::ffi::OsStr::new("sib.").encode_wide().collect();
     let junc_u16: Vec<u16> = std::ffi::OsStr::new("junc").encode_wide().collect();
 
-    let access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    let h_plain = open_dir_child_access(&parent.0, &plain_u16, access, true).unwrap();
-    let h_dot = open_dir_child_access(&parent.0, &dot_u16, access, true).unwrap();
-    let h_junc = open_dir_child_access(&parent.0, &junc_u16, access, true).unwrap();
-
-    let id_plain = windows::handle_identity(&h_plain).unwrap();
-    let id_dot = windows::handle_identity(&h_dot).unwrap();
-    let id_junc = windows::handle_identity(&h_junc).unwrap();
+    let id_plain = windows::child_identity(&parent, &plain_u16).unwrap();
+    let id_dot = windows::child_identity(&parent, &dot_u16).unwrap();
+    let id_junc = windows::child_identity(&parent, &junc_u16).unwrap();
     assert_eq!(id_plain.0, id_dot.0);
     assert_ne!(id_plain.1, id_dot.1);
     assert_eq!(id_plain.2 & FILE_ATTRIBUTE_REPARSE_POINT, 0);

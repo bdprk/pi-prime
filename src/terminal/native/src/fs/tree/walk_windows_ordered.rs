@@ -139,16 +139,15 @@ fn scan_ordered_dir(
                 )));
             }
         }
-        let view = RawEntryView::from_platform(raw);
-        if query.prune_raw(rel, scratch_rel, &view) {
+        if query.prune_raw(rel, scratch_rel, raw) {
             return ControlFlow::Continue(());
         }
-        match query.match_raw_pure(rel, scratch_rel, scratch_name, &view, depth + 1) {
+        match query.match_raw_pure(rel, scratch_rel, scratch_name, raw, depth + 1) {
             Ok(Some(m)) => dir_matches.push(m),
             Ok(None) => {}
             Err(e) => return ControlFlow::Break(OrderedScanStop::Failed(e)),
         }
-        if can_descend && view.traversable() {
+        if can_descend && raw.traversable() {
             dir_subdirs.push((raw.name_utf16.to_vec(), raw_index));
         }
         ControlFlow::Continue(())
@@ -420,7 +419,7 @@ impl Query {
         let root_matched = self.matched_count();
         if early_stop_k.is_some_and(|k| root_matched >= k) {
             self.mark_early_stopped();
-            return self.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel);
+            return self.finish(cancel);
         }
         let cutoff_k = if self.opts.ignore_errors {
             early_stop_k
@@ -447,45 +446,39 @@ impl Query {
             dir_subdirs: Vec::new(),
             committed_orders: Vec::new(),
         };
-        let mut service_probed = false;
 
         while let Some(task) = pending.pop() {
             check_cancel(cancel)?;
             let visited = self.inline_dirs.fetch_add(1, Relaxed);
-            if visited >= INLINE_DIRS {
-                if let Some(result) = self.try_service_query(&mut service_probed, cancel)? {
-                    return Ok(result);
-                }
-                if ACTIVE_DISK_WALKS.load(Relaxed) < MAX_PARALLEL_DISK_WALKS {
-                    pending.push(task);
-                    self.merge_directory(std::mem::take(&mut inline_scratch.acc))?;
-                    let mut initial_heap = BinaryHeap::new();
-                    let mut active = false;
-                    if let Some(k) = cutoff_k {
-                        for o in inline_orders {
-                            if initial_heap.len() < k {
-                                initial_heap.push(o);
-                            } else if initial_heap
-                                .peek()
-                                .is_some_and(|w| o.as_slice() < w.as_slice())
-                            {
-                                *initial_heap.peek_mut().unwrap() = o;
-                            }
+            if visited >= INLINE_DIRS && ACTIVE_DISK_WALKS.load(Relaxed) < MAX_PARALLEL_DISK_WALKS {
+                pending.push(task);
+                self.merge_directory(std::mem::take(&mut inline_scratch.acc))?;
+                let mut initial_heap = BinaryHeap::new();
+                let mut active = false;
+                if let Some(k) = cutoff_k {
+                    for o in inline_orders {
+                        if initial_heap.len() < k {
+                            initial_heap.push(o);
+                        } else if initial_heap
+                            .peek()
+                            .is_some_and(|w| o.as_slice() < w.as_slice())
+                        {
+                            *initial_heap.peek_mut().unwrap() = o;
                         }
-                        active = initial_heap.len() == k;
                     }
-                    return WinWalkPool::execute(
-                        self,
-                        pending,
-                        OrderedStrategy {
-                            cutoff_k,
-                            cutoff_active: AtomicBool::new(active),
-                            cutoff_heap: Mutex::new(initial_heap),
-                        },
-                        cancel,
-                        pool,
-                    );
+                    active = initial_heap.len() == k;
                 }
+                return WinWalkPool::execute(
+                    self,
+                    pending,
+                    OrderedStrategy {
+                        cutoff_k,
+                        cutoff_active: AtomicBool::new(active),
+                        cutoff_heap: Mutex::new(initial_heap),
+                    },
+                    cancel,
+                    pool,
+                );
             }
 
             let (handle, rel, depth, order) = match task {
@@ -555,7 +548,7 @@ impl Query {
                             self.mark_early_stopped();
                         }
                         self.merge_directory(inline_scratch.acc)?;
-                        return self.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel);
+                        return self.finish(cancel);
                     }
                 }
             } else if let Some(m) = inline_scratch.dir_matches.pop() {
@@ -571,7 +564,7 @@ impl Query {
                         self.mark_early_stopped();
                     }
                     self.merge_directory(inline_scratch.acc)?;
-                    return self.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel);
+                    return self.finish(cancel);
                 }
             }
 
@@ -589,6 +582,6 @@ impl Query {
             }
         }
         self.merge_directory(inline_scratch.acc)?;
-        self.finish_with_cancel(platform::DIRECTORY_BACKEND, cancel)
+        self.finish(cancel)
     }
 }
