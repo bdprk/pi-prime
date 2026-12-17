@@ -58,7 +58,7 @@ test("codemode sees tools registered and withdrawn after the script starts", () 
 test("codemode output defaults leave nested tool parameters and descriptions intact", () => {
   const definitions = new Map<string, ToolDefinition>();
   const handlers = new Map<string, Function>();
-  let active = ["codemode", "exec_command", "write_stdin"];
+  let active = ["codemode", "exec_command", "terminal_io"];
   const api = {
     on: (name: string, handler: Function) => { handlers.set(name, handler); return () => {}; },
     registerTool: (definition: ToolDefinition) => definitions.set(definition.name, definition),
@@ -72,7 +72,7 @@ test("codemode output defaults leave nested tool parameters and descriptions int
   codemode(api);
   handlers.get("model_select")!({}, { model: { id: "gpt-offline" } });
   const script = definitions.get("codemode")!;
-  const nested = ["exec_command", "write_stdin"].map(name => definitions.get(name)!);
+  const nested = ["exec_command", "terminal_io"].map(name => definitions.get(name)!);
   const prepared = script.prepareLoadout!({
     declared: [script, ...nested], callable: nested,
     getExposure: () => "direct", getNamespace: () => undefined, getPromptGuidelines: () => [],
@@ -87,9 +87,9 @@ test("codemode output defaults leave nested tool parameters and descriptions int
 test("nested terminal calls read like terminal cards", () => {
   const view = render([], [
     { id: "a", name: "exec_command", args: JSON.stringify({ cmd: "git status\ngit log -1", tty: true }), status: "ok", durationMs: 1234 },
-    { id: "b", name: "write_stdin", args: JSON.stringify({ session_id: 3, chars: "yes\n" }), status: "ok", durationMs: 310 },
-    { id: "c", name: "write_stdin", args: JSON.stringify({ session_id: 3, chars: "\x03" }), status: "error" },
-    { id: "d", name: "write_stdin", args: JSON.stringify({ session_id: 3 }), status: "running" },
+    { id: "b", name: "terminal_io", args: JSON.stringify({ session_id: 3, chars: "yes\n" }), status: "ok", durationMs: 310 },
+    { id: "c", name: "terminal_io", args: JSON.stringify({ session_id: 3, chars: "\x03" }), status: "error" },
+    { id: "d", name: "terminal_io", args: JSON.stringify({ session_id: 3 }), status: "running" },
     { id: "e", name: "exec_command", args: JSON.stringify({ cmd: "Write-Output " + "\\\"x".repeat(120) }).slice(0, 197) + "...", status: "cancelled" },
     { id: "f", name: "read", args: JSON.stringify({ path: "a.ts" }), status: "ok", durationMs: 5 },
   ]);
@@ -677,7 +677,7 @@ throw new Error("sibling failed");` });
   assert.match(report, /slow_write \[[^\]]+\] \(outcome unknown\)/, report);
   assert.match(report, /slow_write \[[^\]]+\] \(ok\)/, report);
   assert.doesNotMatch(report, /Tool calls made before the failure/);
-  assert.match(report, /wait stopped; process may still be running\. .*write_stdin\(\{session_id:4242\}\)/, report);
+  assert.match(report, /wait stopped; process may still be running\. .*terminal_io\(\{session_id:4242\}\)/, report);
   assert.match(report, /In codemode, use tools\.terminal_sessions\(\{action:"close",session_id:4242\}\) if you no longer need this session\./);
   assert.match(report, /the command did not start/, report);
   const finished = await script.execute("successful-unawaited", { code: `tools.exec_command({cmd:"queued"});

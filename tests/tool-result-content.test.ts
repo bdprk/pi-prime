@@ -21,7 +21,7 @@ function setup(model: { provider: string; api: string; id: string } = gemini) {
 
 const receipts = [
 	'Exit 1\nBEFORE\n{"step":"init","ok":true}\nWrite-Error: FATAL\n',
-	'Script failed\nCall write_stdin({session_id:611137}).\nGIT_LOG\nGIT_SHOW\n',
+	'Script failed\nCall terminal_io({session_id:611137}).\nGIT_LOG\nGIT_SHOW\n',
 	String.raw`C:\Users\probe\first.ts` + "\r\n" + String.raw`D:\work\new\tab\file.log`,
 	'{"output":"business data","error":false,"result":7}',
 	'first {"a":1}\nsecond {"b":2}\nlast',

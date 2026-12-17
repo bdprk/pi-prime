@@ -262,7 +262,7 @@ test("a backpressured TTY reports pending bytes and remains usable until a large
   assert.match(initial.output, /READY/);
   const session_id = initial.session_id;
   assert.ok(session_id);
-  const write = await run("write_stdin", { session_id, chars, yield_time_ms: 0 });
+  const write = await run("terminal_io", { session_id, chars, yield_time_ms: 0 });
   let pending = (write.structuredContent as TerminalOutput).stdin_pending_bytes;
   assert.ok(pending && pending <= size);
   assert.ok(write.content.some(part => part.type === "text" && part.text.includes(`${pending} stdin bytes pending`)));
@@ -272,14 +272,14 @@ test("a backpressured TTY reports pending bytes and remains usable until a large
   const deadline = performance.now() + 20_000;
   while (pending || !output.includes("READ=")) {
     assert.ok(performance.now() < deadline, "the reader did not receive the queued input");
-    const poll = (await run("write_stdin", { session_id, yield_time_ms: 200 })).structuredContent as TerminalOutput;
+    const poll = (await run("terminal_io", { session_id, yield_time_ms: 200 })).structuredContent as TerminalOutput;
     assert.equal(poll.session_id, session_id);
     assert.ok((poll.stdin_pending_bytes ?? 0) <= (pending ?? 0));
     pending = poll.stdin_pending_bytes;
     output += poll.output;
   }
   assert.ok(output.includes(`READ=${size} ${digest}`), output);
-  const end = (await run("write_stdin", { session_id, chars: "!", yield_time_ms: 5000 })).structuredContent as TerminalOutput;
+  const end = (await run("terminal_io", { session_id, chars: "!", yield_time_ms: 5000 })).structuredContent as TerminalOutput;
   assert.equal(end.exit_code, 0);
   assert.equal(end.stdin_pending_bytes, undefined);
 });
@@ -559,7 +559,7 @@ test("terminal capacity never evicts a live command", async () => {
   } finally { await runtime.dispose(); }
 });
 
-test("quiet exec and write_stdin emit live heartbeats while zero-yield stays silent and PYTHONUNBUFFERED defaults to 1", async t => {
+test("quiet exec and terminal_io emit live heartbeats while zero-yield stays silent and PYTHONUNBUFFERED defaults to 1", async t => {
   const runtime = new TerminalRuntime();
   t.after(() => runtime.dispose());
 
@@ -577,18 +577,18 @@ test("quiet exec and write_stdin emit live heartbeats while zero-yield stays sil
   assert.ok(execUpdates.length >= 3, `expected initial + >=2 heartbeats, got ${execUpdates.length}: ${JSON.stringify(execUpdates.map(u => u.wall_time_seconds))}`);
   assert.ok(execUpdates.some(u => u.wall_time_seconds >= 0.4 && u.output === ""), JSON.stringify(execUpdates.map(u => ({ t: u.wall_time_seconds, out: u.output }))));
 
-  // Quiet write_stdin emits initial + heartbeat updates; yield_time_ms=0 emits none.
+  // Quiet terminal_io emits initial + heartbeat updates; yield_time_ms=0 emits none.
   const bg = await runtime.exec({ cwd, cmd: shell("Start-Sleep -Seconds 20", "sleep 20"), yield_time_ms: 0 });
   assert.ok(bg.session_id);
   const zeroUpdates: TerminalOutput[] = [];
   const zeroPoll = await runtime.write({ session_id: bg.session_id, yield_time_ms: 0, update: u => zeroUpdates.push(u) });
   assert.equal(zeroPoll.session_id, bg.session_id);
-  assert.equal(zeroUpdates.length, 0, "yield_time_ms=0 write_stdin must not emit live updates");
+  assert.equal(zeroUpdates.length, 0, "yield_time_ms=0 terminal_io must not emit live updates");
 
   const pollUpdates: TerminalOutput[] = [];
   const polled = await runtime.write({ session_id: bg.session_id, yield_time_ms: 1250, update: u => pollUpdates.push(u) });
   assert.equal(polled.session_id, bg.session_id);
-  assert.ok(pollUpdates.length >= 3, `expected initial + >=2 write_stdin heartbeats, got ${pollUpdates.length}`);
+  assert.ok(pollUpdates.length >= 3, `expected initial + >=2 terminal_io heartbeats, got ${pollUpdates.length}`);
   assert.ok(pollUpdates.some(u => u.wall_time_seconds >= 0.4), JSON.stringify(pollUpdates.map(u => u.wall_time_seconds)));
   await runtime.close(bg.session_id);
 

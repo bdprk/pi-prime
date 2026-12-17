@@ -165,8 +165,8 @@ export function discoveryContext(
 		const ownerCallId = owner?.callId;
 		const parameters = args as { path?: unknown; session_id?: unknown; detach?: unknown } | undefined;
 		const filePath = (name === "write" || name === "edit") && typeof parameters?.path === "string" ? parameters.path : undefined;
-		const sessionId = name === "write_stdin" && typeof parameters?.session_id === "number" ? parameters.session_id : undefined;
-		const terminalTool = (name === "exec_command" && !parameters?.detach) || name === "write_stdin";
+		const sessionId = name === "terminal_io" && typeof parameters?.session_id === "number" ? parameters.session_id : undefined;
+		const terminalTool = (name === "exec_command" && !parameters?.detach) || name === "terminal_io";
 		const summary = terminalTool
 			? `${UNKNOWN_OUTCOME}. ${terminalNextStep("terminal_sessions", '{action:"list"}', receipt.direct)}` : UNKNOWN_OUTCOME;
 		const call: NestedCall = { name, summary, sessionId };

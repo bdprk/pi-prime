@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme, ToolExecutionComponent, type ExtensionAPI, type ToolRendererResolver } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { execRenderers, writeRenderers } from "../src/terminal/render.ts";
+import { execRenderers, ioRenderers } from "../src/terminal/render.ts";
 import tuiRedaction, { collectSensitiveEnvValues, isSensitiveKeyName, redactSecrets, redactToolResult } from "../src/tui-redaction.ts";
 
 initTheme("dark", false);
@@ -414,25 +414,25 @@ test("tuiRedaction visually masks tool results, split blocks, details, call args
 	assert.ok(rawResult.content[0]!.text.includes(fakeGoogleKey));
 	assert.ok(rawResult.details.output.includes("hunter2"));
 
-	// 3. write_stdin masks secret tokens echoed via context.args.chars.
-	const wrappedWrite = resolvers[0]!("write_stdin", () => writeRenderers as unknown as ReturnType<ToolRendererResolver>);
-	const writeTool = {
-		name: "write_stdin",
-		label: "write_stdin",
-		description: "write",
+	// 3. terminal_io masks secret tokens echoed via context.args.chars.
+	const wrappedIO = resolvers[0]!("terminal_io", () => ioRenderers as unknown as ReturnType<ToolRendererResolver>);
+	const ioTool = {
+		name: "terminal_io",
+		label: "terminal_io",
+		description: "Terminal I/O",
 		parameters: Type.Object({}),
 		execute: async () => ({ content: [], details: undefined }),
-		...wrappedWrite,
+		...wrappedIO,
 	} as unknown as ConstructorParameters<typeof ToolExecutionComponent>[4];
-	const writeView = new ToolExecutionComponent("write_stdin", "call-w", { session_id: 3, chars: `${fakeGoogleKey}\n` }, undefined, writeTool, ui, process.cwd());
-	writeView.updateResult({
+	const ioView = new ToolExecutionComponent("terminal_io", "call-io", { session_id: 3, chars: `${fakeGoogleKey}\n` }, undefined, ioTool, ui, process.cwd());
+	ioView.updateResult({
 		content: [{ type: "text", text: "ok" }],
 		details: { wall_time_seconds: 0.1, session_id: 3, original_token_count: 0, output: "" },
 		isError: false,
 	}, false);
-	const writeRendered = writeView.render(100).map(stripVTControlCharacters).join("\n");
-	assert.ok(writeRendered.includes("[REDACTED]"), writeRendered);
-	assert.ok(!writeRendered.includes(fakeGoogleKey), writeRendered);
+	const ioRendered = ioView.render(100).map(stripVTControlCharacters).join("\n");
+	assert.ok(ioRendered.includes("[REDACTED]"), ioRendered);
+	assert.ok(!ioRendered.includes(fakeGoogleKey), ioRendered);
 
 	// 4. Downstream renderer throwing in factory OR inside component.render(width) never crashes or leaks raw secrets.
 	for (const kind of ["factory", "render"] as const) {

@@ -107,7 +107,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
     assert.equal(declared.has('codemode'), codemode);
     assert.equal(session.getActiveToolNames().includes('tool_search'), !tools?.includes('-tool_search'));
     assert.equal(declared.has('tool_search'), !tools?.includes('-tool_search'));
-    for (const name of ['read', 'edit', 'write']) {
+    for (const name of ['read', 'edit', 'write', 'exec_command', 'terminal_io', 'terminal_sessions']) {
       assert.equal(declared.has(name), !only, name);
       if (codemode) assert.equal(new RegExp(`### \`${name}\``).test(codemodeSurface), only, name);
     }
@@ -375,7 +375,7 @@ test('pi-prime registers core tools, replaces built-in codemode/tool-search with
   assert.deepEqual(loaded.errors, []);
   assert.equal(loaded.extensions.length, 1);
   const extension = loaded.extensions[0];
-  const terminalTools = ['bash', 'powershell', 'exec_command', 'write_stdin', 'terminal_sessions'];
+  const terminalTools = ['bash', 'powershell', 'exec_command', 'terminal_io', 'terminal_sessions'];
   assert.deepEqual(
     new Set(extension.tools.keys()),
     new Set(['review', 'session_recall', 'tool_search', 'codemode', 'read', 'edit', 'write', ...terminalTools]),

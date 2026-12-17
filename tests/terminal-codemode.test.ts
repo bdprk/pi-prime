@@ -37,7 +37,7 @@ test("real agent loop yields long codemode polling scripts to background, collec
   const pollingScript = [
     `let r = await tools.exec_command({ cmd: ${JSON.stringify(node("setTimeout(() => console.log(42), 14000)"))} });`,
     "while (r.session_id !== undefined) {",
-    "  r = await tools.write_stdin({ session_id: r.session_id });",
+    "  r = await tools.terminal_io({ session_id: r.session_id });",
     "}",
     "text(r.output);",
   ].join("\n");

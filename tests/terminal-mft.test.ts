@@ -30,7 +30,7 @@ test("terminal registers only its existing tools and exposes user-only filesyste
     },
     on() {},
   } as unknown as ExtensionAPI);
-  assert.deepEqual(tools, ["bash", "powershell", "exec_command", "write_stdin", "terminal_sessions"]);
+  assert.deepEqual(tools, ["bash", "powershell", "exec_command", "terminal_io", "terminal_sessions"]);
   assert.deepEqual(commands, ["terminal"]);
   for (const args of ["fs", "fs status"]) {
     let message = "";

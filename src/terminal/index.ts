@@ -10,7 +10,7 @@ import { addSourceContext, type DiagnosticCommand } from "./diagnostics.ts";
 import { manageDetached, remindDetached } from "./detached.ts";
 import { createMftServiceController } from "./mft-service.ts";
 import { terminalOutputSchema } from "./output.ts";
-import { execRenderers, writeRenderers } from "./render.ts";
+import { execRenderers, ioRenderers } from "./render.ts";
 import { getModelDisplay, MAX_WAIT_MS, resolveBinaryPath, shellPath, TerminalRuntime, type TerminalOutput } from "./runtime.ts";
 
 const waitTime = (usage: string) => Type.Optional(Type.Integer({
@@ -128,11 +128,11 @@ export default function betterTerminal(pi: ExtensionAPI): void {
     name: "exec_command",
     label: shell,
     description: [
-      `Run ${windows ? "PowerShell 7" : "Bash"} commands with a clean shell profile.`,
-      "Each exec_command starts a fresh shell; variables and cwd changes stay in that session. Use workdir for each command or write_stdin to continue an existing interactive session.",
-      "Use tty=true for interactive programs. Set yield_time_ms=0 to return promptly while the command stays managed by this session.",
-      "For a server or daemon that must outlive the session, set detach=true and pass the normal foreground command. Check readiness separately.",
-      "A finished command succeeds when exit_code is 0; a nonzero exit_code reports failure. A session_id means it is still running; collect more output with write_stdin. Output combines stdout and stderr as received.",
+      `Run ${windows ? "PowerShell 7" : "Bash"} commands without loading a profile. Shell variables and directory changes are local to each exec_command. Set workdir as needed. Output combines stdout and stderr as received.`,
+      "yield_time_ms limits only the current wait. Set yield_time_ms=0 to return promptly while the command stays managed by this session.",
+      "Use terminal_io with a returned session_id to collect further output or interrupt the command. Set tty=true at launch to enable interactive input.",
+      "exit_code reports the final shell status. A nonzero value can represent an expected result under the command's own conventions.",
+      "For a process that must outlive the session, set detach=true and pass its foreground command. A detached_pid confirms launch. Verify readiness separately.",
     ].join("\n"),
     promptSnippet: `Run ${shell} commands and start terminal sessions`,
     parameters: Type.Object({
@@ -175,12 +175,12 @@ export default function betterTerminal(pi: ExtensionAPI): void {
   });
 
   pi.registerTool({
-    name: "write_stdin",
+    name: "terminal_io",
     label: "Terminal session",
     description: [
-      "Continue a terminal session using its session_id.",
-      "- Collect new output: omit chars. Later polls do not replay output you already collected.",
-      "- Send input to a TTY: supply chars; append a newline to submit a line.",
+      "Exchange I/O with a managed command by session_id. Each call collects new output and returns the exit status when available. Optionally supply TTY input or send Ctrl+C.",
+      "- Omit chars to poll. Later polls do not replay output you already collected.",
+      "- For TTY input, append a newline to chars to submit a line.",
       "- To send Ctrl+C, set interrupt=true and omit chars.",
       "",
       "Result: exit_code when finished, or session_id for further calls. interrupt_sent=true confirms Ctrl+C was sent.",
@@ -190,7 +190,7 @@ export default function betterTerminal(pi: ExtensionAPI): void {
     ].join("\n"),
     promptSnippet: "Collect output, send input, or interrupt a terminal session",
     parameters: Type.Object({
-      session_id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Session ID returned by exec_command or a previous write_stdin call." }),
+      session_id: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Session ID returned by exec_command or a previous terminal_io call." }),
       chars: Type.Optional(Type.String({ maxLength: 131_072, description: "Input for a TTY. Append a newline to submit a line. Omit to collect output." })),
       interrupt: Type.Optional(Type.Boolean({ description: "Send Ctrl+C. Use with empty or omitted chars." })),
       yield_time_ms: waitTime("Defaults: 30000 ms collecting pipe output, 1000 ms collecting TTY output, or 250 ms after input. Default TTY waits return after a quiet burst. Set a longer wait for long-running commands or to collect multiple output bursts. Use 0 to collect what is ready now."),
@@ -210,13 +210,13 @@ export default function betterTerminal(pi: ExtensionAPI): void {
       await addSourceContext(output, command, ctx, params.max_output_tokens, signal);
       return result(output);
     },
-    ...writeRenderers,
+    ...ioRenderers,
   });
 
   pi.registerTool({
     name: "terminal_sessions",
     label: "Terminal sessions",
-    description: "List managed terminal sessions or close one by ID. Detached processes are outside this list. Close requests termination of a managed live tree. If the root has exited, background descendants may continue. For interactive Ctrl+C, use write_stdin.",
+    description: "List managed terminal sessions or close one by ID. Detached processes are outside this list. Close requests termination of a managed live tree. If the root has exited, background descendants may continue. For interactive Ctrl+C, use terminal_io.",
     promptSnippet: "List terminal sessions or close a selected session and its process tree",
     parameters: Type.Object({
       action: Type.Optional(Type.Enum(["list", "close"], { type: "string", description: "Use list (the default) to inspect sessions, or close to stop the selected session's process tree." })),

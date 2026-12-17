@@ -151,13 +151,13 @@ export function awaitPendingCalls(receipt: Receipt): Promise<void> {
 	});
 }
 
-export function terminalNextStep(name: "write_stdin" | "terminal_sessions", args: string, direct: ReadonlySet<string>, purpose = ""): string {
+export function terminalNextStep(name: "terminal_io" | "terminal_sessions", args: string, direct: ReadonlySet<string>, purpose = ""): string {
 	const call = direct.has(name) ? `Call ${name}` : `In codemode, use tools.${name}`;
 	return `${call}(${args})${purpose}.`;
 }
 
 function terminalOutput(name: string, result: { structuredContent?: unknown }): TerminalOutput | undefined {
-	const output = name === "exec_command" || name === "write_stdin" ? result.structuredContent : undefined;
+	const output = name === "exec_command" || name === "terminal_io" ? result.structuredContent : undefined;
 	return isTerminalOutput(output) ? output : undefined;
 }
 
@@ -223,7 +223,7 @@ export function nestedOutcome(name: string, outcome: Pick<NestedOutcome, "result
 		}
 		if (terminal.session_id !== undefined) {
 			const state = terminal.cancelled ? "wait stopped; process may still be running" : "process still running";
-			const poll = terminalNextStep("write_stdin", `{session_id:${terminal.session_id}}`, direct);
+			const poll = terminalNextStep("terminal_io", `{session_id:${terminal.session_id}}`, direct);
 			const close = terminal.cancelled ? " " + terminalNextStep("terminal_sessions", `{action:"close",session_id:${terminal.session_id}}`, direct, " if you no longer need this session") : "";
 			return `${state}. ${poll}${close}${terminal.full_output_path ? ` ${terminal.log_truncated ? "Partial log" : "Full output"}: ${terminal.full_output_path}` : ""}`;
 		}

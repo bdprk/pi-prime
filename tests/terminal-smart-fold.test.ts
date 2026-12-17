@@ -641,7 +641,7 @@ test("exec_command folds live node --test runs (>32KB) for the model while keepi
   assert.match(midModelText, /Folded 180 passing tests; preserved failure diagnostics/);
 });
 
-test("multi-batch write_stdin does not replay prior batches when later output truncates", async t => {
+test("multi-batch terminal_io does not replay prior batches when later output truncates", async t => {
   const savedNodeTestCtx = process.env.NODE_TEST_CONTEXT;
   delete process.env.NODE_TEST_CONTEXT;
   t.after(() => {
@@ -668,13 +668,13 @@ test("multi-batch write_stdin does not replay prior batches when later output tr
   let current = first.structuredContent as { session_id?: number; exit_code?: number; output: string };
   let sawBatchA = current.output.includes("BATCH_A_NONFOLDABLE_SENTINEL");
   while (!sawBatchA && current.session_id !== undefined) {
-    const next = await run("write_stdin", { session_id: current.session_id, yield_time_ms: 400, max_output_tokens: 800 });
+    const next = await run("terminal_io", { session_id: current.session_id, yield_time_ms: 400, max_output_tokens: 800 });
     current = next.structuredContent as { session_id?: number; exit_code?: number; output: string };
     sawBatchA = current.output.includes("BATCH_A_NONFOLDABLE_SENTINEL");
   }
   assert.equal(sawBatchA, true, "batch A sentinel must be delivered before collecting batch B");
   assert.ok(current.session_id !== undefined, "session must still be running when collecting batch B");
-  const second = await run("write_stdin", {
+  const second = await run("terminal_io", {
     session_id: current.session_id,
     yield_time_ms: 30_000,
     max_output_tokens: 800,

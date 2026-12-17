@@ -49,7 +49,7 @@ test("failed commands and their final poll attach project excerpts through Pi's 
   await loader.reload();
   const { session } = await createAgentSession({
     cwd, agentDir, settingsManager, resourceLoader: loader, sessionManager: SessionManager.inMemory(cwd),
-    tools: ["read", "edit", "exec_command", "write_stdin"],
+    tools: ["read", "edit", "exec_command", "terminal_io"],
   });
   try {
     await session.bindExtensions({});
@@ -68,7 +68,7 @@ test("failed commands and their final poll attach project excerpts through Pi's 
         const { session_id, source_context } = response.structuredContent as TerminalOutput;
         assert.ok(session_id);
         assert.equal(source_context, undefined);
-        response = await tool("write_stdin").execute("collect", { session_id, yield_time_ms: 15_000 });
+        response = await tool("terminal_io").execute("collect", { session_id, yield_time_ms: 15_000 });
       }
       const result = response.structuredContent as TerminalOutput;
       assert.equal(response.isError, true);
@@ -144,7 +144,7 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     await session.bindExtensions({ onError: error => errors.push(error) });
     assert.deepEqual(errors, []);
     const active = session.getActiveToolNames();
-    assert.ok(active.includes("exec_command") && active.includes("write_stdin"));
+    assert.ok(active.includes("exec_command") && active.includes("terminal_io"));
     assert.ok(!active.includes("bash") && !active.includes("powershell"));
     session.setActiveToolsByName([...active, "bash", "powershell"]);
     assert.deepEqual(session.getActiveToolNames(), active);
@@ -159,6 +159,8 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     assert.equal(definition.label, windows ? "PowerShell" : "Bash");
     assert.match(definition.description, windows ? /PowerShell 7/ : /bash/i);
     assert.match(definition.description, /yield_time_ms=0.*managed by this session/);
+    assert.match(definition.description, /terminal_io.*session_id.*output/);
+    assert.match(definition.description, /exit_code.*shell status/);
     assert.match(definition.description, /outlive the session/);
     assert.match(definition.description, /detach=true.*foreground/);
     assert.doesNotMatch(definition.description, /Start-Process|setsid|nohup/);
@@ -209,10 +211,10 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     await assert.rejects(exec.execute("invalid-detach-flag", { cmd: node(""), detach: "false" } as never), /detach must be a boolean/);
     await assert.rejects(exec.execute("interactive-detach", { cmd: node(""), detach: true, tty: true }), /detach=true requires tty=false/);
     await assert.rejects(exec.execute("invalid-detach", { cmd: node(""), detach: true, workdir: "missing-workdir" }), /ENOENT|cannot find|not found/i);
-    const writeTool = session.agent.state.tools.find(tool => tool.name === "write_stdin")!;
-    await assert.rejects(writeTool.execute("float-session", { session_id: 1.5 }), /integer >= 1/);
-    await assert.rejects(writeTool.execute("missing-session", {} as never), /integer >= 1/);
-    await assert.rejects(writeTool.execute("cancelled-input", { session_id: managedId, chars: "x" }, AbortSignal.abort()), new RegExp(`Cancelled before reaching session ${managedId}; no input was sent\\.`));
+    const ioTool = session.agent.state.tools.find(tool => tool.name === "terminal_io")!;
+    await assert.rejects(ioTool.execute("float-session", { session_id: 1.5 }), /integer >= 1/);
+    await assert.rejects(ioTool.execute("missing-session", {} as never), /integer >= 1/);
+    await assert.rejects(ioTool.execute("cancelled-input", { session_id: managedId, chars: "x" }, AbortSignal.abort()), new RegExp(`Cancelled before reaching session ${managedId}; no input was sent\\.`));
     assert.deepEqual(await sessionIds(), idsBefore);
     const listed = await sessionsTool.execute("list", {});
     assert.ok((listed.structuredContent as { sessions: { session_id: number }[] }).sessions.some(s => s.session_id === managedId));
@@ -271,18 +273,18 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     assert.ok(launch.detached_pid > 0 && launch.full_output_path);
     assert.equal(launch.session_id, undefined);
     assert.equal(launch.exit_code, undefined);
-    assert.doesNotMatch(JSON.stringify(detached.content), /Nested tool outcomes|exit undefined|write_stdin/);
+    assert.doesNotMatch(JSON.stringify(detached.content), /Nested tool outcomes|exit undefined|terminal_io/);
     const silentDetach = await codemode.execute("silent-detach", { code: 'await tools.exec_command({cmd:"exit 0",detach:true});' });
     assert.match(JSON.stringify(silentDetach.content), /detached PID \d+\. Live log/);
-    assert.doesNotMatch(JSON.stringify(silentDetach.content), /exit undefined|write_stdin/);
+    assert.doesNotMatch(JSON.stringify(silentDetach.content), /exit undefined|terminal_io/);
     for (const exitCode of [0, 7]) {
       const finished = await codemode.execute("poll-to-exit-" + exitCode, { code:
         "const job = await tools.exec_command(" + JSON.stringify({ cmd: "exit " + exitCode, yield_time_ms: 0 }) + ");\n" +
-        "text(job.session_id ? await tools.write_stdin({session_id:job.session_id,yield_time_ms:600000}) : job);",
+        "text(job.session_id ? await tools.terminal_io({session_id:job.session_id,yield_time_ms:600000}) : job);",
       });
       assert.equal(finished.isError, undefined, JSON.stringify(finished.content));
       assert.equal(JSON.parse((finished.content[1] as { text: string }).text).exit_code, exitCode);
-      assert.doesNotMatch(JSON.stringify(finished.content), /process still running|use tools\.write_stdin/);
+      assert.doesNotMatch(JSON.stringify(finished.content), /process still running|use tools\.terminal_io/);
       assert.doesNotMatch(JSON.stringify(finished.content), /Nested tool outcomes/);
     }
     const closedInScript = await codemode.execute("close-in-script", { code:
@@ -299,7 +301,7 @@ test("pi-prime integration preserves running terminals and referenced logs acros
     // Normal yields consume output too. Recover it when the parent fails after the call returned.
     const returned = await codemode.execute("returned-before-error", { code: `
 let r = await tools.exec_command({cmd:${JSON.stringify(node('console.log("RECOVERY_EARLY");setTimeout(()=>console.log("RECOVERY_LATE"),3500)'))},yield_time_ms:500});
-while (r.session_id && !r.output.includes("RECOVERY_EARLY")) r = await tools.write_stdin({session_id:r.session_id,yield_time_ms:500});
+while (r.session_id && !r.output.includes("RECOVERY_EARLY")) r = await tools.terminal_io({session_id:r.session_id,yield_time_ms:500});
 if (!r.session_id) throw new Error("fixture exited before the ordinary yield");
 JSON.parse("{"); text(r);` });
     assert.equal(returned.isError, true);
@@ -310,7 +312,7 @@ JSON.parse("{"); text(r);` });
     assert.doesNotMatch(recovered, /"cancelled":true/);
     const returnedId = /"session_id":(\d+)/.exec(recovered)?.[1];
     assert.ok(returnedId, recovered);
-    const remainder = await writeTool.execute("after-ordinary-yield", { session_id: Number(returnedId), yield_time_ms:5000 });
+    const remainder = await ioTool.execute("after-ordinary-yield", { session_id: Number(returnedId), yield_time_ms:5000 });
     assert.equal((remainder.structuredContent as TerminalOutput).exit_code, 0);
     assert.match((remainder.structuredContent as TerminalOutput).output, /RECOVERY_LATE/);
     assert.doesNotMatch((remainder.structuredContent as TerminalOutput).output, /RECOVERY_EARLY/);
@@ -356,13 +358,13 @@ await tools.exec_command({cmd:${JSON.stringify(node('setTimeout(() => console.lo
       const errorText = timed.content.filter(item => item.type === "text").map(item => item.text).join("\n");
       assert.match(errorText, /exec_command \[[^\]]+\] \(wait stopped\)/);
       assert.doesNotMatch(errorText, /exec_command \[[^\]]+\] \(cancelled\)/);
-      const route = selected === model ? /In codemode, use tools\.write_stdin\(\{session_id:(\d+)\}\)/ : /Call write_stdin\(\{session_id:(\d+)\}\)/;
+      const route = selected === model ? /In codemode, use tools\.terminal_io\(\{session_id:(\d+)\}\)/ : /Call terminal_io\(\{session_id:(\d+)\}\)/;
       const sessionId = route.exec(summary)?.[1];
       assert.ok(sessionId, JSON.stringify(timed.content));
       const closeRoute = selected === model ? "In codemode, use tools." : "Call ";
       assert.ok(summary.includes(`${closeRoute}terminal_sessions({action:"close",session_id:${sessionId}})`), summary);
       assert.ok((await sessionsTool.execute("after-timeout", {})).content.some(item => item.type === "text" && item.text.includes(sessionId)));
-      const poll = session.agent.state.tools.find(tool => tool.name === "write_stdin")!;
+      const poll = session.agent.state.tools.find(tool => tool.name === "terminal_io")!;
       const collected = await poll.execute("collect-timeout", { session_id: Number(sessionId), yield_time_ms: 5000 });
       const finished = collected.structuredContent as TerminalOutput;
       assert.equal(finished.exit_code, 0);
@@ -372,7 +374,7 @@ await tools.exec_command({cmd:${JSON.stringify(node('setTimeout(() => console.lo
     }
     await session.setModel(model);
     const background = await codemode.execute("background", { code: `await tools.exec_command({cmd:${JSON.stringify(node("setTimeout(() => {}, 10000)"))},yield_time_ms:0});` });
-    const backgroundId = /tools\.write_stdin\(\{session_id:(\d+)\}\)/.exec((background.content[1] as { text: string }).text)?.[1];
+    const backgroundId = /tools\.terminal_io\(\{session_id:(\d+)\}\)/.exec((background.content[1] as { text: string }).text)?.[1];
     assert.ok(backgroundId, JSON.stringify(background.content));
     await sessionsTool.execute("close-background", { action: "close", session_id: Number(backgroundId) });
     const nested = await codemode.execute("nested", { code: `// @options: {"max_output_tokens": 64}
@@ -394,10 +396,10 @@ const r = await tools.exec_command(${JSON.stringify({ cmd: shell("1..120 | ForEa
     assert.equal((quiet.structuredContent as TerminalOutput).output, "");
     assert.deepEqual(quiet.content, [{ type: "text", text: "Exit 0" }]);
     assert.equal(quiet.details, quiet.structuredContent);
-    const stdin = session.agent.state.tools.find(tool => tool.name === "write_stdin");
-    assert.ok(stdin);
-    const stdinDefinition = loader.getExtensions().extensions.flatMap(extension => [...extension.tools.values()]).find(tool => tool.definition.name === "write_stdin")!.definition;
-    assert.doesNotMatch((stdinDefinition.promptGuidelines ?? []).join("\n"), /codemode|text\(r\)/);
+    const io = session.agent.state.tools.find(tool => tool.name === "terminal_io");
+    assert.ok(io);
+    const ioDefinition = loader.getExtensions().extensions.flatMap(extension => [...extension.tools.values()]).find(tool => tool.definition.name === "terminal_io")!.definition;
+    assert.doesNotMatch((ioDefinition.promptGuidelines ?? []).join("\n"), /codemode|text\(r\)/);
     for (const tty of [false, true]) {
       const cmd = tty
         ? shell("[Console]::WriteLine('READY'); Start-Sleep -Seconds 30", "printf 'READY\\n'; sleep 30")
@@ -406,17 +408,17 @@ const r = await tools.exec_command(${JSON.stringify({ cmd: shell("1..120 | ForEa
       if (tty) {
         let seen = started.output;
         while (started.session_id && !seen.includes("READY")) {
-          started = (await stdin.execute("ready", { session_id: started.session_id, yield_time_ms: 2000 })).structuredContent as TerminalOutput;
+          started = (await io.execute("ready", { session_id: started.session_id, yield_time_ms: 2000 })).structuredContent as TerminalOutput;
           seen += started.output;
         }
       }
-      const stopped = await stdin.execute("stop", { session_id: started.session_id!, chars: "\u0003", yield_time_ms: 5000 });
+      const stopped = await io.execute("stop", { session_id: started.session_id!, chars: "\u0003", yield_time_ms: 5000 });
       let status = stopped.structuredContent as TerminalOutput;
       assert.equal(status.interrupt_sent, true, `expected interrupt_sent on Ctrl+C (tty=${tty}): ${JSON.stringify(status)}`);
       const exitDeadline = performance.now() + 15_000;
       let finalReceipt = stopped;
       while (status.exit_code === undefined && status.session_id !== undefined && performance.now() < exitDeadline) {
-        finalReceipt = await stdin.execute("stop-drain", { session_id: status.session_id, yield_time_ms: 2000 });
+        finalReceipt = await io.execute("stop-drain", { session_id: status.session_id, yield_time_ms: 2000 });
         status = finalReceipt.structuredContent as TerminalOutput;
       }
       assert.ok(status.exit_code !== undefined && status.exit_code !== 0, `expected non-zero exit after Ctrl+C (tty=${tty}): ${JSON.stringify(status)}`);

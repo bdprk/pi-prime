@@ -33,7 +33,7 @@ export function formatTerminalCall(call: Call, theme: Theme): Call {
 			return { ...call, name: process.platform === "win32" ? "PS>" : "$", args: first + more + (tty ? " TTY" : detach ? " detach" : "") };
 		}
 	}
-	if (call.name === "write_stdin") {
+	if (call.name === "terminal_io") {
 		const { session_id, chars, interrupt } = parseArgs(call.args);
 		if (typeof session_id === "number" && Number.isSafeInteger(session_id) && session_id > 0) {
 			const args = interrupt || chars === "\x03" ? "^C interrupt"

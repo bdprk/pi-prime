@@ -139,7 +139,7 @@ export async function investigate(
 					outputs.set(resolve(file), realpathSync.native(file));
 			}
 			if (event.isError) return;
-			if (["read", "exec_command", "write_stdin", "bash", "powershell", "grep"].includes(tool) ||
+			if (["read", "exec_command", "terminal_io", "bash", "powershell", "grep"].includes(tool) ||
 				tool.startsWith("mcp__")) investigated = true;
 		});
 		pi.on("message_end", ({ message }) => {

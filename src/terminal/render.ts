@@ -189,7 +189,7 @@ export const execRenderers = {
   },
 };
 
-export const writeRenderers = {
+export const ioRenderers = {
   renderShell: "self" as const,
   renderCall(args: Args | undefined, theme: Theme, context: Context): Component {
     const action = args?.interrupt || args?.chars === "\x03" ? "interrupt" : args?.chars ? "send input" : "collect output";
