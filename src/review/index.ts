@@ -139,8 +139,14 @@ export default function review(pi: ExtensionAPI) {
 		exposure: "model-only",
 		executionMode: "sequential",
 		description:
-			"Request an independent code review. The reviewer has a writable Git copy and no chat history. Pass the goal, target and relevant constraints. Leave the review plan to the reviewer.",
-		parameters: Type.Object({ intent: Type.String({ minLength: 1 }) }, { additionalProperties: false }),
+			"Request an independent code review in a writable, disposable Git copy. The reviewer receives your intent and a repository overview, without the parent conversation. Leave the review plan to the reviewer.",
+		parameters: Type.Object({
+			intent: Type.String({
+				minLength: 1,
+				description:
+					'State the objective, target, and any relevant constraints the repository alone cannot convey. "Recent edits" means pending workspace changes. Specify the baseline when it affects the assessment.',
+			}),
+		}, { additionalProperties: false }),
 		async execute(_id, { intent }, signal, update, ctx) {
 			if (!intent.trim()) throw Error("Provide a review intent.");
 			const details = await run(
