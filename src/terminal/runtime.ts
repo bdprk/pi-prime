@@ -1,12 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { once } from "node:events";
 import { accessSync, constants, statSync } from "node:fs";
 import { open, readdir, rm, rmdir, utimes, type FileHandle } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { MAX_OUTPUT_BYTES, OutputBuffer, plainText } from "./output.ts";
+import { startDetached } from "./detached.ts";
 import { planDirectExec, type DirectExecPlan } from "./direct-exec.ts";
 import { FsRuntime } from "./fs-runtime.ts";
 import { tryExecuteFastPath } from "./fast-path.ts";
@@ -202,6 +202,7 @@ async function readBoundedLog(logPath: string, maxBytes: number): Promise<string
 }
 
 export class TerminalRuntime {
+  private readonly binary = resolveBinaryPath();
   private fs?: FsRuntime;
   private readonly shell: string;
   private readonly shellEnv: NodeJS.ProcessEnv;
@@ -246,7 +247,6 @@ export class TerminalRuntime {
   }
 
   constructor() {
-    const binary = resolveBinaryPath();
     this.shell = shellPath();
     this.outputDirectory = artifactDirectory("terminal");
     // WSL ps sees one row on pipe stdio. Supply height only, keeping command widths unbounded.
@@ -261,7 +261,7 @@ export class TerminalRuntime {
         PYTHONUTF8: process.env.PYTHONUTF8 ?? "1",
       } : {}),
     };
-    this.child = spawn(binary, [this.shell, this.outputDirectory], {
+    this.child = spawn(this.binary, [this.shell, this.outputDirectory], {
       stdio: "pipe", windowsHide: true, env: this.shellEnv,
     });
     let resolveReady!: () => void;
@@ -641,22 +641,14 @@ export class TerminalRuntime {
     try {
       signal?.throwIfAborted();
       if (this.stopped || this.failure) throw this.failure ?? new Error("terminal session has ended");
-      const args = WINDOWS ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd]
-        : ["--noprofile", "--norc", "-c", cmd];
       const env: NodeJS.ProcessEnv = { ...this.shellEnv, TERM: "dumb", NO_COLOR: "1", PAGER: "cat", GIT_PAGER: "cat" };
-      if (!WINDOWS) delete env.BASH_ENV;
-      // On Unix detached creates a new session. Windows DETACHED_PROCESS
-      // can make pwsh exit 0 without executing -Command. Launch pwsh hidden
-      // outside the managed Job Object and release the parent's handle.
-      const child = spawn(this.shell, args, {
-        cwd, env, detached: !WINDOWS, windowsHide: true, stdio: ["ignore", log.fd, log.fd],
-      });
       // Cancellation after spawn must not lose the PID and invite a second launch.
-      await once(child, "spawn");
-      child.unref();
+      const pid = await startDetached({
+        binary: this.binary, owner: this.child.pid!, shell: this.shell, cmd, cwd, env, log: log.fd, path,
+      });
       this.retainedLogs.add(path);
       return {
-        detached_pid: child.pid!, full_output_path: path, output: "",
+        detached_pid: pid, full_output_path: path, output: "",
         original_token_count: 0, wall_time_seconds: wallSeconds(started),
       };
     } finally {

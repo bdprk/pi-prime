@@ -60,6 +60,8 @@ pi install npm:pi-prime
 
 **持久化 Rust 终端**：常驻 Rust 守护进程接管跨平台 PTY / ConPTY 会话，`/reload` 后开发服务器、交互会话与完整日志不丢失，用 `/terminal` 随时接回。
 
+需要退出 Pi 后继续运行服务时，让 `exec_command` 用 `detach=true` 执行普通前台命令。原会话关闭后，如果服务还在运行，下次交互式启动 Pi 时会收到一条提醒。输入 `/terminal detached` 查看进程和日志路径，选中并确认后才会终止该进程及其子进程。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/persistent-terminal-zh-dark.png">

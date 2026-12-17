@@ -15,6 +15,7 @@ import type { TerminalOutput } from "../src/terminal/runtime.ts";
 import { alive, createTerminalWorkspace, node, shell, windows } from "./terminal-helpers.ts";
 
 const { cwd } = await createTerminalWorkspace();
+process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
 
 test("failed commands and their final poll attach project excerpts through Pi's read hooks", async () => {
   const agentDir = join(cwd, "agent-check");

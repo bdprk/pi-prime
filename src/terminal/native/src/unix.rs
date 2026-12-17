@@ -71,7 +71,7 @@ impl ProcessGroup {
     }
 }
 
-fn kill_group(pid: libc::pid_t) -> io::Result<bool> {
+pub(crate) fn kill_group(pid: libc::pid_t) -> io::Result<bool> {
     if unsafe { libc::kill(-pid, libc::SIGKILL) } == -1 {
         let error = io::Error::last_os_error();
         return if error.raw_os_error() == Some(libc::ESRCH) {

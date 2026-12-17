@@ -1,3 +1,4 @@
+mod detached;
 mod direct;
 mod fs;
 mod output;
@@ -403,6 +404,10 @@ fn run_utf8_direct_exec(meta_json: &OsStr, direct_args: &[OsString]) -> ! {
 fn main() -> Result<()> {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     match raw_args.get(1).and_then(|arg| arg.to_str()) {
+        Some("--process-stamps") => return detached::inspect(&raw_args[2..]),
+        Some("--stop-detached") => return detached::stop(&raw_args[2..]),
+        #[cfg(windows)]
+        Some("--launch-detached") => return detached::launch(&raw_args[2..]),
         #[cfg(windows)]
         Some("--conpty-utf8-exec") => {
             let shell = raw_args.get(2).context("missing shell executable")?;

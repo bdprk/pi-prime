@@ -12,6 +12,7 @@ import { alive, createTerminalWorkspace, delay, node, quote, windows } from "./t
 
 const { Server } = ssh2;
 const { cwd, start } = await createTerminalWorkspace();
+process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
 
 test("detach returns a PID and log for a server that outlives exec_command and session shutdown", async t => {
   const { cwd, terminalTools } = await createTerminalWorkspace();

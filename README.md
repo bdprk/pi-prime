@@ -60,6 +60,8 @@ We compared pi-prime with [22 official baselines](https://arena.frontierharness.
 
 **Persistent Rust Terminal**: A persistent Rust daemon holds cross-platform PTY / ConPTY sessions so dev servers, interactive sessions, and full logs stay intact across `/reload`, ready to reattach with `/terminal`.
 
+To keep a service running after you quit Pi, run its normal foreground command with `detach=true` in `exec_command`. If it outlives its session, Pi shows one reminder on the next interactive startup. Use `/terminal detached` to review the process and its log path. Pi stops the process tree only after you confirm.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/persistent-terminal-en-dark.png">

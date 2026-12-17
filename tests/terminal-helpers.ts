@@ -23,7 +23,8 @@ export const delay = (ms: number) => new Promise<void>(resolve => setTimeout(res
 
 export async function createTerminalWorkspace() {
   const cwd = realpathSync.native(await mkdtemp(join(tmpdir(), "pi-prime-terminal-中文 O'Brien-")));
-  after(() => rm(cwd, { recursive: true, force: true }));
+  // Windows can report process exit before the shell's cwd lock is released.
+  after(() => rm(cwd, { recursive: true, force: true, maxRetries: windows ? 3 : 0 }));
 
   async function start(runtime: TerminalRuntime, cmd: string, tty: boolean, marker = "READY"): Promise<TerminalOutput & { session_id: number }> {
     const controller = new AbortController();
