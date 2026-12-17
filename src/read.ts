@@ -133,7 +133,7 @@ export default function read(pi: ExtensionAPI, history?: () => EditHistory): voi
 		description: builtin.description + " Ordinary reads show invalid UTF-8 as � with a notice. forEdit requires lossless UTF-8 text.",
 		promptGuidelines: [
 			...(builtin.promptGuidelines ?? []),
-			"Scope each file read to what the task requires. For a known location, narrow check, or localized change in a large file (such as a search hit, error line, log, or long test suite), read a focused offset/limit range covering the enclosing function or block so unrelated code stays out of context. When understanding a file's overall flow, refactoring structure, or editing multiple areas of a module, read without offset/limit (continuing from the reported offset if truncated) so imports, types, and interacting code are visible together. Batch independent reads across files in the same turn when they do not depend on each other.",
+			"Scope each file read to what must be understood together. For a local question or change in a large file, read a focused offset/limit range covering the enclosing function or block. For overall flow or interactions across sections, read without offset/limit (continuing from the reported offset if truncated). Batch independent reads across files in the same turn.",
 		],
 		parameters: Type.Object({
 			...builtin.parameters.properties,
