@@ -308,7 +308,12 @@ fn dispatch_requests(
 }
 
 pub fn run_bridge() -> Result<()> {
-    let grep_options = ["smart_case", "preserve_cr", "rg_filters"];
+    let grep_options = [
+        "smart_case",
+        "preserve_cr",
+        "powershell_lines",
+        "rg_filters",
+    ];
     #[cfg(windows)]
     emit(
         json!({"event":"ready", "grepOptions":grep_options, "shellCulture":platform::shell_culture()}),

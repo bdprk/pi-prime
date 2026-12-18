@@ -39,6 +39,8 @@ pub struct ShellGrepOptions {
     pub line_regexp: bool,
     // Default ripgrep treats only LF as the terminator, even on Windows.
     pub lf_only: bool,
+    // Select-String reads CR, LF and CRLF as line terminators.
+    pub powershell_lines: bool,
     // Direct native output preserves the original CR before each LF. Object
     // pipelines instead need the line contents without either terminator.
     pub preserve_cr: bool,
@@ -77,6 +79,7 @@ impl Default for ShellGrepOptions {
             word_regexp: false,
             line_regexp: false,
             lf_only: false,
+            powershell_lines: false,
             preserve_cr: false,
             invert_match: false,
             before_context: 0,

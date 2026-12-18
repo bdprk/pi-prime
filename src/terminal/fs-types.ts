@@ -143,6 +143,7 @@ export interface ShellGrepOptions {
   word_regexp?: boolean;
   line_regexp?: boolean;
   lf_only?: boolean;
+  powershell_lines?: boolean;
   preserve_cr?: boolean;
   invert_match?: boolean;
   before_context?: number;

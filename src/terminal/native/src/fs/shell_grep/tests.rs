@@ -39,6 +39,34 @@ fn bom_crlf_and_regex_anchors_match_in_buffered_and_streaming_files() {
 }
 
 #[test]
+fn powershell_counts_bare_cr_in_skipped_chunks_and_decoded_text() {
+    let t = Temp::new();
+    let o = ShellGrepOptions {
+        powershell_lines: true,
+        before_context: 1,
+        ..Default::default()
+    };
+    let run = AtomicBool::new(false);
+    let m = Matcher::new("^needle$", &o).unwrap();
+    let text = "x".repeat(CHUNK_BYTES - 3) + "\r\r\nneedle\rnext\rneedle\r";
+    let utf16 = [0xff, 0xfe]
+        .into_iter()
+        .chain(text.encode_utf16().flat_map(u16::to_le_bytes));
+    for bytes in [text.as_bytes().to_vec(), utf16.collect()] {
+        let path = t.write("mixed", bytes);
+        let result = scan(&path, "mixed", None, &o, &m, &run).unwrap();
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .map(|r| (r.line_number, r.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(2, ""), (3, "needle"), (4, "next"), (5, "needle")]
+        );
+    }
+}
+
+#[test]
 fn direct_output_preserves_cr_in_matches_and_context_across_chunks() {
     let t = Temp::new();
     let run = AtomicBool::new(false);

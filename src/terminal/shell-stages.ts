@@ -204,6 +204,7 @@ function folderRollup(block: string, p: Platform): Rollup {
 }
 export function selectString(raw: string[], p: Platform, inPipe: boolean): Search {
   const options: ShellGrepOptions = {
+    powershell_lines: true,
     ignore_case: true,
     binary_fallback: true,
     require_utf8: true,

@@ -187,7 +187,7 @@ export class FsRuntime {
             return;
           }
           if (op.op === "shell_grep") {
-            for (const flag of ["smart_case", "preserve_cr"] as const) {
+            for (const flag of ["smart_case", "preserve_cr", "powershell_lines"] as const) {
               if (op[flag] && !this.grepOptions.includes(flag)) {
                 req.reject(new Error("Native helper lacks support for " + flag));
                 return;

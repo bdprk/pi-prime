@@ -7,6 +7,14 @@ import { FsRuntime } from "../src/terminal/fs-runtime.ts";
 import { TerminalRuntime } from "../src/terminal/runtime.ts";
 import { win, fixture, toggle, hasBinary, compareWalk } from "./terminal-fast-path-helpers.ts";
 
+test("Select-String counts a bare CR separately from an adjacent CRLF", { skip: !win }, async t => {
+  const cwd = await fixture(t);
+  await writeFile(join(cwd, "mixed.ts"), "first\r\r\nneedle\rneedle\r\nlast\n");
+  const compare = compareWalk(t, cwd);
+  await compare("Select-String -Path mixed.ts -Pattern '^needle$' | Select-Object -ExpandProperty LineNumber");
+  await compare("Get-ChildItem -File -Filter mixed.ts | Select-String -Pattern needle -SimpleMatch -Context 1");
+});
+
 test("PowerShell pipelines keep full item identities, fractional bounds and group order", { skip: !win }, async t => {
   const cwd = await fixture(t);
   await writeFile(join(cwd, "src", "alpha.ts"), "x");

@@ -98,6 +98,17 @@ fn refill_utf16_chunk(
     Ok(true)
 }
 
+// Chunks end at LF or EOF, so a CRLF pair cannot straddle this slice.
+// Normalize in place before both the prefilter and context line counting.
+fn normalize_powershell_lines(mut chunk: &mut [u8]) {
+    while let Some(i) = memchr::memchr(b'\r', chunk) {
+        if chunk.get(i + 1) != Some(&b'\n') {
+            chunk[i] = b'\n';
+        }
+        chunk = &mut chunk[i + 1..];
+    }
+}
+
 fn scan_lines_slice(mut remaining: &[u8], state: &mut LineState<'_>) -> Result<bool> {
     while !remaining.is_empty() {
         let end = memchr::memchr(b'\n', remaining).map_or(remaining.len(), |i| i + 1);
@@ -236,6 +247,9 @@ pub(super) fn scan(
             };
             if split > MAX_LINE_BYTES && memchr::memchr(b'\n', &work[..split]).is_none() {
                 bail!("Long line requires shell streaming");
+            }
+            if o.powershell_lines {
+                normalize_powershell_lines(&mut work[..split]);
             }
             let chunk = &work[..split];
             // A late NUL can change rg's output even after a match. Its behavior
