@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import type { CodemodeToolDetails, Theme } from "@earendil-works/pi-coding-agent";
+import { formatReadLineRange, type CodemodeToolDetails, type Theme } from "@earendil-works/pi-coding-agent";
 import { Check } from "typebox/value";
 import { stripTerminalControls, terminalOutputSchema } from "../terminal/output.ts";
 import { formatKeys, sessionTag, statusLine, styleOutput } from "../terminal/render.ts";
@@ -7,7 +7,7 @@ import type { TerminalOutput } from "../terminal/runtime.ts";
 
 type Call = CodemodeToolDetails["calls"][number];
 
-const clean = (text: string) => stripTerminalControls(text).replace(/\r/g, "").replaceAll("\0", "␀").replace(/[\x01-\x08\x0b\x0c\x0e-\x1f￹-￻]/g, "");
+const clean = (text: string) => stripTerminalControls(text).replace(/\r/g, "").replaceAll("\0", "␀").replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f￹-￻]/g, "");
 
 // Call previews are compact JSON cut at 200 characters, so recover the leading fields leniently.
 function parseArgs(args: string): Record<string, unknown> {
@@ -24,7 +24,20 @@ function parseArgs(args: string): Record<string, unknown> {
 	return fields;
 }
 
-export function formatTerminalCall(call: Call, theme: Theme): Call {
+export function formatNestedCall(call: Call, theme: Theme): Call {
+	if (call.name === "read") {
+		// Only shorten complete, recognized arguments. A clipped path must not look authoritative.
+		try {
+			const args = JSON.parse(call.args);
+			const { path, offset, limit, forEdit } = args;
+			if (typeof path === "string" && path && !/[\x00-\x1f\x7f-\x9f]/.test(path)
+				&& Object.keys(args).every(key => ["path", "offset", "limit", "forEdit"].includes(key))
+				&& [offset, limit].every(n => n == null || (Number.isSafeInteger(n) && n > 0))
+				&& (forEdit == null || typeof forEdit === "boolean")) {
+				return { ...call, args: path + formatReadLineRange(offset, limit) + (forEdit ? " · for edit" : "") };
+			}
+		} catch {}
+	}
 	if (call.name === "exec_command") {
 		const { cmd, tty, detach } = parseArgs(call.args);
 		if (typeof cmd === "string") {
@@ -78,11 +91,13 @@ function rejection(reason: unknown): string | undefined {
 	return undefined;
 }
 
-// Promise.all / Promise.allSettled arrays and { name: result } maps of terminal results.
-function terminalBlocks(value: unknown, theme: Theme): string | undefined {
+// A script can reorder or transform results. Label array items by index, never by presumed file.
+function resultBlocks(value: unknown, theme: Theme, expandHint?: string): string | undefined {
 	if (isTerminalOutput(value)) return terminalBlock(value, theme);
 	let entries: ReadonlyArray<readonly [string | undefined, unknown]> = [];
 	if (Array.isArray(value)) {
+		// Keep ordinary lists of names, identifiers, etc. as JSON.
+		if (value.every(item => typeof item === "string" && !item.trimEnd().includes("\n"))) return undefined;
 		entries = value.map((item, index) => {
 			const label = value.length > 1 ? `[${index}]` : undefined;
 			return [label, item] as const;
@@ -92,34 +107,46 @@ function terminalBlocks(value: unknown, theme: Theme): string | undefined {
 	}
 	if (!entries.length) return undefined;
 	const blocks: string[] = [];
+	let textLines = 0;
+	let multiline = 0;
 	for (const [label, item] of entries) {
 		const settled = item && typeof item === "object" && "status" in item && Object.keys(item).length === 2
 			? item as { status: unknown; value?: unknown; reason?: unknown } : undefined;
-		if (isTerminalOutput(item)) blocks.push(terminalBlock(item, theme, label));
-		else if (settled?.status === "fulfilled" && isTerminalOutput(settled.value)) blocks.push(terminalBlock(settled.value, theme, label));
-		else if (settled?.status === "rejected") {
+		const result = settled?.status === "fulfilled" ? settled.value : item;
+		if (isTerminalOutput(result)) blocks.push(terminalBlock(result, theme, label));
+		else if (Array.isArray(value) && typeof result === "string") {
+			const body = clean(result).replace(/\n$/, "");
+			const count = body.split("\n").length;
+			if (count > 1) multiline++;
+			textLines += count;
+			const title = [label, settled ? "✓" : "", count === 1 ? "1 line" : `${count} lines`].filter(Boolean).join("  ");
+			blocks.push(theme.fg("muted", title) + "\n" + (body || '""'));
+		} else if (settled?.status === "rejected") {
 			const message = rejection(settled.reason);
 			if (message === undefined) return undefined;
 			blocks.push((label ? theme.fg("muted", `${label}  `) : "") + theme.fg("error", `✗ ${clean(message)}`));
 		}
 		else return undefined;
 	}
+	if (expandHint && multiline > 1 && multiline === entries.length) {
+		return `${multiline} text blocks · ${textLines} lines · ${expandHint}`;
+	}
 	return blocks.join("\n\n");
 }
 
-function formatJson(text: string, theme: Theme): string {
+function formatJson(text: string, theme: Theme, expandHint?: string): string {
 	const json = text.trim();
 	if (!json.startsWith("{") && !json.startsWith("[")) return text;
 	try {
 		const value: unknown = JSON.parse(json);
-		return text.replace(json, () => terminalBlocks(value, theme) ?? JSON.stringify(value, null, 2));
+		return text.replace(json, () => resultBlocks(value, theme, expandHint) ?? JSON.stringify(value, null, 2));
 	} catch { return text; }
 }
 
-export function formatOutput(text: string, theme: Theme): string {
+export function formatOutput(text: string, theme: Theme, expandHint?: string): string {
 	// Pi joins adjacent text() results and labels them. Keep those boundaries in the preview.
 	return text.split(/(?=^(?:==> text \d+\/\d+ <==|<console_output>|Script error:)\r?$)/m).map(section => {
 		const heading = /^==> text \d+\/\d+ <==\r?\n/.exec(section)?.[0] ?? "";
-		return heading + formatJson(section.slice(heading.length), theme);
+		return heading + formatJson(section.slice(heading.length), theme, expandHint);
 	}).join("");
 }

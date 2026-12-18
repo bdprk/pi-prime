@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, initTheme, SessionManager, SettingsManager, ToolExecutionComponent, type AgentToolResult, type ExtensionAPI, type ToolDefinition, type ToolRendererResolver } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import codemode from "../src/codemode.ts";
 import { discoveryContext } from "../src/codemode/jobs.ts";
@@ -101,8 +101,52 @@ test("nested terminal calls read like terminal cards", () => {
   assert.match(text, /✗ #3 \^C interrupt/);
   assert.match(text, /… #3 ⋯ collect output/);
   assert.match(text, process.platform === "win32" ? /⊘ PS> Write-Output\s+\\"x/ : /⊘ \$ Write-Output\s+\\"x/);
-  assert.match(text, /✓ read \{"path":"a\.ts"\} 5ms/);
+  assert.match(text, /✓ read a\.ts 5ms/);
   for (const width of [20, 40]) for (const line of view.render(width)) assert.ok(visibleWidth(line) <= width);
+});
+
+test("Code Mode shows batched reads as text, preserving the model result and literal escapes", t => {
+  const keys = getKeybindings();
+  t.after(() => setKeybindings(keys));
+  setKeybindings(new KeybindingsManager({
+    ...TUI_KEYBINDINGS, "app.tools.expand": { defaultKeys: "ctrl+o", description: "Toggle tool output" },
+  }));
+  const calls = [
+    { name: "read", args: JSON.stringify({ path: "src/one.ts", offset: 490, limit: 85 }), status: "ok", durationMs: 7 },
+    { name: "read", args: JSON.stringify({ path: "src/二.ts", limit: 45, forEdit: true }), status: "ok" },
+  ];
+  const values = ["\tsecond();\r\n\t\treturn '\\n';\r\n", "one\n\x1b[12Xtwo\nthree\n"];
+  const content = [{ type: "text" as const, text: JSON.stringify(values) }];
+  const original = structuredClone({ content, calls });
+  const view = render(content, calls);
+  const summary = plain(view);
+  assert.match(summary, /✓ read src\/one\.ts:490-574 7ms/);
+  assert.match(summary, /✓ read src\/二\.ts:1-45 · for edit/);
+  assert.match(summary, /2 text blocks · 5 lines · ctrl\+o to expand/);
+  assert.doesNotMatch(summary, /second|\\r|\\t|"path"/);
+  view.setExpanded(true);
+  const expanded = plain(view);
+  assert.ok(expanded.includes("[0]  2 lines\n   second();\n      return '\\n';\n\n[1]  3 lines\none\ntwo\nthree"), expanded);
+  assert.doesNotMatch(expanded, /\\r\\n|\\t|12X/);
+  for (const width of [20, 40, 120]) for (const line of view.render(width)) assert.ok(visibleWidth(line) <= width);
+  view.setExpanded(false);
+  assert.equal(plain(view), summary);
+  assert.deepEqual({ content, calls }, original);
+  assert.match(plain(render(content, calls, false, true)), /second\(\)/);
+});
+
+test("Code Mode mixes source and terminal results without mislabeling plain data", () => {
+  const show = (data: unknown) => plain(render([{ type: "text", text: JSON.stringify(data) }], [], true));
+  const result = JSON.parse(out({ output: "hello", exit_code: 0 }));
+  const text = show(["alpha\r\nbeta", result, { status: "fulfilled", value: "a\nb" }, { status: "rejected", reason: "stop" }]);
+  assert.match(text, /\[0\]  2 lines\nalpha\nbeta\n\n\[1\]  ✓ exit 0 · 0\.4s\nhello/);
+  assert.match(text, /\[2\]  ✓  2 lines\na\nb\n\n\[3\]  ✗ stop/);
+  for (const data of [["foo.ts", "bar.ts"], ["a\nb", { metadata: 1 }], ["literal\\t", "literal\\n"]]) {
+    assert.ok(show(data).includes(JSON.stringify(data, null, 2)));
+  }
+  const args = ['{"path":"data.ts","flag":true}', '{"path":"partial...', '{"path":"a.ts","offset":0}'];
+  const rows = plain(render([], args.map(args => ({ name: "read", args, status: "error" })), true));
+  for (const arg of args) assert.ok(rows.includes(arg));
 });
 
 test("numbered codemode output keeps terminal cards and the native timer", async () => {

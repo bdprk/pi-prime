@@ -22,7 +22,7 @@ import {
 	awaitPendingCalls, formatWallSeconds, inFlight, nestedReport, scriptIdentifier,
 	wrapScript, type Receipt,
 } from "./receipt.ts";
-import { formatOutput, formatTerminalCall } from "./render.ts";
+import { formatNestedCall, formatOutput } from "./render.ts";
 
 // Pi displays the last eight calls in its collapsed view. Beyond that,
 // forwarding its cumulative snapshots at every start and finish makes the
@@ -686,10 +686,14 @@ export default function codemode(pi: ExtensionAPI): void {
 			...renderers,
 			renderResult(result, options, theme, context) {
 				const details = result.details as CodemodeToolDetails | undefined;
-				const calls = details?.calls?.map(call => formatTerminalCall(call, theme));
+				const calls = details?.calls?.map(call => formatNestedCall(call, theme));
+				const expandHint = !options.expanded && !options.isPartial && !context.isError &&
+					calls?.some(call => call.name === "read") && calls.every(call => call.status === "ok") &&
+					context.keyText("app.tools.expand")
+					? context.keyHint("app.tools.expand", "to expand") : undefined;
 				const content = options.isPartial ? result.content : result.content.map(item => {
 					if (item.type !== "text") return item;
-					return { ...item, text: formatOutput(item.text, theme) };
+					return { ...item, text: formatOutput(item.text, theme, expandHint) };
 				});
 				return renderResult({ ...result, content, details: calls ? { ...details, calls } : details }, options, theme, context);
 			},
