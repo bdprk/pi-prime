@@ -5,6 +5,7 @@ import { compactArgumentError } from "../tool-diagnostics.ts";
 import { searchDescription } from "../tool-discovery.ts";
 import { addUsage } from "../utils.ts";
 import { CODEMODE_OPTIONS_PREFIX, DEFAULT_CODEMODE_YIELD_MS } from "./options.ts";
+import type { Checkpoint } from "./recovery.ts";
 import {
 	fileOutcome, formatWallSeconds, inFlight, nestedOutcome, READ_ONLY_TOOLS, recordTerminalResult,
 	summarizeLiveCalls, terminalNextStep, UNKNOWN_OUTCOME,
@@ -115,6 +116,7 @@ type BufferedEntry = { customType: string; data: unknown };
 type JobState = "running" | "completed" | "failed" | "cancelled";
 
 export interface BackgroundJob {
+	checkpoint?: Checkpoint;
 	id: string;
 	epoch: number;
 	startedAt: number;
@@ -229,7 +231,7 @@ export function discoveryContext(
 		}
 	};
 	return Object.create(ctx, {
-		executeTool: { value: executeTool },
+		executeTool: { value: job?.checkpoint?.wrap(executeTool) ?? executeTool },
 		// Pi 1.10 looks up tools again when a pending namespace becomes ready mid-script.
 		tools: { get: () => ctx.tools.map(tool => ({ ...tool, description: searchDescription(tool) })) },
 	}) as ExtensionToolContext;

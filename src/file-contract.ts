@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { constants, statSync, type BigIntStats, type Stats } from "node:fs";
 import { open, writeFile, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -203,6 +204,10 @@ export async function openRegularForRead(path: string, action: "read" | "edit") 
 	}
 }
 
+// Observe only the current nested tool call. Hash the bytes we wrote, never a
+// later read that might already include someone else's changes.
+export const onFileWritten = new AsyncLocalStorage<(path: string, text: string) => void>();
+
 export async function writeTextFile(
 	path: string,
 	content: string,
@@ -214,6 +219,7 @@ export async function writeTextFile(
 	if (process.platform === "win32" && !expected) {
 		try {
 			await writeFile(path, content, "utf8");
+			onFileWritten.getStore()?.(path, content);
 			return;
 		} catch (error) {
 			const hint = (error as NodeJS.ErrnoException)?.code === "EISDIR" ? "" : " Read the file to check its current contents before retrying.";
@@ -257,6 +263,7 @@ export async function writeTextFile(
 		const toClose = handle;
 		handle = undefined;
 		await toClose.close();
+		onFileWritten.getStore()?.(path, content);
 	} catch (error) {
 		if (handle) await handle.close().catch(() => {});
 		if (!mutated && signal?.aborted && error === signal.reason) throw error;

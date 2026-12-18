@@ -2,7 +2,7 @@ import type { Usage } from "@earendil-works/pi-ai";
 import {
 	createCodemodeExtension,
 	type AgentToolResult, type AgentToolUpdateCallback, type CodemodeToolDetails,
-	type ExtensionAPI, type ExtensionToolContext, type ToolDefinition,
+	type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { closestToolNames, compactArgumentError, scriptDiagnostic, toolErrorHint } from "../tool-diagnostics.ts";
 import { signatureLookup } from "../tool-discovery.ts";
@@ -13,6 +13,7 @@ import {
 	type BackgroundJob, type JobTombstone, type JobWaiter,
 } from "./jobs.ts";
 import { prepareCodemodeLoadout, recordWrittenSectionTools } from "./loadout.ts";
+import { beginCheckpoint, interruptedScripts, type Checkpoint } from "./recovery.ts";
 import {
 	alignTruncation, buildForwardCode, CANCEL_SETTLE_GRACE_MS, CODEMODE_OPTIONS_PREFIX,
 	MAX_RETAINED_JOBS, parsePrimeOptions, scriptDescription, type ParsedCode,
@@ -51,6 +52,9 @@ function jobProgress(job: BackgroundJob) {
 	const update: AgentToolUpdateCallback<unknown> = partial => {
 		const details = partial.details as CodemodeToolDetails | undefined;
 		if (!Array.isArray(details?.calls)) return publish(partial);
+		if (job.checkpoint && details.calls.at(-1)?.name.startsWith("models.")) {
+			job.checkpoint.disable("The interrupted script used a model. Its calls will not be repeated.");
+		}
 		job.lastDetails = details;
 		if (details.calls.length <= CALL_PREVIEW_COUNT || partial.content.length) return publish(partial);
 		if (progressTimer || !job.waiters.some(waiter => waiter.onUpdate)) return;
@@ -85,6 +89,7 @@ async function cancellationReport(receipt: Receipt) {
 // Replaces Pi's built-in codemode automatically; disable "-builtin:codemode" to silence the startup notice.
 export default function codemode(pi: ExtensionAPI): void {
 	const jobs = new Map<string, BackgroundJob>();
+	let interrupted = new Map<string, Checkpoint>();
 	const runningJobs = new Set<BackgroundJob>();
 	const tombstones = new Map<string, JobTombstone>();
 	let sessionEpoch = 0;
@@ -116,6 +121,7 @@ export default function codemode(pi: ExtensionAPI): void {
 			if (jobs.size <= MAX_RETAINED_JOBS) break;
 			if (job.state === "running" || job.waiters.length > 0 || job.activeCollectors > 0) continue;
 			job.evicted = true;
+			job.checkpoint?.discard();
 			recordOrphanUsage(addUsage(job.finalResult?.usage, job.unreportedUsage), job.epoch);
 			job.unreportedUsage = undefined;
 			job.pendingStoreEntries.length = 0;
@@ -127,6 +133,7 @@ export default function codemode(pi: ExtensionAPI): void {
 
 	const formatJobList = (): string => {
 		const active = [...jobs.values()].map(job => `- ${job.id} (${job.state}, ${formatWallSeconds(job.startedAt)}s): ${job.preview}`);
+		for (const id of interrupted.keys()) active.push(`- ${id} (interrupted)`);
 		if (active.length) return `Background scripts:\n${active.join("\n")}`;
 		const recent = [...tombstones.values()].slice(-5).map(item => `- ${item.id} (${item.outcome}): ${item.preview}`);
 		return recent.length ? `Recent background scripts:\n${recent.join("\n")}` : "No background scripts are active.";
@@ -139,8 +146,11 @@ export default function codemode(pi: ExtensionAPI): void {
 		slots.cancelQueued();
 		const toReset = new Set<BackgroundJob>([...jobs.values(), ...runningJobs]);
 		jobs.clear();
+		interrupted.clear();
 		tombstones.clear();
 		for (const job of toReset) {
+			if (job.cancelRequested || job.collected) job.checkpoint?.discard();
+			else job.checkpoint?.interrupt();
 			job.resetReason = reason;
 			job.cancelRequested = true;
 			job.pendingStoreEntries.length = 0;
@@ -152,8 +162,15 @@ export default function codemode(pi: ExtensionAPI): void {
 	};
 
 	// Register lifecycle cleanup before configureToolMode so single-slot test mocks keep mode handlers intact.
-	pi.on("session_start", () => resetJobs("Session changed"));
-	pi.on("session_tree", () => resetJobs("Session branch changed"));
+	const restore = (ctx: ExtensionContext, reason: string) => {
+		resetJobs(reason);
+		interrupted = interruptedScripts(ctx);
+		if (interrupted.size && ctx.hasUI) {
+			ctx.ui.notify(`Interrupted file script: ${[...interrupted.keys()].join(", ")}. Ask Pi to resume verification or cancel.`, "info");
+		}
+	};
+	pi.on("session_start", (_, ctx) => restore(ctx, "Session changed"));
+	pi.on("session_tree", (_, ctx) => restore(ctx, "Session branch changed"));
 	pi.on("session_shutdown", () => resetJobs("Session ended"));
 
 	// Validation and unknown-tool failures skip tool_result, but still end a message.
@@ -184,6 +201,7 @@ export default function codemode(pi: ExtensionAPI): void {
 		let isolated!: ToolDefinition;
 		createCodemodeExtension({
 			get mode() { return mode.mode; },
+			models: !job.checkpoint?.recovering,
 		})({
 			...pi,
 			// Prevent per-execution listener accumulation (Pi's codemode hooks before_agent_start).
@@ -205,6 +223,7 @@ export default function codemode(pi: ExtensionAPI): void {
 		}, job.epoch);
 
 	const flushPendingStoreEntries = (job: BackgroundJob, allowCommit: boolean): void => {
+		job.checkpoint?.discard();
 		if (allowCommit && !job.cancelRequested && job.epoch === sessionEpoch && job.state === "completed") {
 			for (const entry of job.pendingStoreEntries.splice(0)) {
 				pi.appendEntry?.(entry.customType, entry.data);
@@ -248,6 +267,7 @@ export default function codemode(pi: ExtensionAPI): void {
 		if (job.collected) return alreadyDeliveredResult(job);
 		job.collected = true;
 		job.state = "cancelled";
+		job.checkpoint?.discard();
 		job.pendingStoreEntries.length = 0;
 		if (jobs.get(job.id) === job && job.epoch === sessionEpoch) {
 			jobs.delete(job.id);
@@ -330,6 +350,35 @@ export default function codemode(pi: ExtensionAPI): void {
 		signal?.throwIfAborted();
 		const job = jobs.get(parsed.jobId);
 		if (!job) {
+			const checkpoint = interrupted.get(parsed.jobId);
+			if (checkpoint && ctx) {
+				const result = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: { calls: [] }, isError });
+				if (parsed.cancel) {
+					interrupted.delete(checkpoint.id);
+					checkpoint.discard();
+					return result(`Discarded ${checkpoint.id}. File changes were not undone.`);
+				}
+				if (!parsed.yieldTimeMs) return result(`${checkpoint.id} was interrupted. Wait with a positive yield_time_ms to resume verification, or cancel to discard.`);
+				interrupted.delete(checkpoint.id);
+				try {
+					const { code, remaining } = await checkpoint.claim(ctx, signal);
+					if (epoch !== sessionEpoch) throw new Error("Session changed.");
+					const script = parsePrimeOptions(code);
+					if (script.kind !== "script") throw new Error("Invalid original script.");
+					return await runManagedScript(id, { code }, { ...script, yieldTimeMs: parsed.yieldTimeMs, timeoutMs: remaining },
+						epoch, signal, onUpdate, ctx, checkpoint);
+				} catch (error) {
+					return result(`Recovery paused. No writes were repeated. ${error instanceof Error ? error.message : String(error)}`, true);
+				} finally {
+					if (!jobs.has(checkpoint.id)) {
+						checkpoint.interrupt();
+						if (epoch === sessionEpoch) {
+							const retry = interruptedScripts(ctx).get(checkpoint.id);
+							if (retry) interrupted.set(checkpoint.id, retry);
+						}
+					}
+				}
+			}
 			const prior = tombstones.get(parsed.jobId);
 			if (prior) {
 				return attachPendingSessionUsage({
@@ -424,6 +473,7 @@ export default function codemode(pi: ExtensionAPI): void {
 		signal: AbortSignal | undefined,
 		onUpdate: AgentToolUpdateCallback<unknown> | undefined,
 		ctx: ExtensionToolContext,
+		recovery?: Checkpoint,
 	): Promise<AgentToolResult<unknown>> => {
 		const startedAt = performance.now();
 		const foregroundDeadline = startedAt + parsed.yieldTimeMs;
@@ -446,8 +496,10 @@ export default function codemode(pi: ExtensionAPI): void {
 		try {
 			if (signal?.aborted || sessionEpoch !== epoch) return abortBeforeStartMessage(sessionEpoch !== epoch);
 			const receipt: Receipt = { direct: buildDirectToolSet(ctx), calls: [], completedSessions: new Set() };
+			const checkpoint = recovery ?? beginCheckpoint(ctx, id, input.code, parsed.timeoutMs);
 			const job: BackgroundJob = {
-				id: `cm_${++nextJobNumber}`,
+				checkpoint,
+				id: checkpoint?.id ?? `cm_${++nextJobNumber}`,
 				epoch,
 				startedAt,
 				timeoutMs: parsed.timeoutMs,
@@ -490,6 +542,12 @@ export default function codemode(pi: ExtensionAPI): void {
 		const executeScript = async () => {
 			try {
 				const raw = await executor.execute(id, { ...input, code }, job.controller.signal, progress.update, context);
+				if (recovery?.problem) {
+					raw.isError = true;
+					raw.content = [{ type: "text", text: `Recovery paused. No writes were repeated. ${recovery.problem}` }];
+				} else if (recovery) {
+					raw.content.unshift({ type: "text", text: "Resumed from confirmed file operations. No writes were repeated." });
+				}
 				const finalized = await finalizeScriptResult(raw, input.code, job.receipt, ctx);
 				job.finalResult = finalized;
 				job.state = job.cancelRequested ? "cancelled" : finalized.isError ? "failed" : "completed";
@@ -512,6 +570,7 @@ export default function codemode(pi: ExtensionAPI): void {
 				};
 			} finally {
 				job.settled = true;
+				if (job.state !== "completed" || job.collected) job.checkpoint?.discard();
 				progress.stop();
 				runningJobs.delete(job);
 				if (job.collected) {
@@ -565,6 +624,7 @@ export default function codemode(pi: ExtensionAPI): void {
 			return changed ? aborted : finishForeground(aborted);
 		} catch (error) {
 			job.collected = true;
+			job.checkpoint?.discard();
 			job.pendingStoreEntries.length = 0;
 			throw error;
 		} finally {
@@ -583,6 +643,10 @@ export default function codemode(pi: ExtensionAPI): void {
 					const result = handler(...args);
 					const written = (args[0] as { systemPromptOptions?: { sections?: Record<string, string> } } | undefined)?.systemPromptOptions?.sections?.codemode;
 					recordWrittenSectionTools(pi, mode.mode, sectionWrittenTools, written);
+					if (interrupted.size && written) {
+						const sections = (args[0] as { systemPromptOptions: { sections: Record<string, string> } }).systemPromptOptions.sections;
+						sections.codemode += `\nInterrupted file script job_id(s): ${[...interrupted.keys()].join(", ")}. When continuing this task, wait by job_id to replay confirmed results and finish read-only verification. Cancel to discard. Never blindly repeat writes.`;
+					}
 					return result;
 				});
 			}
