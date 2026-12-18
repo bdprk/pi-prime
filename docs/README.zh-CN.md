@@ -56,7 +56,7 @@ pi install npm:pi-prime
 ## 核心特性
 
 <details>
-<summary><strong>持久化 Rust 终端与高速文件系统</strong> — 跨 <code>/reload</code> 不掉线，v0.1.20 实测列目录比 Codex CLI 快达 91.5×</summary>
+<summary><strong>持久化 Rust 终端与高速文件系统</strong> — <code>/reload</code> 后会话保留。Windows 预热后列出 VS Code 的 <code>src</code> 全部文件，速度是 Codex CLI 的 96.3 倍。</summary>
 
 **持久化 Rust 终端**让 PTY / ConPTY 会话在 `/reload` 后继续运行，用 `/terminal` 就能接回。`exec_command` 返回 `session_id` 后，用 `terminal_io` 读取新增输出。启动时设了 `tty=true`，还可以向程序发送输入。
 
@@ -80,11 +80,11 @@ pi install npm:pi-prime
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-zh-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-zh-light.png">
-    <img alt="高速文件系统对比图：在 microsoft/vscode 仓库（22401 个文件）的 5 次热运行中位耗时对比。Windows 列出全部文件 66.98 ms 对比 Codex CLI 6126.02 ms（91.5×）；Windows 精准搜索 17.47 ms 对比 Codex CLI 759.09 ms（43.5×）；macOS 递归 grep 267.30 ms 对比 Codex CLI 3572.14 ms（13.4×）；Linux 精准搜索 7.68 ms 对比 Claude Code 102.33 ms（13.3×）。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-zh-light.png">
+    <img alt="pi-prime 0.1.37 在 VS Code 仓库（21724 个跟踪文件）的 5 次热运行中位耗时。Windows 列出 src 全部文件耗时 49.48 ms，Codex CLI 为 4767.05 ms（96.3×）。Windows 定向搜索耗时 10.64 ms，Codex CLI 为 560.44 ms（52.7×）。macOS 递归 grep耗时 261.25 ms，Codex CLI 为 3899.68 ms（14.9×）。Linux 定向搜索耗时 10.32 ms，Claude Code 为 96.80 ms（9.4×）。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-zh-light.png">
   </picture>
 </p>
 
-[查看近期实测、校验方法和 v0.1.20 历史对比 →](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.zh-CN.md)
+[查看 pi-prime 0.1.37 的 21 项 CLI 实测与 26 项原生 Shell 对照 →](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.zh-CN.md)
 
 </details>
 
@@ -101,7 +101,7 @@ pi install npm:pi-prime
   </picture>
 </p>
 
-- **测试、轮询与进度条去噪** — 自动折叠重复的测试通过记录和轮询输出。[v0.1.20 公开实测](https://github.com/l1ngzi/pi-prime/actions/runs/48348955690)中，5000 次进度条刷新只向模型回传 **75 B**（Claude Code 2235–2263 B，Codex CLI 10213 B）。
+- **测试、轮询与进度条去噪** — 自动折叠重复的测试通过记录和轮询输出。[0.1.37 公开实测](https://github.com/l1ngzi/pi-prime/actions/runs/50299895906)中，进度条刷新 5000 次，三个平台上回传给模型的结果均为 **75 B**。Claude Code 为 2235–2263 B，Codex CLI 为 10213 B。
 - **报错自带源码**：构建、类型检查或测试失败时直接附带出错位置附近的真实源码，省掉一轮读文件。
 
 </details>

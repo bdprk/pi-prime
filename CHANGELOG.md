@@ -8,6 +8,7 @@
 - Restore the compact pi-prime startup label. Render multiline Code Mode read batches as expandable text and fold completed scripts with their results.
 - Preserve PowerShell search line numbers and line endings, match macOS disk usage formatting, and use SIMD Base64 on supported CPUs while retaining Rust 1.92 source builds.
 - Validate tool IDs, completed execution, and workload output in the cross-harness benchmark. Retain raw measurements and exclude invalid groups from medians and speedups.
+- Refresh the [filesystem benchmarks](https://github.com/l1ngzi/pi-prime/blob/v0.1.37/docs/filesystem-benchmark.md) with 21 CLI workloads and 26 shell comparisons on the same VS Code revision.
 
 ## [0.1.36] - 2026-12-18
 
