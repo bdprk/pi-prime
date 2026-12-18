@@ -161,7 +161,9 @@ test("session scripts are removed on unpolled exit, close, and bridge cleanup wh
 
 test("exec_command resolves file-tool workdir spellings in the launched shell", async t => {
   const run = terminalTools(t);
-  const paths = [["@.", cwd], ["~/.", homedir()]];
+  await mkdir(join(cwd, "@scope"));
+  await mkdir(join(cwd, "scope"));
+  const paths = [[".", cwd], ["@scope", join(cwd, "@scope")], ["~/.", homedir()]];
   if (windows && /^[a-z]:/i.test(cwd)) {
     const drivePath = "/" + cwd[0] + cwd.slice(2).replaceAll("\\", "/");
     paths.push([drivePath, cwd], ["/mnt" + drivePath, cwd]);

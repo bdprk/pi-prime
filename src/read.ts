@@ -101,6 +101,8 @@ function assertPositiveInt(value: number | undefined, name: string): void {
 }
 
 async function readInputPath(input: string, cwd: string, forEdit: boolean, reserve: (path: string) => Promise<void>): Promise<string> {
+	// Pi 1.10 strips a leading @. Make the relative path explicit, including on alias fallback.
+	if (input.startsWith("@")) input = "./" + input;
 	if (!forEdit && !/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/.test(input)) return input;
 	// Wait for a pending creation before deciding whether Pi may try a pasted alias.
 	const exact = resolveFilePath(input, cwd);

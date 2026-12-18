@@ -546,7 +546,6 @@ export default function edit(pi: ExtensionAPI, history?: () => EditHistory): voi
 			}
 			const local = relative(ctx.cwd, absolute);
 			if (isAbsolute(local) || local === ".." || local.startsWith("../") || local.startsWith("..\\")) path = absolute;
-			else path = path.replace(/^@/, "");
 			return mutateFile(absolute, async () => {
 				signal?.throwIfAborted();
 				const { handle, stats, fileKey } = await openRegularForRead(absolute, "edit");

@@ -194,7 +194,7 @@ test("read pagination preserves notice-like source lines and supports early wind
 test("long lines give a shell-independent paging hint", async t => {
 	const cwd = await mkdtemp(join(tmpdir(), "pi-prime-read-"));
 	t.after(() => rm(cwd, { recursive: true, force: true }));
-	await writeFile(join(cwd, "长行.txt"), "first\n" + "😀中a".repeat(18_000) + "\nlast");
+	await writeFile(join(cwd, "@长行.txt"), "first\n" + "😀中a".repeat(18_000) + "\nlast");
 	const result = await execute({ path: "@长行.txt", offset: 2, limit: 1 }, { cwd } as ExtensionToolContext);
 	assert.match(result.structuredContent as string, /Line 2.*limit.*exec_command.*range/);
 	assert.doesNotMatch(result.structuredContent as string, /node -e|sed -n/);

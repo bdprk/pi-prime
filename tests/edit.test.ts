@@ -23,7 +23,7 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, content: str
 	const ctx = { cwd } as ExtensionToolContext;
 	return {
 		path, ctx,
-		run: (edits: Edit[], signal?: AbortSignal) => tool.execute("edit-test", { path: "@sample.txt", edits }, signal, undefined, ctx),
+		run: (edits: Edit[], signal?: AbortSignal) => tool.execute("edit-test", { path: "sample.txt", edits }, signal, undefined, ctx),
 		read: () => readFile(path, "utf8"),
 	};
 }
@@ -522,6 +522,37 @@ test("atLine is optional and validated by both the schema and direct execution",
 	assert.equal(await f.read(), "line");
 });
 
+test("leading @ is literal for read, forEdit, edit and write, including missing paths", async t => {
+	const { ctx } = await fixture(t, "plain");
+	const tools = new Map<string, ToolDefinition>();
+	const api = { getSettings: () => ({}), registerTool(definition: ToolDefinition) { tools.set(definition.name, definition); } } as ExtensionAPI;
+	read(api);
+	write(api);
+	edit(api);
+	const run = (name: string, path: string, args = {}) =>
+		tools.get(name)!.execute(name, { path, ...args }, undefined, undefined, ctx);
+
+	await assert.rejects(run("read", "@sample.txt"), /ENOENT/);
+	await assert.rejects(run("edit", "@sample.txt", { edits: [{ oldText: "plain", newText: "oops" }] }), /ENOENT/);
+	await run("write", "@sample.txt", { content: "new" });
+	assert.equal(await readFile(join(ctx.cwd, "sample.txt"), "utf8"), "plain");
+	assert.equal(await readFile(join(ctx.cwd, "@sample.txt"), "utf8"), "new");
+
+	const path = "@types/global.d.ts";
+	await mkdir(join(ctx.cwd, "types"));
+	await mkdir(join(ctx.cwd, "@types"));
+	await writeFile(join(ctx.cwd, "types/global.d.ts"), "plain");
+	await writeFile(join(ctx.cwd, path), "literal");
+	assert.equal((await run("read", path)).structuredContent, "literal");
+	const block = (await run("read", path, { forEdit: true })).structuredContent;
+	assert.deepEqual(block, { atLine: 1, oldText: "literal" });
+	await run("edit", path, { edits: [{ atLine: 1, oldText: "literal", newText: "edited" }] });
+	assert.equal(await readFile(join(ctx.cwd, path), "utf8"), "edited");
+	await run("write", path, { content: "replaced" });
+	assert.equal(await readFile(join(ctx.cwd, path), "utf8"), "replaced");
+	assert.equal(await readFile(join(ctx.cwd, "types/global.d.ts"), "utf8"), "plain");
+});
+
 test("read, edit and write distinguish literal Unicode spaces from ASCII filenames", async t => {
 	const { ctx } = await fixture(t, "");
 	const tools = new Map<string, ToolDefinition>();
@@ -536,7 +567,7 @@ test("read, edit and write distinguish literal Unicode spaces from ASCII filenam
 		const path = "报告" + space + "备份.txt";
 		const literal = join(ctx.cwd, path);
 		await writeFile(literal, "literal");
-		assert.equal((await run("read", "@" + path)).structuredContent, "literal");
+		assert.equal((await run("read", path)).structuredContent, "literal");
 		await tool.execute("edit", { path, edits: [{ oldText: "literal", newText: "edited" }] }, undefined, undefined, ctx);
 		assert.equal(await readFile(literal, "utf8"), "edited");
 		await run("write", path, { content: "replaced" });

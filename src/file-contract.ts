@@ -5,10 +5,10 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 
-/** Paths accepted by Pi file tools, including @paths and Windows shell drive paths. */
+/** Paths accepted by Pi file tools, including literal @ names and Windows shell drive paths. */
 export function resolveFilePath(input: string, cwd: string): string {
 	// Unicode spaces are valid filename characters. Only reads may try a pasted alias.
-	let path = input.replace(/^@/, "");
+	let path = input;
 	if (process.platform === "win32" && !path.includes("\\")) {
 		path = path.replace(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/|$)/i, "$1:/");
 	}
