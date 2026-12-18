@@ -14,7 +14,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import betterTerminal from "../src/terminal/index.ts";
 import { OutputBuffer, utf8FloorBoundary } from "../src/terminal/output.ts";
 import { resolveBinaryPath, shellPath, TerminalRuntime, type TerminalOutput } from "../src/terminal/runtime.ts";
-import { createTerminalWorkspace, delay, node, quote, shell, windows } from "./terminal-helpers.ts";
+import { collectSuccessfulOutput, createTerminalWorkspace, delay, node, quote, shell, windows } from "./terminal-helpers.ts";
 
 const { cwd, start, terminalTools } = await createTerminalWorkspace();
 
@@ -481,15 +481,20 @@ test("Windows pipe and TTY sessions stay UTF-8 even when the parent host console
   }
 });
 
-test("Windows Python TTY accepts non-BMP input with the terminal's default basic REPL", { skip: !windows || spawnSync("python", ["--version"]).status !== 0 }, async t => {
+test("Windows Python TTY accepts non-BMP input with the terminal's default basic REPL", {
+  skip: !windows || spawnSync("python", ["--version"]).status !== 0, timeout: 30_000,
+}, async t => {
   const runtime = new TerminalRuntime();
   t.after(() => runtime.dispose());
   const begin = await runtime.exec({ cwd, cmd: "python -q", tty: true });
   assert.ok(begin.session_id);
-  const result = await runtime.write({ session_id: begin.session_id, chars: 's="a😀b𠀀c"; print("COUNT",len(s),[hex(ord(c)) for c in s])\n' });
-  assert.match(result.output, /COUNT 5/);
-  assert.match(result.output, /0x1f600.*0x20000/);
-  await runtime.close(begin.session_id);
+  const initial = await runtime.write({
+    session_id: begin.session_id, yield_time_ms: 0,
+    chars: 's="a😀b𠀀c"; print("COUNT",len(s),[hex(ord(c)) for c in s]); exit()\n',
+  });
+  const output = await collectSuccessfulOutput(runtime, initial);
+  assert.match(output, /COUNT 5/);
+  assert.match(output, /0x1f600.*0x20000/);
 });
 
 test("PowerShell failures report the shell's output and exit status without re-execution", { skip: !windows }, async () => {

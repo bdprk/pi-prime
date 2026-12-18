@@ -21,6 +21,18 @@ export const alive = (pid: number) => {
 };
 export const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
+// A yield can contain just the input echo, or no output while the process
+// starts. Drain the same session without resending input or losing early bytes.
+export async function collectSuccessfulOutput(runtime: TerminalRuntime, result: TerminalOutput) {
+  let text = result.output;
+  while (result.session_id !== undefined) {
+    result = await runtime.write({ session_id: result.session_id });
+    text += result.output;
+  }
+  assert.equal(result.exit_code, 0, text);
+  return text;
+}
+
 export async function createTerminalWorkspace() {
   const cwd = realpathSync.native(await mkdtemp(join(tmpdir(), "pi-prime-terminal-中文 O'Brien-")));
   // Windows can report process exit before the shell's cwd lock is released.

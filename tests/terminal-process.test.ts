@@ -8,7 +8,7 @@ import { test } from "node:test";
 import ssh2 from "ssh2";
 import { isTerminalOutput } from "../src/codemode/render.ts";
 import { TerminalRuntime, type TerminalOutput } from "../src/terminal/runtime.ts";
-import { alive, createTerminalWorkspace, delay, node, quote, windows } from "./terminal-helpers.ts";
+import { alive, collectSuccessfulOutput, createTerminalWorkspace, delay, node, quote, windows } from "./terminal-helpers.ts";
 
 const { Server } = ssh2;
 const { cwd, start } = await createTerminalWorkspace();
@@ -101,10 +101,10 @@ test("Windows normal exit preserves descendants; explicit close owns the full tr
   }
 });
 
-test("Windows non-TTY job denies CREATE_BREAKAWAY_FROM_JOB while live", { skip: !windows }, async () => {
+test("Windows non-TTY job denies CREATE_BREAKAWAY_FROM_JOB while live", { skip: !windows, timeout: 30_000 }, async t => {
   const runtime = new TerminalRuntime();
-  try {
-    const cmd = `
+  t.after(() => runtime.dispose());
+  const cmd = `
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -129,13 +129,10 @@ public static class BreakawayProbe {
 "@
 [BreakawayProbe]::TryBreakaway()
 `;
-    const output = await runtime.exec({ cwd, cmd, tty: false, yield_time_ms: 15_000 });
-    assert.equal(output.exit_code, 0, output.output);
-    // ERROR_ACCESS_DENIED (5): kernel refuses CREATE_BREAKAWAY_FROM_JOB because JOB_OBJECT_LIMIT_BREAKAWAY_OK is not set while live.
-    assert.equal(output.output.trim(), "5", `expected ERROR_ACCESS_DENIED (5), got: ${output.output}`);
-  } finally {
-    await runtime.dispose();
-  }
+  const initial = await runtime.exec({ cwd, cmd, tty: false, yield_time_ms: 0 });
+  const output = await collectSuccessfulOutput(runtime, initial);
+  // ERROR_ACCESS_DENIED (5): kernel refuses CREATE_BREAKAWAY_FROM_JOB because JOB_OBJECT_LIMIT_BREAKAWAY_OK is not set while live.
+  assert.equal(output.trim(), "5", `expected ERROR_ACCESS_DENIED (5), got: ${output}`);
 });
 
 test("Linux Ctrl+C, close and shutdown stop the live process group (pipe and TTY)", { skip: process.platform !== "linux" }, async () => {
