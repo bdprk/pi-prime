@@ -13,7 +13,7 @@ import codemode from "../src/codemode.ts";
 import { discoveryContext } from "../src/codemode/jobs.ts";
 import terminal from "../src/terminal/index.ts";
 import { archiveText } from "../src/artifacts.ts";
-import { compactArgumentError, toolErrorHint } from "../src/tool-diagnostics.ts";
+import { compactArgumentError, scriptDiagnostic, toolErrorHint } from "../src/tool-diagnostics.ts";
 
 initTheme("dark", false);
 
@@ -456,6 +456,72 @@ test("script diagnostics map syntax and runtime failures to the user's source, i
     if (code.startsWith('text("before')) assert.ok(text.includes("before failure"));
   }
   await assert.rejects(builtin.execute("misplaced-options", { code: 'text("ok");\n// @options: {"timeout_ms":5000}\nreturn 1;' }, undefined, undefined, undefined as never), /found one on line 2/);
+});
+
+test("codemode gives one V8 syntax diagnostic in the original async body", async () => {
+  const badCall = "await Promise.all([1, 2].map(String)";
+  const code = ['// @options: {"yield_time_ms":5000}', 'text("must not execute");', badCall, ""].join("\r\n");
+  const result = await builtin.execute("missing-paren", { code }, undefined, undefined, undefined as never);
+  assert.equal(result.isError, true);
+  const text = result.content.filter(c => c.type === "text").map(c => c.text).join("\n");
+  assert.match(text, /SyntaxError: missing \) after argument list/);
+  assert.equal(text.match(/SyntaxError:/g)?.length, 1);
+  assert.ok(text.includes(`at codemode.js:3:${badCall.length}\n`), text);
+  assert.ok(text.includes(`Source (3:${badCall.length}):`), text);
+  assert.ok(text.includes(`> 3 | ${badCall}\n${" ".repeat(6 + badCall.length - 1)}^`), text);
+  assert.match(text, /No tool calls were made/);
+  assert.doesNotMatch(text, /Unexpected token|@options|node:vm|^must not execute$/m);
+});
+
+test("codemode syntax errors point inside the user's script at EOF and on long lines", async () => {
+  const literal = 'const label = "中文😀"; const code = `first line';
+  const long = `const x = "${"中".repeat(1200)}"; const y = ;`;
+  for (const [code, line, column, fragment] of [
+    ["// @options: {}\n" + literal + "\nsecond\nthird\n", 2, literal.indexOf("`") + 1, literal],
+    ["return (1 + 2\n\n", 1, "return (1 + 2".length + 1, "return (1 + 2"],
+    [long, 1, long.length, "const y = ;"],
+  ] as const) {
+    const result = await builtin.execute("syntax-location", { code }, undefined, undefined, undefined as never);
+    assert.equal(result.isError, true);
+    const text = result.content.filter(c => c.type === "text").map(c => c.text).join("\n");
+    assert.ok(text.includes(`Source (${line}:${column}):`), text);
+    assert.ok(text.includes(fragment), text);
+    assert.doesNotMatch(text, /Unexpected token '[})]'|node:vm|@options/);
+    if (code.includes(literal)) {
+      assert.match(text, /SyntaxError: Unterminated template literal/);
+      const prefix = `> 2 | ${literal.slice(0, column - 1)}`;
+      assert.ok(text.includes(`${literal}\n${" ".repeat(visibleWidth(prefix))}^`), text);
+    }
+  }
+});
+
+test("a bad regex literal without a QuickJS frame gets a bounded V8 diagnostic", async () => {
+  const code = `const bad = /${"x".repeat(3000)}(/;`;
+  const result = await builtin.execute("bad-regex", { code }, undefined, undefined, undefined as never);
+  assert.equal(result.isError, true);
+  const text = result.content.filter(c => c.type === "text").map(c => c.text).join("\n");
+  assert.match(text, /SyntaxError: Invalid regular expression: .*Unterminated group/);
+  assert.match(text, /Source \(1:13\):/);
+  assert.ok(text.length < 1000, text);
+});
+
+test("runtime SyntaxErrors and QuickJS-only failures retain their original diagnostics", async () => {
+  for (const [code, pattern] of [
+    ['throw new SyntaxError("raised at runtime");', /SyntaxError: raised at runtime/],
+    ['return JSON.parse("x");', /at parse \(native\)/],
+    ['return new RegExp("(");', /at RegExp \(native\)/],
+  ] as const) {
+    const result = await builtin.execute("runtime-syntax", { code }, undefined, undefined, undefined as never);
+    assert.equal(result.isError, true);
+    const text = result.content.filter(c => c.type === "text").map(c => c.text).join("\n");
+    assert.match(text, pattern);
+    assert.match(text, /Source \(1:\d+\)/);
+  }
+  const quick = "Script error:\nSyntaxError: engine-specific syntax\n    at codemode.js:2:1\n\nNo tool calls were made.";
+  const text = scriptDiagnostic("return await Promise.resolve(1);", quick);
+  assert.ok(text.startsWith(quick.replace("2:1", "1:1")), text);
+  const unlocated = "Script error:\nSyntaxError: custom message\n\nNo tool calls were made.";
+  assert.equal(scriptDiagnostic("return 1;", unlocated), unlocated);
 });
 
 test("argument errors keep the failed field and missing-tool hints identify a usable route", () => {
