@@ -32,9 +32,9 @@ const original = builtin;
 codemode(pi as ExtensionAPI);
 const tool = { ...builtin, ...resolveRenderers("codemode", () => builtin) };
 
-function render(content: AgentToolResult<unknown>["content"], calls: unknown[], expanded = false, isError = false) {
+function render(content: AgentToolResult<unknown>["content"], calls: unknown[], expanded = false, isError = false, code = "") {
   const ui = { requestRender() {} } as ConstructorParameters<typeof ToolExecutionComponent>[5];
-  const view = new ToolExecutionComponent("codemode", "test", { code: "" }, undefined, tool, ui, process.cwd());
+  const view = new ToolExecutionComponent("codemode", "test", { code }, undefined, tool, ui, process.cwd());
   view.updateResult({ content: [{ type: "text", text: "Script completed\nWall time 1.2 seconds\nOutput:\n" }, ...content], details: { calls }, isError, durationMs: 1200 });
   view.setExpanded(expanded);
   return view;
@@ -118,21 +118,31 @@ test("Code Mode shows batched reads as text, preserving the model result and lit
   const values = ["\tsecond();\r\n\t\treturn '\\n';\r\n", "one\n\x1b[12Xtwo\nthree\n"];
   const content = [{ type: "text" as const, text: JSON.stringify(values) }];
   const original = structuredClone({ content, calls });
-  const view = render(content, calls);
+  const code = 'return Promise.all([tools.read({path:"src/one.ts"}),tools.read({path:"src/二.ts"})])';
+  const view = render(content, calls, false, false, code);
   const summary = plain(view);
   assert.match(summary, /✓ read src\/one\.ts:490-574 7ms/);
   assert.match(summary, /✓ read src\/二\.ts:1-45 · for edit/);
   assert.match(summary, /2 text blocks · 5 lines · ctrl\+o to expand/);
-  assert.doesNotMatch(summary, /second|\\r|\\t|"path"/);
+  assert.doesNotMatch(summary, /second|\\r|\\t|"path"|Promise\.all/);
   view.setExpanded(true);
   const expanded = plain(view);
+  assert.match(expanded, /return Promise\.all/);
   assert.ok(expanded.includes("[0]  2 lines\n   second();\n      return '\\n';\n\n[1]  3 lines\none\ntwo\nthree"), expanded);
   assert.doesNotMatch(expanded, /\\r\\n|\\t|12X/);
   for (const width of [20, 40, 120]) for (const line of view.render(width)) assert.ok(visibleWidth(line) <= width);
   view.setExpanded(false);
   assert.equal(plain(view), summary);
   assert.deepEqual({ content, calls }, original);
-  assert.match(plain(render(content, calls, false, true)), /second\(\)/);
+  const error = plain(render(content, calls, false, true, code));
+  assert.match(error, /second\(\)/);
+  assert.match(error, /return Promise\.all/);
+  view.updateResult({ content, details: { calls }, isError: false }, true);
+  assert.match(plain(view), /return Promise\.all/);
+  const withWrite = [...calls, { name: "edit", args: "{}", status: "ok" }];
+  assert.match(plain(render(content, withWrite, false, false, code)), /return Promise\.all/);
+  const mixed = [...calls, { name: "exec_command", args: '{"cmd":"rg -l pattern"}', status: "ok" }];
+  assert.doesNotMatch(plain(render(content, mixed, false, false, code)), /return Promise\.all/);
 });
 
 test("Code Mode mixes source and terminal results without mislabeling plain data", () => {

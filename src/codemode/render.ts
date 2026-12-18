@@ -92,7 +92,7 @@ function rejection(reason: unknown): string | undefined {
 }
 
 // A script can reorder or transform results. Label array items by index, never by presumed file.
-function resultBlocks(value: unknown, theme: Theme, expandHint?: string): string | undefined {
+function resultBlocks(value: unknown, theme: Theme, expandHint?: () => string): string | undefined {
 	if (isTerminalOutput(value)) return terminalBlock(value, theme);
 	let entries: ReadonlyArray<readonly [string | undefined, unknown]> = [];
 	if (Array.isArray(value)) {
@@ -129,12 +129,12 @@ function resultBlocks(value: unknown, theme: Theme, expandHint?: string): string
 		else return undefined;
 	}
 	if (expandHint && multiline > 1 && multiline === entries.length) {
-		return `${multiline} text blocks · ${textLines} lines · ${expandHint}`;
+		return `${multiline} text blocks · ${textLines} lines · ${expandHint()}`;
 	}
 	return blocks.join("\n\n");
 }
 
-function formatJson(text: string, theme: Theme, expandHint?: string): string {
+function formatJson(text: string, theme: Theme, expandHint?: () => string): string {
 	const json = text.trim();
 	if (!json.startsWith("{") && !json.startsWith("[")) return text;
 	try {
@@ -143,7 +143,7 @@ function formatJson(text: string, theme: Theme, expandHint?: string): string {
 	} catch { return text; }
 }
 
-export function formatOutput(text: string, theme: Theme, expandHint?: string): string {
+export function formatOutput(text: string, theme: Theme, expandHint?: () => string): string {
 	// Pi joins adjacent text() results and labels them. Keep those boundaries in the preview.
 	return text.split(/(?=^(?:==> text \d+\/\d+ <==|<console_output>|Script error:)\r?$)/m).map(section => {
 		const heading = /^==> text \d+\/\d+ <==\r?\n/.exec(section)?.[0] ?? "";

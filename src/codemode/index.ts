@@ -4,6 +4,7 @@ import {
 	type AgentToolResult, type AgentToolUpdateCallback, type CodemodeToolDetails,
 	type ExtensionAPI, type ExtensionContext, type ExtensionToolContext, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { Container, Text, type Component } from "@earendil-works/pi-tui";
 import { closestToolNames, compactArgumentError, scriptDiagnostic, toolErrorHint } from "../tool-diagnostics.ts";
 import { signatureLookup } from "../tool-discovery.ts";
 import { configureToolMode, defaultToolOptions } from "../tool-mode.ts";
@@ -678,19 +679,42 @@ export default function codemode(pi: ExtensionAPI): void {
 			});
 		},
 	});
+	// Pi renders the script before the result. Only the latter knows whether
+	// a successful batch can be summarized. Keep Pi's own script for expansion.
+	const scripts = new WeakMap<object, { box: Container; full: Component }>();
 	pi.registerToolRenderer((name, next) => {
 		const renderers = next();
+		const renderCall = renderers?.renderCall;
 		const renderResult = renderers?.renderResult;
-		if (name !== "codemode" || !renderResult) return renderers;
+		if (name !== "codemode" || !renderCall || !renderResult) return renderers;
 		return {
 			...renderers,
+			renderCall(args, theme, context) {
+				const previous = scripts.get(context.state);
+				scripts.delete(context.state);
+				const full = renderCall(args, theme, previous && context.lastComponent === previous.box
+					? { ...context, lastComponent: previous.full } : context);
+				if (context.expanded || context.isPartial || context.isError) return full;
+				const box = new Container();
+				box.addChild(full);
+				scripts.set(context.state, { box, full });
+				return box;
+			},
 			renderResult(result, options, theme, context) {
 				const details = result.details as CodemodeToolDetails | undefined;
 				const calls = details?.calls?.map(call => formatNestedCall(call, theme));
-				const expandHint = !options.expanded && !options.isPartial && !context.isError &&
-					calls?.some(call => call.name === "read") && calls.every(call => call.status === "ok") &&
-					context.keyText("app.tools.expand")
-					? context.keyHint("app.tools.expand", "to expand") : undefined;
+				const batch = !options.expanded && !options.isPartial && !context.isError &&
+					details?.calls?.some(call => call.name === "read") && details.calls.every(call =>
+						call.status === "ok" && (call.name === "read" || call.name === "exec_command")) &&
+					context.keyText("app.tools.expand");
+				const expandHint = batch ? () => {
+					const script = scripts.get(context.state);
+					if (script) {
+						script.box.clear();
+						script.box.addChild(new Text(theme.fg("toolTitle", theme.bold("codemode")), 0, 0));
+					}
+					return context.keyHint("app.tools.expand", "to expand");
+				} : undefined;
 				const content = options.isPartial ? result.content : result.content.map(item => {
 					if (item.type !== "text") return item;
 					return { ...item, text: formatOutput(item.text, theme, expandHint) };
