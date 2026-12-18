@@ -28,6 +28,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
+          check-latest: true
 
       - name: Ensure ripgrep is available (Linux)
         if: runner.os == 'Linux'
@@ -411,14 +412,14 @@ jobs:
             if (process.env.GITHUB_STEP_SUMMARY) {
               const shellName = isWin ? "pwsh" : "bash";
               const rows = shellResults
-                .map(r => `| ${r.label} | ${r.baseline_ms} ms | **${r.prime_ms} ms** | **${r.speedup}×** | ${r.parity ? "✅" : "⚠️"} (${r.prime_lines} lines) |`)
+                .map(r => `| ${r.label.replaceAll("|", "\\|")} | ${r.baseline_ms} ms | **${r.prime_ms} ms** | **${r.speedup}×** | ${r.parity ? "✅" : "⚠️"} (${r.prime_lines} lines) |`)
                 .join("\n");
               const md = [
                 `## pi-prime@${report.env.pi_prime} — ${report.env.runner} (\`${report.env.platform}\`, ${report.env.cpus} vCPU)`,
                 `Corpus: \`${report.env.corpus}\` · Node \`${report.env.node}\``,
                 "",
                 `### Transparent Shell Fast-Path (median of 5 runs, same shell commands)`,
-                `| Workload | Baseline (${shellName}) | pi-prime | Speedup | Parity |`,
+                `| Workload | Baseline (${shellName}) | pi-prime | Speedup | Exit code and line count |`,
                 `|---|---:|---:|---:|:---:|`,
                 rows,
                 "",

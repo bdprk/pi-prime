@@ -38,6 +38,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
+          check-latest: true
 
       - name: Ensure ripgrep is available (Linux)
         if: runner.os == 'Linux'
@@ -757,7 +758,7 @@ jobs:
             const fmt = (v) => (v == null ? "—" : `${v} ms`);
             const fmtX = (v) => (v == null ? "—" : `**${v}×**`);
             const mdRows = rows.map(r =>
-              `| ${r.label} | **${fmt(r.pi_prime_ms)}** | ${fmt(r.codex_ms)} (${fmtX(r.vs_codex)}) | ${fmt(r.claude_bash_ms)} (${fmtX(r.vs_claude_bash)}) | ${fmt(r.claude_native_ms)} (${fmtX(r.vs_claude_native)}) |`
+              `| ${r.label.replaceAll("|", "\\|")} | **${fmt(r.pi_prime_ms)}** | ${fmt(r.codex_ms)} (${fmtX(r.vs_codex)}) | ${fmt(r.claude_bash_ms)} (${fmtX(r.vs_claude_bash)}) | ${fmt(r.claude_native_ms)} (${fmtX(r.vs_claude_native)}) |`
             ).join("\n");
 
             const pPi = progressNoise.pi_prime;
