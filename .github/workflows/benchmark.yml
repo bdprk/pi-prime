@@ -123,9 +123,15 @@ jobs:
           function compareText(shell, prime) {
             if (shell === prime) return "Identical";
             const normalize = s => s.replaceAll("\r\n", "\n").replace(/\n$/, "");
-            const a = normalize(shell);
-            const b = normalize(prime);
+            let a = normalize(shell);
+            let b = normalize(prime);
             if (a === b) return "Line endings";
+            // pwsh colors table headers and matches when NO_COLOR is unset.
+            // Ignore only SGR styles here, never cursor controls or whitespace.
+            const plain = s => s.replace(/\x1b\[[0-9;]*m/g, "");
+            a = plain(a);
+            b = plain(b);
+            if (a === b) return "ANSI styling";
             // Keep duplicates and whitespace. Even one changed line number matters.
             const sorted = s => s.split("\n").sort().join("\n");
             return sorted(a) === sorted(b) ? "Line order" : "Different lines";
@@ -437,7 +443,7 @@ jobs:
                 `|---|---:|---:|---:|:---:|---|`,
                 rows,
                 "",
-                "Line order compares all lines after normalizing line endings. An unordered listing can return different files when limited to the first 20.",
+                "Line order compares all lines after normalizing line endings and ANSI styles. An unordered listing can return different files when limited to the first 20.",
                 "",
                 `### Runtime Overhead & Guardrails`,
                 `- **Direct-Exec (\`git rev-parse --short HEAD\`, median of ${N_DIRECT})**: ${viaShellMed.toFixed(2)} ms (${shellName}) → **${directMed.toFixed(2)} ms** (**${report.direct_exec.speedup}×**)`,
