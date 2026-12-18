@@ -1,6 +1,10 @@
 # Changelog
 
-## [0.1.35] - 2026-12-18
+## [0.1.36] - 2026-12-18
+
+- Publish the verified ESM tarball from a local path. Run npm's publish dry run before creating the GitHub release. This is the first npm release containing the changes in 0.1.35.
+
+## [0.1.35] - 2026-12-18 (GitHub only)
 
 - Treat a leading `@` literally in file tools and terminal working directories. Editing `@types/global.d.ts` can no longer modify `types/global.d.ts` by mistake.
 - Recover interrupted file scripts in saved Pi sessions. Verify written bytes before resuming read-only checks, never repeat writes, and pause on ambiguous file state.
