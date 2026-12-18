@@ -11,12 +11,12 @@ const output = join(root, "dist");
 const work = mkdtempSync(join(tmpdir(), "pi-prime-pack-"));
 const stage = join(work, "package");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const entry = "src/terminal/extension.js";
+// Pi displays the package name alone for a root index entry.
+const entry = "index.js";
 const npm = (...args) => execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd: work, encoding: "utf8" });
 
 try {
 	// Keep the checkout on TypeScript, even during a concurrent pack or failed build.
-	// The terminal resolves its installer and helper relative to import.meta.url.
 	const { metafile } = await build({
 		absWorkingDir: root,
 		stdin: {
@@ -53,9 +53,13 @@ try {
 		cpSync(join(root, name), join(stage, name), { recursive: true, filter: path => !name.endsWith("/src") || path.endsWith(".rs") || statSync(path).isDirectory() });
 	}
 	mkdirSync(output, { recursive: true });
-	const [pkg] = JSON.parse(npm("pack", stage, "--ignore-scripts", "--json", "--pack-destination", output));
+	// npm 11 returns an array, npm 12 keys the results by package name.
+	const packed = Object.values(JSON.parse(npm("pack", stage, "--ignore-scripts", "--json", "--pack-destination", output)));
+	assert.equal(packed.length, 1);
+	const [pkg] = packed;
+	assert.equal(pkg.id, `${manifest.name}@${manifest.version}`);
 	const files = pkg.files.map(item => item.path);
-	assert.deepEqual(files.filter(f => /\.[cm]?[jt]s$/.test(f)).sort(), ["scripts/install-native.mjs", entry]);
+	assert.deepEqual(files.filter(f => /\.[cm]?[jt]s$/.test(f)).sort(), [entry, "scripts/install-native.mjs"]);
 	for (const path of ["README.md", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.txt", "src/terminal/native/src/main.rs",
 		"src/terminal/native/Cargo.toml", "src/terminal/native/Cargo.lock"]) {
 		assert.ok(files.includes(path), `Missing ${path}`);

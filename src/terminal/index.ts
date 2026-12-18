@@ -3,7 +3,6 @@ import {
   createPowerShellToolDefinition,
   type ExtensionAPI, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { resolveFilePath } from "../file-contract.ts";
 import { addSourceContext, type DiagnosticCommand } from "./diagnostics.ts";
@@ -12,7 +11,7 @@ import { terminalOutputSchema } from "./output.ts";
 import { execRenderers, ioRenderers } from "./render.ts";
 import {
   DEFAULT_IO_WAIT_MS, DEFAULT_OUTPUT_TOKENS, DEFAULT_WAIT_MS, getModelDisplay, MAX_WAIT_MS,
-  resolveBinaryPath, shellPath, TerminalRuntime, type TerminalOutput,
+  NATIVE_INSTALLER, resolveBinaryPath, shellPath, TerminalRuntime, type TerminalOutput,
 } from "./runtime.ts";
 
 const waitTime = (description: string) => Type.Optional(Type.Integer({ minimum: 0, description }));
@@ -93,8 +92,7 @@ export default function betterTerminal(pi: ExtensionAPI): void {
     try { probe(); } catch (error) { problems.push(error instanceof Error ? error.message : String(error)); }
   }
   if (problems.length) {
-    const installer = fileURLToPath(new URL("../../scripts/install-native.mjs", import.meta.url));
-    const message = `[pi-prime] Native terminal skipped. ${problems.join(" ")} Pi's built-in shell tools are available. To install the helper, run node "${installer}".`;
+    const message = `[pi-prime] Native terminal skipped. ${problems.join(" ")} Pi's built-in shell tools are available. To install the helper, run node "${NATIVE_INSTALLER}".`;
     let warned = false;
     pi.on("session_start", (_event, ctx) => {
       if (warned) return;

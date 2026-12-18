@@ -229,6 +229,8 @@ pi -e npm:pi-prime                     # Try once without installing
 pi update --extension npm:pi-prime     # Update the extension
 ```
 
+If npm 12 skips the install script, Pi keeps its built-in shell tools. To enable the native terminal, review and run the `node` command in the `[pi-prime] Native terminal skipped` message, then run `/reload` in Pi. This leaves npm's global script policy unchanged.
+
 The npm package loads one ESM bundle. Source checkouts keep the TypeScript entry point. To test the release package locally, run `npm ci --legacy-peer-deps`, `npm test` and `npm run pack:extension`. The last step installs the tarball from `dist/` in a temporary directory and exercises it through Pi.
 
 </details>

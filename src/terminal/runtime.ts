@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { open, readdir, rm, rmdir, utimes, type FileHandle } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { MAX_OUTPUT_BYTES, OutputBuffer, plainText } from "./output.ts";
@@ -16,9 +16,12 @@ import { abortable } from "../utils.ts";
 
 const WINDOWS = process.platform === "win32";
 const BINARY_NAME = WINDOWS ? "pi-prime-terminal.exe" : "pi-prime-terminal";
-const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
-const DEV_BINARY = join(MODULE_DIR, "native", "target", "release", BINARY_NAME);
-const INSTALLED_BINARY = join(MODULE_DIR, "..", "..", "bin", BINARY_NAME);
+// In source this is src/terminal/runtime.ts. The published ESM bundle is index.js.
+const MODULE_FILE = fileURLToPath(import.meta.url);
+const PACKAGE_ROOT = resolve(dirname(MODULE_FILE), basename(MODULE_FILE) === "index.js" ? "." : "../..");
+const DEV_BINARY = join(PACKAGE_ROOT, "src", "terminal", "native", "target", "release", BINARY_NAME);
+const INSTALLED_BINARY = join(PACKAGE_ROOT, "bin", BINARY_NAME);
+export const NATIVE_INSTALLER = join(PACKAGE_ROOT, "scripts", "install-native.mjs");
 export const DEFAULT_OUTPUT_TOKENS = 8_000;
 
 function isExecutable(path: string): boolean {

@@ -229,6 +229,8 @@ pi -e npm:pi-prime                     # 不安装，单次临时试用
 pi update --extension npm:pi-prime     # 更新扩展
 ```
 
+如果 npm 12 跳过安装脚本，Pi 会继续使用内置 Shell 工具。要启用原生终端，先核对并执行 `[pi-prime] Native terminal skipped` 提示里的 `node` 命令，再回到 Pi 执行 `/reload`。这样无需更改 npm 的全局脚本策略。
+
 npm 包只加载一个 ESM 扩展文件，源码开发仍使用 TypeScript 入口。要在本地验证发布包，依次运行 `npm ci --legacy-peer-deps`、`npm test` 和 `npm run pack:extension`。最后一步会把 `dist/` 下的压缩包安装进临时目录，再用 Pi 实测。
 
 </details>

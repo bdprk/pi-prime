@@ -15,6 +15,12 @@ const { pi } = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf
 const entryFile = join(packageRoot, pi.extensions[0]);
 const testsDir = fileURLToPath(new URL('.', import.meta.url));
 
+test('Pi shows only the package name in the compact startup extension list', async () => {
+  const { InteractiveMode } = await import(pathToFileURL(join(piRoot, 'dist/modes/interactive/interactive-mode.js')));
+  const source = { source: 'npm:pi-prime', scope: 'user', baseDir: packageRoot };
+  assert.equal(InteractiveMode.prototype.getCompactExtensionLabel(entryFile, source), 'pi-prime');
+});
+
 test('fresh Pi sessions use the model-specific tool surface and honor explicit selections', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'pi-prime-fresh-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
