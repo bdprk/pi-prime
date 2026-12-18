@@ -733,6 +733,22 @@ mod tests {
 
     static SEQ: AtomicU64 = AtomicU64::new(1);
 
+    #[test]
+    fn a_stalled_probe_falls_back_without_waiting_for_the_filesystem() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let result = run_bounded_probe(Duration::from_millis(10), move || {
+            let _ = blocked.recv_timeout(Duration::from_secs(5));
+            42
+        });
+        drop(release);
+        assert_eq!(result, None);
+        assert_eq!(run_bounded_probe(Duration::from_secs(5), || 7), Some(7));
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "pi-prime-direct-{tag}-{}-{}",

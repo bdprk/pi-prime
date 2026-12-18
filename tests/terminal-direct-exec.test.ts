@@ -497,7 +497,11 @@ test("Windows direct-exec respects .ps1 shadowing, corrupt PE fallback, --utf8-d
   const cwdOnly = await runtime.exec({ cwd: box, cmd: "cwdonly -v", yield_time_ms: 10_000 });
   assert.notEqual(cwdOnly.exit_code, 0, "bare executable in cwd must not run without ./ or .\\");
 
-  // Explicit relative path `./cwdonly.exe` runs directly and bypasses pwsh.
+  // The first open of a freshly copied PE can exhaust the native probe budget.
+  // Cold execution must work through either path, warm execution must bypass pwsh.
+  const cold = await runtime.exec({ cwd: box, cmd: "./cwdonly.exe -v", yield_time_ms: 10_000 });
+  assert.equal(cold.exit_code, 0, cold.output);
+  assert.equal(cold.output.trim(), process.version);
   const relRun = await runtime.exec({ cwd: box, cmd: `./cwdonly.exe -e ${quote(parentProbeScript())}`, yield_time_ms: 10_000 });
   assert.equal(relRun.exit_code, 0, relRun.output);
   assert.match(relRun.output, /pi-prime-terminal/);
