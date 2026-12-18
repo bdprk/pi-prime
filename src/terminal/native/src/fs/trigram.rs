@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use regex_syntax::hir::{Class, Hir, HirKind};
@@ -50,7 +50,101 @@ fn trigrams(bytes: &[u8]) -> Box<[u32]> {
     grams.into_boxed_slice()
 }
 
+// Preserve source fallback on toolchains predating AtomicUsize::try_update.
+#[allow(deprecated)]
+fn reserve(counter: &AtomicUsize, cost: usize, limit: usize) -> bool {
+    counter
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            used.checked_add(cost).filter(|&next| next <= limit)
+        })
+        .is_ok()
+}
+
+// Five-byte windows can only rule out an exact literal. The real matcher checks
+// all positives. Cap in-flight and resident masks together at 8 MiB.
+pub(super) const MAX_MASK_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MASK_BITS: usize = 20;
+const MASK_BYTES: usize = (1 << MASK_BITS) / 8;
+const MASK_SLOTS: usize = 64;
+static LIVE_MASKS: AtomicUsize = AtomicUsize::new(0);
+
+pub struct LargeMask {
+    words: Box<[u64]>,
+    charged: Option<Arc<AtomicUsize>>,
+}
+
+impl Drop for LargeMask {
+    fn drop(&mut self) {
+        if let Some(counter) = &self.charged {
+            counter.fetch_sub(MASK_BYTES, Ordering::Relaxed);
+        }
+        LIVE_MASKS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl LargeMask {
+    fn key(win: &[u8]) -> usize {
+        let n = u32::from_le_bytes(win[..4].try_into().unwrap()) as u64 | ((win[4] as u64) << 32);
+        (n.wrapping_mul(0x9E3779B97F4A7C15) >> (64 - MASK_BITS)) as usize
+    }
+
+    pub(super) fn build(
+        prefix: &[u8],
+        mut tail: impl std::io::Read,
+        size: u64,
+        cancel: &AtomicBool,
+    ) -> Option<Self> {
+        if prefix.len() < 4
+            || size >= MAX_MASK_FILE_BYTES
+            || prefix.len() as u64 > size
+            || cancel.load(Ordering::Relaxed)
+            || !reserve(&LIVE_MASKS, 1, MASK_SLOTS)
+        {
+            return None;
+        }
+        let mut mask = Self {
+            words: vec![0; MASK_BYTES / 8].into_boxed_slice(),
+            charged: None,
+        };
+        let mut add = |bytes: &[u8]| {
+            for w in bytes.windows(5) {
+                let i = Self::key(w);
+                mask.words[i / 64] |= 1 << (i % 64);
+            }
+        };
+        add(prefix);
+        let mut n = prefix.len() as u64;
+        let mut buffer = vec![0; 64 * 1024 + 4];
+        buffer[..4].copy_from_slice(&prefix[prefix.len() - 4..]);
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let len = tail.read(&mut buffer[4..]).ok()?;
+            if len == 0 {
+                break;
+            }
+            n += len as u64;
+            if n > size || memchr::memchr(0, &buffer[4..4 + len]).is_some() {
+                return None;
+            }
+            add(&buffer[..4 + len]);
+            // Keep the four bytes that can form a window across the next read.
+            buffer.copy_within(len..len + 4, 0);
+        }
+        (n == size).then_some(mask)
+    }
+
+    fn allows(&self, text: &str) -> bool {
+        text.as_bytes().windows(5).all(|w| {
+            let i = Self::key(w);
+            self.words[i / 64] & (1 << (i % 64)) != 0
+        })
+    }
+}
+
 pub enum Document {
+    Large(LargeMask),
     Binary,
     Unindexed,
     Indexed(Box<[u32]>),
@@ -86,7 +180,7 @@ pub enum TrigramExpr {
 #[derive(Debug, PartialEq)]
 pub enum QueryPlan {
     FullScan,
-    Narrow(TrigramExpr),
+    Narrow(TrigramExpr, Option<String>),
 }
 
 use TrigramExpr::*;
@@ -195,7 +289,11 @@ pub fn plan_query(pattern: &str, literal: bool, ignore_case: bool) -> QueryPlan 
     if expr == Unknown {
         QueryPlan::FullScan
     } else {
-        QueryPlan::Narrow(expr)
+        let exact = literal
+            && !ignore_case
+            && pattern.len() >= 5
+            && pattern.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
+        QueryPlan::Narrow(expr, exact.then(|| pattern.to_owned()))
     }
 }
 
@@ -497,6 +595,7 @@ pub struct TrigramIndex {
     dead_slots: usize,
     unindexed_text_docs: HashSet<u32>,
     binary_docs: HashSet<u32>,
+    masks: HashMap<u32, LargeMask>,
     bytes: usize,
     budget: usize,
     shared_bytes: Arc<AtomicUsize>,
@@ -519,6 +618,7 @@ impl Default for TrigramIndex {
             dead_slots: 0,
             unindexed_text_docs: Default::default(),
             binary_docs: Default::default(),
+            masks: Default::default(),
             bytes: 0,
             budget: MAX_TRIGRAM_MEMORY_BYTES,
             shared_bytes: Default::default(),
@@ -724,6 +824,14 @@ impl TrigramIndex {
                 self.binary_docs.insert(id);
                 return;
             }
+            Document::Large(mut mask) => {
+                self.unindexed_text_docs.insert(id);
+                if reserve(&self.shared_bytes, MASK_BYTES, self.budget) {
+                    mask.charged = Some(self.shared_bytes.clone());
+                    self.masks.insert(id, mask);
+                }
+                return;
+            }
             Document::Unindexed => {
                 self.unindexed_text_docs.insert(id);
                 return;
@@ -754,13 +862,7 @@ impl TrigramIndex {
                 .expect("trigram document slot space exhausted");
             cost = self.addition_cost(slot, &grams);
         }
-        if self
-            .shared_bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(cost).filter(|&next| next <= self.budget)
-            })
-            .is_err()
-        {
+        if !reserve(&self.shared_bytes, cost, self.budget) {
             self.unindexed_text_docs.insert(id);
             return;
         }
@@ -796,6 +898,7 @@ impl TrigramIndex {
 
     pub fn remove_doc(&mut self, id: u32) {
         self.unindexed_text_docs.remove(&id);
+        self.masks.remove(&id);
         self.binary_docs.remove(&id);
         let Some(slot) = self.ext_to_slot.remove(&id) else {
             return;
@@ -872,7 +975,7 @@ impl TrigramIndex {
     pub fn query_candidates(&self, plan: &QueryPlan) -> CandidateSet {
         match plan {
             QueryPlan::FullScan => CandidateSet::All,
-            QueryPlan::Narrow(expr) => {
+            QueryPlan::Narrow(expr, pattern) => {
                 let mut docs: Vec<u32> = self
                     .evaluate_slots(expr)
                     .into_iter()
@@ -882,7 +985,16 @@ impl TrigramIndex {
                 if self.unindexed_text_docs.is_empty() {
                     return CandidateSet::Docs(docs);
                 }
-                let mut fallback: Vec<_> = self.unindexed_text_docs.iter().copied().collect();
+                let mut fallback: Vec<_> = self
+                    .unindexed_text_docs
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        pattern
+                            .as_ref()
+                            .is_none_or(|k| self.masks.get(id).is_none_or(|m| m.allows(k)))
+                    })
+                    .collect();
                 fallback.sort_unstable();
                 CandidateSet::Docs(union(&docs, &fallback))
             }
@@ -948,6 +1060,101 @@ fn union(left: &[u32], right: &[u32]) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_filter_stops_on_cancel_or_late_binary_data() {
+        let cancel = AtomicBool::new(false);
+        struct CancelAfterRead<'a>(&'a AtomicBool);
+        impl std::io::Read for CancelAfterRead<'_> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                assert!(!self.0.swap(true, Ordering::Relaxed));
+                out[0] = b'a';
+                Ok(1)
+            }
+        }
+        assert!(LargeMask::build(b"head", &b"rest\0"[..], 9, &cancel).is_none());
+        assert!(LargeMask::build(b"head", CancelAfterRead(&cancel), 6, &cancel).is_none());
+        assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn large_filter_guards_boundaries_budget_and_fallback() {
+        let mut bytes = vec![b'!'; MAX_INDEXED_FILE_BYTES as usize + 165];
+        let needle = "token_42";
+        for (pos, token) in [
+            (BINARY_PREFIX - 3, "across_prefix"),
+            (BINARY_PREFIX + 65536 - 2, "across_chunk"),
+            (bytes.len() - needle.len(), needle),
+        ] {
+            bytes[pos..pos + token.len()].copy_from_slice(token.as_bytes());
+        }
+        let (p, tail) = bytes.split_at(BINARY_PREFIX);
+        let cancel = AtomicBool::new(false);
+        let build = || LargeMask::build(p, tail, bytes.len() as u64, &cancel).unwrap();
+        let mask = build();
+        for pos in [
+            BINARY_PREFIX - 4,
+            BINARY_PREFIX + 65536 - 4,
+            bytes.len() - 16,
+        ] {
+            assert!(mask.allows(std::str::from_utf8(&bytes[pos..pos + 16]).unwrap()));
+        }
+        assert!(!mask.allows("zz_never_present"));
+        assert!(
+            LargeMask::build(p, &tail[..tail.len() - 1], bytes.len() as u64, &cancel).is_none()
+        );
+        assert!(LargeMask::build(p, tail, (bytes.len() - 1) as u64, &cancel).is_none());
+        let shared = Arc::new(AtomicUsize::new(0));
+        let mut index = TrigramIndex::sharing(shared.clone());
+        let docs = |i: &TrigramIndex, q: &str, literal, fold| {
+            i.query_candidates(&plan_query(q, literal, fold))
+        };
+        index.add_doc(2, Document::Large(mask));
+        assert_eq!(shared.load(Ordering::Relaxed), MASK_BYTES);
+        assert_eq!(
+            docs(&index, needle, true, false),
+            CandidateSet::Docs(vec![2])
+        );
+        assert_eq!(
+            docs(&index, "zz_never_present", true, false),
+            CandidateSet::Docs(vec![])
+        );
+        assert_eq!(
+            docs(&index, "TOKEN_42", true, true),
+            CandidateSet::Docs(vec![2])
+        );
+        for bypass in ["abcd", "不存在", "line\nbreak"] {
+            assert_ne!(
+                docs(&index, bypass, true, false),
+                CandidateSet::Docs(vec![])
+            );
+        }
+        assert_eq!(
+            docs(&index, "token.[0-9]+", false, false),
+            CandidateSet::Docs(vec![2])
+        );
+        index.remove_doc(2);
+        assert_eq!(shared.load(Ordering::Relaxed), 0);
+        index.budget = MASK_BYTES - 1;
+        index.add_doc(2, Document::Large(build()));
+        assert_eq!(shared.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            docs(&index, "zz_never_present", true, false),
+            CandidateSet::Docs(vec![2])
+        );
+        index.budget = MASK_BYTES;
+        index.add_doc(2, Document::Large(build()));
+        assert_eq!(shared.load(Ordering::Relaxed), MASK_BYTES);
+        index.add_doc(2, Document::Unindexed);
+        assert_eq!(
+            docs(&index, "zz_never_present", true, false),
+            CandidateSet::Docs(vec![2])
+        );
+        assert_eq!(shared.load(Ordering::Relaxed), 0);
+        index.add_doc(3, Document::Large(build()));
+        drop(index);
+        assert_eq!(shared.load(Ordering::Relaxed), 0);
+    }
     #[test]
     fn literal_regex_alternation_required_repetition_and_unknown_branches() {
         let mut index = TrigramIndex::default();
@@ -1230,7 +1437,7 @@ mod tests {
         );
         for i in [0u32, 127, 255, 511] {
             let g = 0x616161 + (i / 26) * 256 + (i % 26);
-            let plan = QueryPlan::Narrow(TrigramExpr::Trigram(g));
+            let plan = QueryPlan::Narrow(TrigramExpr::Trigram(g), None);
             match full.query_candidates(&plan) {
                 CandidateSet::Docs(docs) => assert!(docs.contains(&i), "doc {i} lost"),
                 CandidateSet::All => {}

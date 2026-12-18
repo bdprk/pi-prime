@@ -68,6 +68,53 @@ fn detach_watcher_when_ready(ws: &Arc<WorkspaceIndex>) {
 }
 
 #[test]
+fn large_literals_are_pruned_and_refreshed_after_same_length_edits() {
+    let t = Temp::new();
+    t.write(".git/info/exclude", "");
+    let padding = "abcdefghij\n".repeat(MAX_INDEXED_FILE_BYTES as usize / 11 + 1);
+    let file = t.write("large.txt", format!("{padding}old_marker\n"));
+    let m = WorkspaceManager::new().unwrap();
+    let root = fs::canonicalize(&t.0).unwrap();
+    let candidates = |literal: &str| {
+        m.warm_candidates_or_start(
+            &root,
+            &super::super::trigram::plan_query(literal, true, false),
+            SearchScope::default(),
+            |e| e.file && e.path.ends_with("large.txt"),
+            &RUN,
+        )
+        .unwrap()
+        .map(|entries| entries.len())
+    };
+    eventually(|| candidates("new_marker") == Some(0));
+    assert_eq!(grep(&m, &root, "old_marker").total_matches, 1);
+    fs::write(&file, format!("{padding}new_marker\n")).unwrap();
+    eventually(|| candidates("new_marker") == Some(1) && candidates("old_marker") == Some(0));
+    assert_eq!(grep(&m, &root, "new_marker").total_matches, 1);
+    assert_eq!(grep(&m, &root, "old_marker").total_matches, 0);
+}
+
+#[test]
+fn large_encoded_or_binary_data_never_gets_a_literal_mask() {
+    let t = Temp::new();
+    let mut data = vec![b'x'; MAX_INDEXED_FILE_BYTES as usize + 2];
+    let path = t.0.join("encoded");
+    data[..2].copy_from_slice(b"\xff\xfe");
+    fs::write(&path, &data).unwrap();
+    assert!(matches!(
+        document(&path, data.len() as u64, &RUN),
+        Document::Unindexed
+    ));
+    data[..2].copy_from_slice(b"ab");
+    data[BINARY_PREFIX + 1] = 0;
+    fs::write(&path, &data).unwrap();
+    assert!(matches!(
+        document(&path, data.len() as u64, &RUN),
+        Document::Unindexed
+    ));
+}
+
+#[test]
 fn directory_events_refresh_leaves_without_full_reconcile() {
     let t = Temp::new();
     t.write(".git/info/exclude", "");

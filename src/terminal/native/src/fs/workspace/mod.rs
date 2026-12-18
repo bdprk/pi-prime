@@ -6,7 +6,8 @@ mod tests;
 use super::check_cancel;
 use super::platform::{self, DirEntryInfo};
 use super::trigram::{
-    BINARY_PREFIX, CandidateSet, Document, MAX_INDEXED_FILE_BYTES, QueryPlan, TrigramIndex, binary,
+    BINARY_PREFIX, CandidateSet, Document, LargeMask, MAX_INDEXED_FILE_BYTES, MAX_MASK_FILE_BYTES,
+    QueryPlan, TrigramIndex, binary,
 };
 use anyhow::Result;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -262,17 +263,26 @@ impl SearchEntry {
     }
 }
 
-pub(super) fn document(path: &Path, size: u64) -> Document {
+pub(super) fn document(path: &Path, size: u64, cancel: &AtomicBool) -> Document {
     let cap = if size > MAX_INDEXED_FILE_BYTES {
         BINARY_PREFIX as u64
     } else {
         MAX_INDEXED_FILE_BYTES + 1
     };
     let mut bytes = Vec::with_capacity(size.min(cap) as usize);
-    if platform::open_file(path)
-        .and_then(|f| f.take(cap).read_to_end(&mut bytes))
-        .is_err()
-    {
+    let Ok(mut file) = platform::open_file(path) else {
+        return Document::Unindexed;
+    };
+    let stamp = || {
+        file.metadata()
+            .ok()
+            .filter(|meta| meta.is_file() && meta.len() == size)
+            .and_then(|meta| meta.modified().ok())
+    };
+    let before = (size > MAX_INDEXED_FILE_BYTES && size < MAX_MASK_FILE_BYTES)
+        .then(stamp)
+        .flatten();
+    if file.by_ref().take(cap).read_to_end(&mut bytes).is_err() {
         return Document::Unindexed;
     }
     let utf16_be = if bytes.starts_with(b"\xff\xfe")
@@ -307,6 +317,15 @@ pub(super) fn document(path: &Path, size: u64) -> Document {
         }
     }
     if size > MAX_INDEXED_FILE_BYTES && !binary(&bytes) {
+        if let Some(stamp) = before
+            && utf16_be.is_none()
+            && let Some(mask) = LargeMask::build(&bytes, &mut file, size, cancel)
+            && let Ok(meta) = file.metadata()
+            && meta.len() == size
+            && meta.modified().ok() == Some(stamp)
+        {
+            return Document::Large(mask);
+        }
         Document::Unindexed
     } else {
         Document::from_bytes(&bytes)

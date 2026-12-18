@@ -204,15 +204,19 @@ test("generated terminal differential", async t => {
   await delegated(["rg", "-S", "(?x)hit #HELLO", "sample.txt"], true);
   await check(["rg", "-FS", "(?x)hit #HELLO", "sample.txt"]);
 
-  await t.test("smart case matches installed rg before indexing, when warm and after edits", async () => {
+  await t.test("smart case and large-file literals match installed rg before and after indexing", async () => {
     await mkdir(join(cwd, "index", ".git"), { recursive: true });
     await writeFile(join(cwd, "index", ".git", "HEAD"), "ref: refs/heads/main\n");
     const file = join(cwd, "index", "note.txt");
     await writeFile(file, "INDEXED-NEEDLE\n");
-    const query = async (cold: boolean) => {
-      const args = ["-S", ...(cold ? ["--max-depth", "1"] : []), "indexed-needle", "index"];
+    // Unique hits across the binary probe, a later mask chunk and the end of a >2 MiB file.
+    const large = "a".repeat(8188) + "\nprobeBoundary\n";
+    const middle = large + "a".repeat(8192 + 65536 - 4 - large.length) + "\nchunkBoundary\n";
+    await writeFile(join(cwd, "index", "large.txt"), middle + "padding\n".repeat(262144) + "lastMarker\n");
+    const query = async (cold: boolean, exact?: string, exit = 0) => {
+      const args = [exact ? "-F" : "-S", ...(cold ? ["--max-depth", "1"] : []), exact ?? "indexed-needle", "index"];
       const ref = spawnSync("rg", args, { cwd, encoding: "utf8", windowsHide: true, timeout: 10_000 });
-      assert.equal(ref.status, 0, ref.stderr);
+      assert.equal(ref.status, exit, ref.stderr);
       const deadline = performance.now() + 8000;
       for (;;) {
         const result = await accelerated(commandLine(["rg", ...args]), 8000);
@@ -230,6 +234,8 @@ test("generated terminal differential", async t => {
     };
     await query(true);
     await query(false);
+    for (const literal of ["probeBoundary", "chunkBoundary", "lastMarker"]) await query(false, literal);
+    await query(false, "lastMARKER", 1);
     await writeFile(file, "new version with INDEXED-NEEDLE\n");
     await query(false);
   });

@@ -253,7 +253,7 @@ impl WorkspaceIndex {
                         check_cancel(&self.stopped)?;
                         let content = info
                             .searchable()
-                            .then(|| document(&path, info.logical_size));
+                            .then(|| document(&path, info.logical_size, &self.stopped));
                         let entry = SearchEntry::new(path, &info, true);
                         Ok((key, entry, content))
                     })
@@ -472,7 +472,7 @@ impl WorkspaceIndex {
                 check_cancel(cancel)?;
                 let doc = info
                     .searchable()
-                    .then(|| document(&child, info.logical_size));
+                    .then(|| document(&child, info.logical_size, cancel));
                 batch.push((k, SearchEntry::new(child, &info, true), doc));
             }
             if batch.is_empty() {
@@ -561,7 +561,7 @@ impl WorkspaceIndex {
         check_cancel(cancel)?;
         let doc = info
             .searchable()
-            .then(|| document(&path, info.logical_size));
+            .then(|| document(&path, info.logical_size, cancel));
         let mut tree = self.tree.lock().unwrap();
         let was_dir = tree
             .paths
