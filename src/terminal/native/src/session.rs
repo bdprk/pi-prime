@@ -7,7 +7,6 @@ use crate::{
 #[cfg(windows)]
 use crate::{extended_windows_path, resolve_windows_cwd, win, windows_input};
 use anyhow::{Context, Result, bail};
-use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(unix)]
 use portable_pty::{CommandBuilder, MasterPty, PtyPair, PtySize};
 #[cfg(windows)]
@@ -183,8 +182,8 @@ impl Session {
         let pending = state.pending.take();
         let tail: Vec<u8> = pending.tail.into_iter().collect();
         json!({
-            "head": STANDARD.encode(&pending.head),
-            "tail": STANDARD.encode(&tail),
+            "head": output::encode_base64(&pending.head),
+            "tail": output::encode_base64(&tail),
             "omitted_bytes": pending.omitted_bytes,
             "original_bytes": pending.original_bytes,
             "pending_stdin_bytes": state.pending_stdin_bytes,

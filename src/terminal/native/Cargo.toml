@@ -6,7 +6,7 @@ license = "Apache-2.0"
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22.1"
+base64 = "0.23.1"
 globset = "0.4"
 ignore = "0.4"
 memchr = "2"

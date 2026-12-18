@@ -352,7 +352,7 @@ DEALINGS IN THE SOFTWARE.
 
 ========================================================================
 
-base64 0.22.1 / LICENSE-APACHE
+base64 0.23.1 / LICENSE-APACHE
 bitflags 1.3.2 / LICENSE-APACHE
 bitflags 2.13.2 / LICENSE-APACHE
 bstr 1.14.0 / LICENSE-APACHE
@@ -576,11 +576,11 @@ limitations under the License.
 
 ========================================================================
 
-base64 0.22.1 / LICENSE-MIT
+base64 0.23.1 / LICENSE-MIT
 
 The MIT License (MIT)
 
-Copyright (c) 2015 Alice Maz
+Copyright (c) 2025 Alice Maz, Marshall Pierce
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

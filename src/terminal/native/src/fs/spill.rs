@@ -1,5 +1,5 @@
+use crate::output::encode_base64;
 use anyhow::Result;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -282,16 +282,16 @@ impl SpillSink {
         }
         let (t1, t2) = self.tail_slices();
         let tail_b64 = if t2.is_empty() {
-            STANDARD.encode(t1)
+            encode_base64(t1)
         } else {
             let mut joined = Vec::with_capacity(t1.len() + t2.len());
             joined.extend_from_slice(t1);
             joined.extend_from_slice(t2);
-            STANDARD.encode(&joined)
+            encode_base64(&joined)
         };
         self.committed = true;
         Ok(SpillResult {
-            head_b64: STANDARD.encode(&self.head),
+            head_b64: encode_base64(&self.head),
             tail_b64,
             omitted_bytes: self.omitted_bytes,
             total_bytes: self.total_bytes,
@@ -305,6 +305,7 @@ impl SpillSink {
 mod tests {
     use super::*;
     use crate::fs::tests::Temp;
+    use base64::{Engine, engine::general_purpose::STANDARD};
 
     fn opts(log_path: PathBuf, max_output_bytes: usize, max_log_bytes: usize) -> SpillOptions {
         SpillOptions {

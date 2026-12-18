@@ -4,6 +4,20 @@ use std::io::Write;
 
 pub const MAX_BYTES: usize = 1024 * 1024;
 
+/// Both native bridges send standard padded Base64. Detect CPU support once.
+pub fn encode_base64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    cfg_select! {
+        any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon")) => {
+            use base64::engine::{Simd, general_purpose::PAD};
+            use std::sync::LazyLock;
+            static ENCODER: LazyLock<Simd> = LazyLock::new(|| Simd::standard(PAD));
+            ENCODER.encode(bytes)
+        }
+        _ => { base64::engine::general_purpose::STANDARD.encode(bytes) }
+    }
+}
+
 pub fn utf8_floor_boundary(bytes: &[u8], limit: usize) -> usize {
     let limit = limit.min(bytes.len());
     if limit == 0 {
@@ -283,6 +297,16 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_encoding_agrees_with_padded_base64_across_block_boundaries() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let bytes: Vec<u8> = (0..=255).cycle().take(MAX_BYTES / 2 + 1).collect();
+        for len in (0..=256).chain([4095, 4096, 4097, MAX_BYTES / 2]) {
+            let input = &bytes[1..][..len];
+            assert_eq!(encode_base64(input), STANDARD.encode(input), "{len} bytes");
+        }
+    }
 
     #[test]
     fn pipe_redraws_fold_before_truncation() {
