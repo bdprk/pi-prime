@@ -10,7 +10,7 @@ type Call = CodemodeToolDetails["calls"][number];
 const clean = (text: string) => stripTerminalControls(text).replace(/\r/g, "").replaceAll("\0", "␀").replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f￹-￻]/g, "");
 
 // Call previews are compact JSON cut at 200 characters, so recover the leading fields leniently.
-function parseArgs(args: string): Record<string, unknown> {
+export function parseArgs(args: string): Record<string, unknown> {
 	try {
 		const value = JSON.parse(args);
 		if (value && typeof value === "object") return value;

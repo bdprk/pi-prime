@@ -7,7 +7,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { resolveFilePath } from "../file-contract.ts";
 import primeTools from "../tools.ts";
+import tuiRedaction from "../tui-redaction.ts";
 import { inside } from "./changes.ts";
+import type { ReviewActivity } from "./card.ts";
 
 // Pi's internal getMcpToolExposure is not exported. Exact names take precedence,
 // then the first matching pattern. Only '*' is a wildcard.
@@ -100,6 +102,7 @@ export async function investigate(
 	ready: Promise<unknown>,
 	settings: ReturnType<ExtensionAPI["getSettings"]> = {},
 	sessionManager = reviewSession(ctx, cwd),
+	activity?: ReviewActivity,
 ) {
 	const { model, thinkingLevel } = route;
 	if (!model) throw Error("No model selected.");
@@ -163,7 +166,7 @@ export async function investigate(
 	const loader = new DefaultResourceLoader({
 		cwd, agentDir, settingsManager, systemPrompt, appendSystemPrompt: [],
 		noExtensions: true, noContextFiles: true, noSkills: true, noThemes: true, noPromptTemplates: true,
-		extensionFactories: [primeTools, ...mcp, record],
+		extensionFactories: [tuiRedaction, primeTools, ...mcp, record],
 	});
 	await loader.reload();
 	const error = loader.getExtensions().errors[0];
@@ -176,14 +179,15 @@ export async function investigate(
 		cwd, agentDir, modelRuntime, model, thinkingLevel, settingsManager,
 		sessionManager, resourceLoader: loader,
 	});
+	const unsubscribe = activity && session.subscribe(event => activity.observe(event, session));
 	const abort = () => { void session.abort(); };
 	const errors: string[] = [];
 	try {
 		await session.bindExtensions({ mode: "json", onError: e => errors.push(e.error) });
 		signal.addEventListener("abort", abort, { once: true });
 		signal.throwIfAborted();
-		// Start a real turn so Pi prepares codemode and MCP before the first request.
-		await session.sendCustomMessage({ customType: "review-intent", content: intent, display: false }, { triggerTurn: true });
+		// Keep the assignment searchable as a user message after compaction.
+		await session.sendUserMessage(intent);
 		signal.throwIfAborted();
 		if (errors.length) throw Error(errors[0]);
 		if (last?.stopReason !== "stop") throw Error(last?.errorMessage || last?.stopReason || "Incomplete review");
@@ -191,6 +195,7 @@ export async function investigate(
 		return { raw, investigated };
 	} finally {
 		signal.removeEventListener("abort", abort);
+		unsubscribe?.();
 		try {
 			await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		} finally {

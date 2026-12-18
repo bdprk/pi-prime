@@ -26,7 +26,7 @@ async function git(cwd: string, args: string[], input?: string) {
 	} catch (error) {
 		if ((args.includes("--get-regexp") || args[0] === "check-ignore") && (error as { code?: number }).code === 1) return "";
 		if ((error as { code?: number }).code === 128 && /^fatal: not a git repository\b/im.test((error as { stderr?: string }).stderr ?? "")) {
-			throw new Error("Review requires a Git working tree. Run /review from inside the repository.", { cause: error });
+			throw new Error("Independent review requires a Git working tree. Start Pi inside the repository.", { cause: error });
 		}
 		throw error;
 	}
@@ -57,7 +57,7 @@ async function inspect(cwd: string) {
 	return { base, pending, staged };
 }
 
-const changed = () => Error("The review target changed. Run /review again.");
+const changed = () => Error("The review target changed. The report no longer applies to the current snapshot.");
 
 async function refs(cwd: string) {
 	const list = await git(cwd, ["for-each-ref", "--format=%(refname) %(objectname)"]);

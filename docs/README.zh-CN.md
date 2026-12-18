@@ -144,25 +144,19 @@ pi install npm:pi-prime
 </details>
 
 <details>
-<summary><strong>独立隔离审查（<code>/review</code>）</strong> — 隔离主会话上下文，在临时 Git 副本里实测复现</summary>
+<summary><strong>独立代码审核</strong> — 直接请主 Agent 找审核员复核</summary>
 
-```text
-/review                                        # 审查当前已暂存、未暂存与未跟踪改动
-/review 检查最近一次提交有没有破坏分页逻辑        # 指定审查目标（工作区干净时也可用）
-/review --model=provider/model:high 查边界条件   # 单次指定独立审核模型与思考等级
-/review cancel                                 # 中止当前审核（或按 Esc）
-```
+> 让独立审核员检查一下最近一次提交有没有破坏分页逻辑，和上一个版本对照验证。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/isolated-review-zh-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/isolated-review-zh-light.png">
-    <img alt="独立隔离审查示意图：主会话通过 /review 分叉出隔离聊天记录的全新审核会话，在临时 Git 副本里写脚本并实测，最后将带文件名和行号的报告汇回主会话。" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/isolated-review-zh-light.png">
-  </picture>
-</p>
+主 Agent 调用 `spawn_agent`，指定 `type: "reviewer"`，等审核报告返回后再继续。期间可以照常发消息，Pi 会按原生机制排队。按 Esc 中断当前任务。
 
-- **双隔离不污染**：审核会话看不到主对话历史，只在临时 Git 副本里写复现脚本并运行测试，不改动当前工作区；审核期间原工作区若有变更会自动提示重审。
-- **双入口与安全边界**：既可手动输入 `/review`，也可由主代理调用 `review` 工具；可用环境变量 `PI_PRIME_REVIEW_MODEL` 固定审核模型，单独请求审核不会越权改代码。
+**Reviewer** 卡片用一行显示当前状态和最近的操作，包括 Code Mode 里的调用。展开卡片（默认 Ctrl+O），可在固定 12 行的窗口里回看最近 12 张工具卡片。全屏模式下把鼠标移到窗口内滚动，两种模式都可用 Alt+PgUp / Alt+PgDn 翻页。滚到底部后自动跟随新输出。审核完成后，展开可查看原始报告。
+
+审核员只接收任务说明和仓库概况，在临时 Git 副本里检查和测试，看不到主对话历史。交付前如果审核目标已经改变，pi-prime 会拦下过期报告。单独请求审核不代表授权修改工作区。
+
+审核员默认沿用主 Agent 的模型和思考等级。可通过 `PI_PRIME_REVIEW_MODEL=provider/model:high` 指定专用模型。
+
+**旧版升级提示** — 已移除 `/review` 命令和 `review` 工具。需要审核时直接告诉主 Agent。此前用 `-review` 禁用独立审核的用户，请把工具配置改为 `-spawn_agent`。
 
 </details>
 

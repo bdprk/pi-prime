@@ -6,8 +6,7 @@ import { privateArtifacts } from "../artifacts.ts";
 import { workspace } from "./changes.ts";
 import { resolveReviewer } from "./route.ts";
 import { investigate, reviewSession } from "./session.ts";
-
-export const defaultIntent = "Review the current staged, unstaged and untracked changes for regressions.";
+import { ReviewActivity } from "./card.ts";
 
 function json(s: string) {
 	try {
@@ -42,10 +41,11 @@ export async function runReview(
 	request: { intent: string; model?: string },
 	signal: AbortSignal,
 	usage: UsageRecord[],
-	progress: (message: string) => void,
+	activity = new ReviewActivity(),
 	settings?: ReturnType<ExtensionAPI["getSettings"]>,
 ) {
 	signal.throwIfAborted();
+	activity.show("Checking");
 	const root = mkdtempSync(join(realpathSync.native(tmpdir()), "pi-review-"));
 	try {
 		const cwd = join(root, "work");
@@ -53,19 +53,20 @@ export async function runReview(
 		const transcripts = [ctx.sessionManager.getSessionFile(), session.getSessionFile()];
 		const repo = await workspace(ctx.cwd, transcripts.filter((s): s is string => !!s));
 		signal.throwIfAborted();
-		if (!repo.dirty && !request.intent)
-			throw Error("工作区没有待审改动。请补充审核目的，例如 /review 检查最近一次提交是否引入回归");
 		const route = request.model ? resolveReviewer(ctx, request.model) : ctx;
 		if (!route.model) throw Error("No model selected.");
-		const intent = request.intent || defaultIntent;
-		progress("独立审核中");
+		const intent = request.intent;
+		activity.show("Preparing");
 		// The first inference only needs the overview. All tools wait for the verified copy.
 		const stop = new AbortController();
 		const active = AbortSignal.any([signal, stop.signal]);
-		const ready = repo.prepare(cwd, active);
+		const ready = repo.prepare(cwd, active).then(verify => {
+			activity.show();
+			return verify;
+		});
 		const review = privateArtifacts.run(join(root, "artifacts"), () =>
 			investigate(ctx, route, cwd, reviewer, intent + "\n\nRepository: " + repo.overview,
-				active, usage, ready, settings, session));
+				active, usage, ready, settings, session, activity));
 		const [verify, { raw, investigated }] = await Promise.all([ready, review]).catch(async error => {
 			stop.abort();
 			await Promise.allSettled([ready, review]);
@@ -74,6 +75,7 @@ export async function runReview(
 		signal.throwIfAborted();
 		const { target, report } = conclusion(raw);
 		if (!investigated) throw Error("Reviewer did not examine the target.");
+		activity.show("Verifying");
 		const movedRefs = await verify([intent, target, report].join("\n"));
 		signal.throwIfAborted();
 		return {

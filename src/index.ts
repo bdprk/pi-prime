@@ -7,7 +7,7 @@ import google from "./google.ts";
 import compact from "./compact.ts";
 import tuiRedaction from "./tui-redaction.ts";
 import primeTools from "./tools.ts";
-import review from "./review/index.ts";
+import spawnAgent from "./review/index.ts";
 
 const PROMPT_GUIDELINES = [
 	"Deliver the intended result in the form the request, history, and project instructions call for, completing the implied work within scope. Distinguish what the task requires from what a proposed solution presupposes.",
@@ -33,5 +33,5 @@ export default async function piPrime(pi: ExtensionAPI): Promise<void> {
 	});
 	tps(pi);
 	primeTools(pi);
-	review(pi);
+	spawnAgent(pi);
 }

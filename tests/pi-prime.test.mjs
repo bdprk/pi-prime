@@ -113,10 +113,19 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
     };
     await session.prompt('Check the file tools.');
     const declared = new Map(requests[0].map(tool => [tool.name, tool.description]));
+    const rules = session.messages.find(m => m.role === 'system')?.sections?.rules ?? '';
+    const reviewRules = rules.split('\n').filter(line => line.includes('spawn_agent'));
+    assert.equal(reviewRules.length, declared.has('spawn_agent') ? 1 : 0);
+    if (reviewRules.length) {
+      assert.match(reviewRules[0], /broad code review.*release-readiness.*second opinion/);
+      assert.match(reviewRules[0], /prefer spawn_agent.*scope is clear.*before reviewing individual changes/);
+    }
     const codemodeSurface = `${codemodeSections[0] ?? ''}\n${declared.get('codemode') ?? ''}`;
     if (tools?.includes('read')) { assert.deepEqual([...declared.keys()], ['read']); return; }
     const codemode = !tools?.includes('-codemode'), only = codemode && model === gpt;
-    assert.equal(declared.has('review'), !tools?.includes('-review'));
+    assert.equal(declared.has('review'), false);
+    assert.equal(declared.has('spawn_agent'), !tools?.includes('-spawn_agent'));
+    assert.doesNotMatch(codemodeSurface, /\bspawn_agent\b/);
     assert.equal(declared.has('codemode'), codemode);
     assert.equal(session.getActiveToolNames().includes('tool_search'), !tools?.includes('-tool_search'));
     assert.equal(declared.has('tool_search'), !tools?.includes('-tool_search'));
@@ -124,7 +133,7 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
       assert.equal(declared.has(name), !only, name);
       if (codemode) assert.equal(new RegExp(`### \`${name}\``).test(codemodeSurface), only, name);
     }
-    const editGuidance = only ? codemodeSurface : session.messages.find(m => m.role === 'system')?.sections?.rules;
+    const editGuidance = only ? codemodeSurface : rules;
     assert.match(editGuidance, /omit atLine[^\n]*unique oldText[^\n]*null if required/);
     if (only) {
       assert.match(codemodeSurface, /atLine/);
@@ -152,7 +161,10 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
       assert.deepEqual(retries[1], retries[0]);
     }
   }
-  for (const [model, tools] of [[gpt], [claude], [gpt, ['-codemode']], [gpt, ['-tool_search']], [gpt, ['-review']], [gpt, ['read']]]) {
+  for (const [model, tools] of [
+    [gpt], [claude], [gpt, ['-codemode']], [gpt, ['-tool_search']],
+    [gpt, ['-spawn_agent']], [claude, ['-spawn_agent']], [gpt, ['read']],
+  ]) {
     await t.test([model.id, ...(tools ?? ['defaults'])].join(' '), t => checkSession(t, model, tools));
   }
 });
@@ -391,7 +403,7 @@ test('pi-prime registers core tools, replaces built-in codemode/tool-search with
   const terminalTools = ['bash', 'powershell', 'exec_command', 'terminal_io', 'terminal_sessions'];
   assert.deepEqual(
     new Set(extension.tools.keys()),
-    new Set(['review', 'session_recall', 'tool_search', 'codemode', 'read', 'edit', 'write', ...terminalTools]),
+    new Set(['spawn_agent', 'session_recall', 'tool_search', 'codemode', 'read', 'edit', 'write', ...terminalTools]),
   );
   assert.equal(extension.toolRenderers.length, 2);
   assert.equal(extension.handlers.get('session_before_compact')?.length, 1);
@@ -407,7 +419,7 @@ test('pi-prime registers core tools, replaces built-in codemode/tool-search with
     path, edits: [{ oldText: 'it’s', newText: 'updated' }],
   }, undefined, undefined, { cwd });
   assert.equal(await readFile(path, 'utf8'), 'Ａ updated  \r\n');
-  assert.deepEqual([...extension.commands.keys()], ['terminal', 'review']);
+  assert.deepEqual([...extension.commands.keys()], ['terminal']);
 
   // Verify zero-config replacement of Pi's built-in replaceable codemode and tool-search extensions.
   const defaultSettings = SettingsManager.inMemory({ cacheWarming: 'off', compaction: { enabled: false } });

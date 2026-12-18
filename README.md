@@ -144,25 +144,19 @@ After compaction, the handoff tells the next model what you asked for, what was 
 </details>
 
 <details>
-<summary><strong>Isolated Code Review (<code>/review</code>)</strong> — no main chat history, verified in a temporary Git copy</summary>
+<summary><strong>Independent code review</strong> — ask the main agent for a second opinion</summary>
 
-```text
-/review                                                 # Review staged, unstaged, and untracked changes
-/review Check whether the last commit broke pagination  # Target a specific goal (works on a clean tree too)
-/review --model=provider/model:high Check edge cases    # Override reviewer model & reasoning level once
-/review cancel                                          # Stop an active review (or press Esc)
-```
+> Have an independent reviewer check whether the last commit broke pagination. Compare it with the previous commit.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/isolated-review-en-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/isolated-review-en-light.png">
-    <img alt="Isolated Code Review diagram: /review forks a clean reviewer session with no shared chat history, tests changes inside a temporary Git copy, and merges back a file-and-line report to the main session." src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/isolated-review-en-light.png">
-  </picture>
-</p>
+The main agent calls `spawn_agent` with `type: "reviewer"` and waits for the report. You can keep typing. Pi queues messages as it does during other tool calls. Esc interrupts the current run.
 
-- **Context & workspace isolation**: The reviewer never sees the main chat log and runs tests inside a disposable Git copy without touching your working tree; if your workspace changes mid-review, the host flags a re-review.
-- **Flexible entry & safe scope**: Invoke manually via `/review` or let the main agent call `review`; pin a dedicated model with `PI_PRIME_REVIEW_MODEL`. Requesting a review never authorizes silent code edits.
+The **Reviewer** card shows the current action and recent steps, including calls inside Code Mode. Expand it (Ctrl+O by default) for a 12-line view of the last 12 tool cards. Scroll inside it with the mouse wheel in fullscreen mode or use Alt+PgUp / Alt+PgDn in either mode. Scroll to the bottom to follow new output again. Once the review finishes, expand the card to read the original report.
+
+The reviewer gets the assignment and a repository overview, without the main chat history. It works in a disposable Git copy. If the target changes before handoff, pi-prime withholds the stale report. A review request alone does not authorize edits to your working tree.
+
+To use a dedicated reviewer, set `PI_PRIME_REVIEW_MODEL=provider/model:high`. Otherwise the reviewer inherits the main agent’s model and reasoning level.
+
+**Upgrading from the old review command** — `/review` and the `review` tool have been removed. Ask for a review in chat. If your tool settings used `-review` to disable independent reviews, change it to `-spawn_agent`.
 
 </details>
 
