@@ -7,14 +7,22 @@ pub const MAX_BYTES: usize = 1024 * 1024;
 /// Both native bridges send standard padded Base64. Detect CPU support once.
 pub fn encode_base64(bytes: &[u8]) -> String {
     use base64::Engine;
-    cfg_select! {
-        any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon")) => {
-            use base64::engine::{Simd, general_purpose::PAD};
-            use std::sync::LazyLock;
-            static ENCODER: LazyLock<Simd> = LazyLock::new(|| Simd::standard(PAD));
-            ENCODER.encode(bytes)
-        }
-        _ => { base64::engine::general_purpose::STANDARD.encode(bytes) }
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
+    {
+        use base64::engine::{Simd, general_purpose::PAD};
+        use std::sync::LazyLock;
+        static ENCODER: LazyLock<Simd> = LazyLock::new(|| Simd::standard(PAD));
+        ENCODER.encode(bytes)
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 }
 
