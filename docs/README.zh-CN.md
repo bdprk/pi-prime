@@ -214,7 +214,9 @@ pi install npm:pi-prime
 
 ## 安装与更新
 
-**Windows 升级到 0.1.34** — 如果旧版装过文件系统服务，请先在旧版中执行 `/terminal fs uninstall`，再更新扩展。更新不会自动卸载已有服务。
+**0.1.35 更新** — 文件编辑中断后可以继续核验。扩展改用单文件 ESM 加载，大文本搜索能跳过确定不匹配的文件。文件工具和终端工作目录都会保留开头的 `@`。
+
+**从 0.1.34 之前的 Windows 版本升级** — 如果旧版装过文件系统服务，请先在旧版中执行 `/terminal fs uninstall`，再更新扩展。更新不会自动卸载已有服务。
 
 <details>
 <summary><strong>安装要求、临时试用与更新</strong> — Node.js 22.19+、Windows PowerShell 7</summary>

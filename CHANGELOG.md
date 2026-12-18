@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.35] - 2026-12-18
 
 - Treat a leading `@` literally in file tools and terminal working directories. Editing `@types/global.d.ts` can no longer modify `types/global.d.ts` by mistake.
 - Recover interrupted file scripts in saved Pi sessions. Verify written bytes before resuming read-only checks, never repeat writes, and pause on ambiguous file state.

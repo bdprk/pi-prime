@@ -214,7 +214,9 @@ Recovery covers scripts using only `read`, `edit` and `write`. It stops on an un
 
 ## Installation & Updates
 
-**Upgrading to 0.1.34 on Windows** — If a previous version installed the filesystem service, run `/terminal fs uninstall` in that version before updating. The update leaves existing services untouched.
+**New in 0.1.35** — Resume verification after an interrupted file edit. Pi loads the extension from one ESM file, and literal searches can skip large files that cannot match. File tools and terminal working directories now preserve a leading `@`.
+
+**Windows upgrades from before 0.1.34** — If a previous version installed the filesystem service, run `/terminal fs uninstall` in that version before updating. The update leaves existing services untouched.
 
 <details>
 <summary><strong>Requirements, try once, and updates</strong> — Node.js 22.19+, PowerShell 7 on Windows</summary>
