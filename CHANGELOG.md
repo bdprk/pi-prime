@@ -5,6 +5,7 @@
 - Install the native terminal through npm platform selection. Windows, Linux and macOS on x64 and ARM64 receive one matching helper even when npm blocks install scripts.
 - Remove the published package's `postinstall` hook. Loading Pi requires no download or extraction. Users who omit optional dependencies keep the built-in shell and can still install the helper manually.
 - Test a clean Pi installation against the packed extension and native helper with install scripts disabled.
+- Refresh all filesystem charts and tables with 0.1.38 results from the same VS Code revision on all three systems.
 
 ## [0.1.37] - 2026-12-18
 

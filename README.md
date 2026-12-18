@@ -56,7 +56,7 @@ We compared pi-prime with [22 official baselines](https://arena.frontierharness.
 ## Core Features
 
 <details>
-<summary><strong>Persistent Rust Terminal &amp; High-Speed Filesystem</strong> — sessions survive <code>/reload</code>. In a warm Windows run, pi-prime listed VS Code’s <code>src</code> files 96.3× as fast as Codex CLI.</summary>
+<summary><strong>Persistent Rust Terminal &amp; High-Speed Filesystem</strong> — sessions survive <code>/reload</code>. In a warm Windows run, pi-prime listed VS Code’s <code>src</code> files 72.4× as fast as Codex CLI.</summary>
 
 **Persistent Rust Terminal** keeps PTY / ConPTY sessions alive across `/reload`. Use `/terminal` to reconnect. When `exec_command` returns a `session_id`, `terminal_io` reads new output and can send input if you started the command with `tty=true`.
 
@@ -80,11 +80,11 @@ For case-sensitive literal searches such as `rg -F 'parseConfig' src`, the warm 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-en-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-en-light.png">
-    <img alt="pi-prime 0.1.37 on VS Code (21724 tracked files). Median of 5 warm tool calls. Windows full src listing took 49.48 ms vs 4767.05 ms for Codex CLI (96.3×). Windows targeted search took 10.64 ms vs 560.44 ms for Codex CLI (52.7×). macOS recursive grep took 261.25 ms vs 3899.68 ms for Codex CLI (14.9×). Linux targeted search took 10.32 ms vs 96.80 ms for Claude Code (9.4×)." src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-en-light.png">
+    <img alt="pi-prime 0.1.38 on VS Code (21724 tracked files). Median of 5 warm tool calls. Windows full src listing took 43.60 ms vs 3156.47 ms for Codex CLI (72.4×). Windows targeted search took 9.96 ms vs 407.47 ms for Codex CLI (40.9×). macOS recursive grep took 176.91 ms vs 3297.15 ms for Codex CLI (18.6×). Linux targeted search took 7.51 ms vs 60.45 ms for Claude Code (8.0×)." src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-en-light.png">
   </picture>
 </p>
 
-[See all 21 CLI workloads and 26 shell comparisons for pi-prime 0.1.37 →](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.md)
+[See all 21 CLI workloads and 26 shell comparisons for pi-prime 0.1.38 →](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.md)
 
 </details>
 
@@ -101,7 +101,7 @@ Automatically folds passing test runs, repeated polling frames, and progress-bar
   </picture>
 </p>
 
-- **Tests, polls & progress bars** — Repeated output collapses into a short summary. In the [0.1.37 benchmark](https://github.com/l1ngzi/pi-prime/actions/runs/50299895906), 5000 progress updates sent **75 B** to the model on each platform. Claude Code sent 2235–2263 B and Codex CLI sent 10213 B.
+- **Tests, polls & progress bars** — Repeated output collapses into a short summary. In the [0.1.38 benchmark](https://github.com/l1ngzi/pi-prime/actions/runs/50308084690), 5000 progress updates sent **75 B** to the model on each platform. Claude Code sent 2235–2263 B and Codex CLI sent 10213 B.
 - **Source on failure**: Build, typecheck, and test failures automatically attach nearby source lines, saving a follow-up read turn.
 
 </details>
