@@ -15,8 +15,8 @@ export const node = (script: string) => `${windows ? "& " : ""}${quote(process.e
 export const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
-    // Linux can retain an exited descendant as a zombie until its parent reaps it.
-    return process.platform !== "linux" || !/^\d+ \(.*\) Z /s.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    // A Linux PID may still be visible as a zombie (Z) or dead (X) during reaping.
+    return process.platform !== "linux" || !/^\d+ \(.*\) [ZX] /s.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
   } catch { return false; }
 };
 export const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));

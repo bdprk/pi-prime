@@ -135,6 +135,26 @@ public static class BreakawayProbe {
   assert.equal(output.trim(), "5", `expected ERROR_ACCESS_DENIED (5), got: ${output}`);
 });
 
+async function assertLinuxChildrenStopped(pids: number[], action: string) {
+  let live = pids.filter(alive);
+  for (let i = 0; i < 40 && live.length; i++) {
+    await delay(50);
+    live = live.filter(alive);
+  }
+  assert.equal(live.length, 0, `${action}: surviving PIDs ${live}`);
+}
+
+function cleanupLinuxChild(pid: number, nonce: string) {
+  if (!pid || !alive(pid)) return;
+  try {
+    if (readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(nonce)) process.kill(pid, "SIGKILL");
+  } catch (error) {
+    // The child can exit between the liveness check, identity check and signal.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ESRCH") throw error;
+  }
+}
+
 test("Linux Ctrl+C, close and shutdown stop the live process group (pipe and TTY)", { skip: process.platform !== "linux" }, async () => {
   for (const tty of [false, true]) for (const action of ["interrupt", "close", "dispose"] as const) {
     const runtime = new TerminalRuntime();
@@ -157,13 +177,10 @@ test("Linux Ctrl+C, close and shutdown stop the live process group (pipe and TTY
         assert.equal(killed.termination_reason, tty ? undefined : "ctrl_c");
       } else if (action === "close") await runtime.close(output.session_id);
       else await runtime.dispose();
-      for (let i = 0; i < 40 && pids.some(alive); i++) await delay(50);
-      assert.ok(pids.every(pid => !alive(pid)), `${tty}/${action}: surviving PIDs ${pids.filter(alive)}`);
+      await assertLinuxChildrenStopped(pids, `${tty}/${action}`);
     } finally {
       await runtime.dispose();
-      for (const pid of pids) {
-        if (alive(pid) && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(nonce)) process.kill(pid, "SIGKILL");
-      }
+      for (const pid of pids) cleanupLinuxChild(pid, nonce);
     }
   }
 });
@@ -194,12 +211,10 @@ test("Linux close and shutdown stop an interactive bash foreground job in its ow
       assert.notEqual(group(root), group(foreground), "interactive bash must put the foreground job in a separate process group");
       if (action === "close") await runtime.close(initial.session_id);
       else await runtime.dispose();
-      for (let i = 0; i < 40 && (alive(root) || alive(foreground)); i++) await delay(50);
-      assert.equal(alive(root), false, `${action}: interactive bash survived`);
-      assert.equal(alive(foreground), false, `${action}: foreground job survived`);
+      await assertLinuxChildrenStopped([root, foreground], `${action} bash and foreground job`);
     } finally {
       await runtime.dispose();
-      if (foreground && alive(foreground) && readFileSync(`/proc/${foreground}/cmdline`, "utf8").includes(nonce)) process.kill(foreground, "SIGKILL");
+      cleanupLinuxChild(foreground, nonce);
     }
   }
 });
@@ -222,7 +237,7 @@ test("Linux bridge releases its readers while a detached descendant still holds 
       assert.ok(alive(pid), "helper shutdown preserves intentionally detached work");
     } finally {
       await runtime.dispose();
-      if (pid && alive(pid) && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(nonce)) process.kill(pid, "SIGKILL");
+      cleanupLinuxChild(pid, nonce);
     }
   }
 });
