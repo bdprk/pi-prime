@@ -84,7 +84,7 @@ For case-sensitive literal searches such as `rg -F 'parseConfig' src`, the warm 
   </picture>
 </p>
 
-[See full high-speed filesystem benchmark breakdown →](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.md)
+[See current measurements, validation checks, and the historical v0.1.20 comparison →](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.md)
 
 </details>
 
@@ -101,7 +101,7 @@ Automatically folds passing test runs, repeated polling frames, and progress-bar
   </picture>
 </p>
 
-- **Tests, polls & progress bars**: Collapses repetitive passing entries and poll-loop updates; a 5000-redraw progress bar sends just **75 B** to the model (vs 2235–2263 B in Claude Code and 10213 B in Codex CLI).
+- **Tests, polls & progress bars** — Repeated passes and polling updates collapse into a short summary. In the [v0.1.20 comparison](https://github.com/l1ngzi/pi-prime/actions/runs/48348955690), 5000 progress updates sent **75 B** to the model (Claude Code 2235–2263 B, Codex CLI 10213 B).
 - **Source on failure**: Build, typecheck, and test failures automatically attach nearby source lines, saving a follow-up read turn.
 
 </details>
@@ -208,7 +208,7 @@ Recovery covers scripts using only `read`, `edit` and `write`. It stops on an un
 
 ## Installation & Updates
 
-**New in 0.1.36** — Resume verification after an interrupted file edit. Pi loads the extension from one ESM file, and literal searches can skip large files that cannot match. File tools and terminal working directories now preserve a leading `@`.
+**New in 0.1.37** — Ask the main agent for an independent review. Follow the Reviewer card as it works and expand it to inspect recent steps or read the final report. Messages sent during a review stay in Pi’s queue.
 
 **Windows upgrades from before 0.1.34** — If a previous version installed the filesystem service, run `/terminal fs uninstall` in that version before updating. The update leaves existing services untouched.
 

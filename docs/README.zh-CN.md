@@ -84,7 +84,7 @@ pi install npm:pi-prime
   </picture>
 </p>
 
-[查看高速文件系统完整专项评测明细 →](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.zh-CN.md)
+[查看近期实测、校验方法和 v0.1.20 历史对比 →](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.zh-CN.md)
 
 </details>
 
@@ -101,7 +101,7 @@ pi install npm:pi-prime
   </picture>
 </p>
 
-- **测试、轮询与进度条去噪**：重复通过记录和轮询输出自动折叠；5000 次进度条刷新仅回传 **75 B**（Claude Code 2235–2263 B，Codex CLI 10213 B）。
+- **测试、轮询与进度条去噪** — 自动折叠重复的测试通过记录和轮询输出。[v0.1.20 公开实测](https://github.com/l1ngzi/pi-prime/actions/runs/48348955690)中，5000 次进度条刷新只向模型回传 **75 B**（Claude Code 2235–2263 B，Codex CLI 10213 B）。
 - **报错自带源码**：构建、类型检查或测试失败时直接附带出错位置附近的真实源码，省掉一轮读文件。
 
 </details>
@@ -208,7 +208,7 @@ pi install npm:pi-prime
 
 ## 安装与更新
 
-**0.1.36 更新** — 文件编辑中断后可以继续核验。扩展改用单文件 ESM 加载，大文本搜索能跳过确定不匹配的文件。文件工具和终端工作目录都会保留开头的 `@`。
+**0.1.37 更新** — 直接告诉主 Agent 你想独立审核哪些改动。Reviewer 卡片会实时显示进度，展开可回看最近的操作和最终报告。审核期间发出的消息会在 Pi 里排队。
 
 **从 0.1.34 之前的 Windows 版本升级** — 如果旧版装过文件系统服务，请先在旧版中执行 `/terminal fs uninstall`，再更新扩展。更新不会自动卸载已有服务。
 

@@ -2,6 +2,14 @@
 
 [Back to README](https://github.com/l1ngzi/pi-prime/blob/main/README.md) · [简体中文](https://github.com/l1ngzi/pi-prime/blob/main/docs/filesystem-benchmark.zh-CN.md)
 
+## Validated comparisons
+
+The [public comparison for v0.1.36](https://github.com/l1ngzi/pi-prime/actions/runs/50297125095) uses [VS Code at `6672969d`](https://github.com/microsoft/vscode/tree/6672969d0c63382d3836e96a165f0bda18ae7175), with 21724 tracked files. Each runner uploads a JSON artifact with the installed versions, call IDs, timings and validation results.
+
+The mock model times a round trip from dispatch to receipt of the tool result. Each timing group includes one warm-up and five measured calls. The harness checks the matching call ID, successful completion, and output against the workload. A failed check invalidates the group and its speedups. The progress test measures a single response in bytes. If a client saves the full output, the check can read it without charging those bytes to the model.
+
+## Historical comparison · v0.1.20
+
 On [public GitHub Actions runners](https://github.com/l1ngzi/pi-prime/actions/runs/48348955690) against `microsoft/vscode` (22401 tracked files), `pi-prime 0.1.20` won **29 of 29** comparisons against **Claude Code** and **20 of 21** against **Codex CLI** (Codex won macOS `du` at 130.16 ms vs 138.57 ms). In a [separate native shell benchmark](https://github.com/l1ngzi/pi-prime/actions/runs/48332582230), it won **26 of 26** checks with peak speedups up to **219×**.
 
 <p align="center">
@@ -26,17 +34,17 @@ In the [separate native shell benchmark](https://github.com/l1ngzi/pi-prime/acti
 - **Linux**: up to **79.3×**
 - **macOS**: up to **42.9×**
 
-## Environment & Reproduction
+## Historical environment · v0.1.20
 
 - **Corpus**: `microsoft/vscode@9813e919` (22401 tracked files)
 - **Tested releases**: npm releases `pi-prime 0.1.20`, `Codex CLI 0.175.0`, `Claude Code 2.1.337`
 - **Protocol**: A local mock model issued identical workloads with approvals disabled; each number is the median end-to-end tool round-trip latency in milliseconds across 5 measured calls after 1 warm-up. Claude Code's Bash and native Grep / Glob tools were timed separately, and the chart bars plot Claude's faster tool on each row. Zero tool errors occurred.
 
-### Reproduce It Yourself
+## Reproduce the benchmarks
 
 1. **Re-run the full 3-OS comparison on GitHub Actions (no API key needed)**
 
-   Fork the repo and manually dispatch [`benchmark-harnesses.yml`](https://github.com/l1ngzi/pi-prime/blob/main/.github/workflows/benchmark-harnesses.yml) (cross-harness comparison) or [`benchmark.yml`](https://github.com/l1ngzi/pi-prime/blob/main/.github/workflows/benchmark.yml) (native shell parity). Both workflows use a built-in local mock model and accept custom npm version inputs.
+   Fork the repo and dispatch [`benchmark-harnesses.yml`](https://github.com/l1ngzi/pi-prime/blob/main/.github/workflows/benchmark-harnesses.yml) for the cross-harness comparison. Set the three npm versions and pass the full VS Code commit SHA in `vscode_commit` to use the same checkout on every runner. [`benchmark.yml`](https://github.com/l1ngzi/pi-prime/blob/main/.github/workflows/benchmark.yml) compares pi-prime directly with the native shell.
 
 2. **Verify fast-path parity locally against system tools**
 

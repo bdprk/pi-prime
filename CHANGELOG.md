@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.37] - 2026-12-18
+
+- **Breaking change** — Remove the `/review` command and the `review` tool. Ask the main agent for an independent review in chat. Change `-review` to `-spawn_agent` in tool settings if you previously disabled reviews.
+- Run the reviewer through a sequential `spawn_agent` call in a disposable Git copy. Pi queues new messages during the review. The main agent receives the report after the workspace is rechecked.
+- Show recent actions, including nested Code Mode calls, in a live Reviewer card. Expand it for a scrollable 12-line view, then read the report in place. Keep the original assignment searchable after compaction.
+- Restore the compact pi-prime startup label. Render multiline Code Mode read batches as expandable text and fold completed scripts with their results.
+- Preserve PowerShell search line numbers and line endings, match macOS disk usage formatting, and use SIMD Base64 on supported CPUs while retaining Rust 1.92 source builds.
+- Validate tool IDs, completed execution, and workload output in the cross-harness benchmark. Retain raw measurements and exclude invalid groups from medians and speedups.
+
 ## [0.1.36] - 2026-12-18
 
 - Publish the verified ESM tarball from a local path. Run npm's publish dry run before creating the GitHub release. This is the first npm release containing the changes in 0.1.35.
