@@ -3,7 +3,8 @@ set -euo pipefail
 
 # A release candidate must use the same ESM bundle and native build as CI.
 # Keep both the installed package and the corpus outside the source tree.
-bench="$RUNNER_TEMP/bench-pkg"
+scratch="$(cd "$RUNNER_TEMP" && pwd -P)"
+bench="$scratch/bench-pkg"
 mkdir -p "$bench"
 packages=(@earendil-works/pi-coding-agent)
 if [[ "$PI_PRIME_VER" == checkout ]]; then
@@ -13,7 +14,8 @@ if [[ "$PI_PRIME_VER" == checkout ]]; then
   npm run pack:extension
   dest="$bench/pi-prime-pkg"
   mkdir -p "$dest/bin"
-  tar -xzf "dist/pi-prime-$(node -p 'require("./package.json").version').tgz" -C "$dest" --strip-components=1
+  # Git Bash tar cannot reliably resolve a Windows drive path passed to -C.
+  (cd "$dest" && tar -xzf - --strip-components=1) < "dist/pi-prime-$(node -p 'require("./package.json").version').tgz"
   cp bin/pi-prime-terminal* "$dest/bin/"
   echo "Built checkout $GITHUB_SHA"
 else
@@ -45,8 +47,8 @@ if [[ "$1" == harnesses ]]; then
 fi
 
 [[ "$VSCODE_COMMIT" == HEAD || "$VSCODE_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1
-git init -q "$RUNNER_TEMP/vscode"
-cd "$RUNNER_TEMP/vscode"
+git init -q "$scratch/vscode"
+cd "$scratch/vscode"
 git fetch --depth=1 https://github.com/microsoft/vscode.git "$VSCODE_COMMIT"
 git checkout --detach FETCH_HEAD
 echo "Commit: $(git rev-parse HEAD)"
