@@ -74,6 +74,8 @@ The **high-speed filesystem** runs common searches, directory listings, and simp
 
 Use `rg -t ts -n 'parseConfig' src` to search TypeScript or `rg --files -g '*.ts' -g '!*.test.ts'` to list files without tests. Both can run in the helper. File types follow your installed ripgrep, and repeated searches by type can reuse the workspace index.
 
+For case-sensitive literal searches such as `rg -F 'parseConfig' src`, the warm index can skip large text files that cannot contain the query. The matcher checks every remaining candidate.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-en-dark.png">
@@ -117,6 +119,7 @@ Automatically folds passing test runs, repeated polling frames, and progress-bar
   </picture>
 </p>
 
+- **Literal paths** keep the leading `@` in file tools and terminal working directories. Use `@types/global.d.ts` and `types/global.d.ts` for the two distinct files.
 - **Smart Read anchors**: `forEdit: true` returns a clean `{ atLine, oldText }` slice with zero pagination noise while tracking verified read ranges and UTF-8 safety.
 - **Smart Edit precision**: Disambiguate duplicate matches with `atLine`, replace long read spans via `oldText` + `through` without echoing the body, receive minimal distinguishing candidates on ambiguity, and patch single failed batch items with a `retry` ID and corrected line number.
 
@@ -189,7 +192,12 @@ Run `/model` and start typing to fuzzy-search across all providers:
 
 - **Live TPS footer**: Native footer estimates streamed tokens per second across text, thinking, and tool calls with separate CJK and ASCII heuristics.
 - **Display-layer TUI redaction**: Automatically masks API keys, JWTs, private keys, and sensitive environment values on screen during screen sharing or recording—without altering model inputs or on-disk logs.
-- **Code Mode & provider hardening**: Scripts running past 12 seconds auto-background with `job_id` retrieval/cancel, dynamic tool discovery, and QuickJS line-accurate errors; includes OpenRouter transient `402` retries, Gemini prompt-prefix cache reuse (98.44% cache hit rate on Arena Lite), and Linux cgroup limit awareness.
+- **Code Mode** moves long scripts to the background after 12 seconds by default. Use `job_id` to collect or cancel them. QuickJS runs the script and V8 helps pinpoint syntax errors.
+- **Provider support** includes OpenRouter transient `402` retries, Gemini prompt-prefix cache reuse (98.44% cache hit rate on Arena Lite), and Linux cgroup limit awareness.
+
+**Interrupted during a file edit?** Reopen the saved session on the same branch or use `/reload`. If Pi shows an interrupted job, ask it to finish verification. A wait on the displayed `job_id` checks the script and the SHA-256 of written files, replays confirmed results and permits only new reads. A zero-length wait checks status. Cancelling discards the checkpoint and leaves file changes in place.
+
+Recovery covers scripts using only `read`, `edit` and `write`. It stops on an uncertain write, a changed file or a new mutation. Checkpoints can contain tool replies, including previously read text, under `pi-prime-recovery` in Pi’s agent directory. They are skipped if the secret scanner flags a reply or the snapshot exceeds 512 KiB. Collection or cancellation clears the record. Inactive records expire after 48 hours and are cleaned up when saved sessions open.
 
 </details>
 
@@ -218,6 +226,8 @@ pi install npm:pi-prime                # Install the extension
 pi -e npm:pi-prime                     # Try once without installing
 pi update --extension npm:pi-prime     # Update the extension
 ```
+
+The npm package loads one ESM bundle. Source checkouts keep the TypeScript entry point. To test the release package locally, run `npm ci --legacy-peer-deps`, `npm test` and `npm run pack:extension`. The last step installs the tarball from `dist/` in a temporary directory and exercises it through Pi.
 
 </details>
 

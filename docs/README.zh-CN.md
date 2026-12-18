@@ -74,6 +74,8 @@ pi install npm:pi-prime
 
 用 `rg -t ts -n 'parseConfig' src` 搜索 TypeScript 代码，或用 `rg --files -g '*.ts' -g '!*.test.ts'` 列出排除测试文件后的清单，两者都能走快路径。文件类型沿用本机 ripgrep 的定义，按类型重复搜索时可以复用工作区索引。
 
+用 `rg -F 'parseConfig' src` 这类区分大小写的字面量搜索时，已建好的索引可以跳过确定不含目标字串的大文本文件。其余候选文件仍由匹配器逐一核对。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/launch/fast-filesystem-zh-dark.png">
@@ -117,6 +119,7 @@ pi install npm:pi-prime
   </picture>
 </p>
 
+- **文件路径**和终端工作目录都保留开头的 `@`。`@types/global.d.ts` 和 `types/global.d.ts` 指向两个不同的文件。
 - **Smart Read 标记读取**：`forEdit: true` 直接返回干净的 `{ atLine, oldText }` 块，同时记录已读范围指纹并校验 UTF-8 与路径边界。
 - **Smart Edit 精准写入**：同名文本用 `atLine` 锁行，已读长代码块用 `oldText` + `through` 替换免复述全文；遇歧义返回最短区分候选块，批量编辑单条失败时只传 `retry` ID 与修正行号即可复核落盘。
 
@@ -189,7 +192,12 @@ pi install npm:pi-prime
 
 - **底栏实时 TPS 指示器**：在 Pi 原生底栏实时显示每秒输出速率（覆盖正文、思考与工具调用，中英文分别估算），响应快慢一目了然。
 - **TUI 显示层自动脱敏**：共享屏幕或录屏时，界面自动遮蔽 API Key、JWT、私钥与敏感环境变量值；脱敏仅作用于显示层，不破坏模型输入与磁盘完整日志。
-- **Code Mode 与服务商底座增强**：脚本超 12 秒自动转后台并用 `job_id` 取回或取消，支持动态工具发现与 QuickJS 报错行号定位；同时涵盖 OpenRouter 临时 `402` 重试、Gemini 提示前缀缓存保持（Arena Lite 实测缓存命中率 98.44%）及 Linux cgroup 资源限额感知。
+- **Code Mode** 默认在 12 秒后将长脚本转入后台，可用 `job_id` 取回结果或取消。脚本由 QuickJS 执行，语法出错时用 V8 辅助定位。
+- **服务商适配**支持 OpenRouter 临时 `402` 重试、Gemini 提示前缀缓存保持（Arena Lite 实测缓存命中率 98.44%）及 Linux cgroup 资源限额感知。
+
+**文件改到一半，Pi 中断了怎么办？** 重新打开已保存会话的原分支，或执行 `/reload`。如果看到中断提示，告诉 Pi「继续核验刚才的文件」。用提示里的 `job_id` 继续等待时，扩展会校验脚本和已写文件的 SHA-256，重放已确认的结果，后续只允许读取。等待时间设为 0 只查状态。取消会清除恢复记录，保留已写入的内容。
+
+恢复仅适用于只使用 `read`、`edit`、`write` 的脚本。写入结果不明、文件已变化或脚本还要继续写入时都会停下。临时记录保存在 Pi 的 agent 目录下的 `pi-prime-recovery`，可能包含之前读到的文本。敏感信息检测命中或整条记录超过 512 KiB 时跳过保存。取回结果或取消后清除记录。闲置记录在 48 小时后过期，打开已保存会话时清理。
 
 </details>
 
@@ -218,6 +226,8 @@ pi install npm:pi-prime                # 安装扩展
 pi -e npm:pi-prime                     # 不安装，单次临时试用
 pi update --extension npm:pi-prime     # 更新扩展
 ```
+
+npm 包只加载一个 ESM 扩展文件，源码开发仍使用 TypeScript 入口。要在本地验证发布包，依次运行 `npm ci --legacy-peer-deps`、`npm test` 和 `npm run pack:extension`。最后一步会把 `dist/` 下的压缩包安装进临时目录，再用 Pi 实测。
 
 </details>
 

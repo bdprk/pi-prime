@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+- Treat a leading `@` literally in file tools and terminal working directories. Editing `@types/global.d.ts` can no longer modify `types/global.d.ts` by mistake.
+- Recover interrupted file scripts in saved Pi sessions. Verify written bytes before resuming read-only checks, never repeat writes, and pause on ambiguous file state.
+- Use V8 diagnostics to locate syntax errors in Code Mode while keeping execution in QuickJS.
+- Ship the extension as a single ESM bundle with the native installer and Rust source fallback. Test the packed artifact through Pi before publication.
+- Skip impossible matches in large text files during indexed, case-sensitive literal searches. Limit the extra filter data to 8 MiB per process within the shared index budget.
+- Use TypeScript 7.1.2, Rust 1.100.1 and Node 26 in CI. Keep Node 22.19.0 as the minimum supported runtime.
+
 ## [0.1.34] - 2026-12-18
 
 - Accelerate ripgrep searches and file listings with `-t`, `-T`, mixed include and exclude globs, and multiple path globs. File types come from the installed `rg`. Repeated type-filtered searches can use the workspace content index.
