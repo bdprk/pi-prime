@@ -287,18 +287,21 @@ test("OpenRouter passes Pi's native idle warm request through unchanged", async 
 	const errors: unknown[] = [];
 	await session.bindExtensions({ onError: error => errors.push(error) });
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
-	const warms = () => sessionManager.getEntries().filter(entry => entry.type === "usage" && entry.kind === "cache_warm");
-	async function advanceToWarm(count: number) {
-		assert.equal(session.cacheWarmingStatus?.state, "scheduled", JSON.stringify(session.cacheWarmingStatus));
-		t.mock.timers.tick(54000);
-		for (let index = 0; index < 100 && warms().length < count; index++) await nextTick();
-		assert.equal(warms().length, count, JSON.stringify({ requests: payloads.length, status: session.cacheWarmingStatus, errors }));
-	}
 
 	await session.prompt("Original real input");
 	assert.equal(payloads.length, 1, "wait for the native timer before spending on the reply");
 	const originalTranscript = JSON.stringify(session.messages);
-	await advanceToWarm(1);
+	// Advancing the clock starts the refresh. Pi emits the usage entry when it finishes.
+	const warmed = new Promise<void>(resolve => {
+		t.after(session.subscribe(event => {
+			if (event.type === "entry_appended" && event.entry.type === "usage" && event.entry.kind === "cache_warm") resolve();
+		}));
+	});
+	assert.equal(session.cacheWarmingStatus?.state, "scheduled", JSON.stringify(session.cacheWarmingStatus));
+	t.mock.timers.tick(54000);
+	await warmed;
+	const warms = sessionManager.getEntries().filter(entry => entry.type === "usage" && entry.kind === "cache_warm");
+	assert.equal(warms.length, 1, JSON.stringify({ requests: payloads.length, status: session.cacheWarmingStatus, errors }));
 	assert.equal(payloads[1].max_tokens, 1);
 	assert.deepEqual(payloads[1].system, payloads[0].system);
 	assert.deepEqual(payloads[1].messages, payloads[0].messages);
