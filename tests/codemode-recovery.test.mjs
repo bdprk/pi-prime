@@ -11,6 +11,7 @@ function interrupt(t, scenario) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-prime-recovery-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 	const env = { ...process.env, PI_CODING_AGENT_DIR: join(dir, "agent"), PI_OFFLINE: "1" };
+	if (scenario === "unavailable") env.PI_PRIME_TERMINAL_BIN = join(dir, "missing-program");
 	delete env.NODE_TEST_CONTEXT;
 	const folder = join(env.PI_CODING_AGENT_DIR, "pi-prime-recovery");
 	const path = join(dir, "file.txt");
@@ -94,11 +95,16 @@ test("Pi reload in the same process keeps an interrupted background edit recover
 
 test("only a stopped owner on the original branch can offer recovery, and stale records expire", t => {
 	const f = interrupt(t, "normal");
-	const busy = f.checkpoint.replace(/\.\d+\.json$/, "." + process.pid + ".json");
+	const owner = /\.\d+-[a-f0-9]{16}\.json$/;
+	assert.match(f.checkpoint, owner);
+	const busy = f.checkpoint.replace(owner, "." + process.pid + ".json");
 	renameSync(f.checkpoint, busy);
 	assert.match(f.run("inspect").text, /hidden/);
-	renameSync(busy, f.checkpoint);
+	// The same live PID with a different creation stamp belongs to a new process.
+	const reused = f.checkpoint.replace(owner, "." + process.pid + "-0000000000000000.json");
+	renameSync(busy, reused);
 	assert.match(f.run("inspect").text, /visible/);
+	renameSync(reused, f.checkpoint);
 	assert.match(f.run("branch").text, /hidden/);
 	assert.ok(existsSync(f.checkpoint));
 	const expired = new Date(Date.now() - 49 * 60 * 60 * 1000);
@@ -119,6 +125,13 @@ test("a reply containing an environment secret skips persistence without blockin
 
 test("an unavailable checkpoint directory does not break the original file operation", t => {
 	interrupt(t, "storage");
+});
+
+test("file scripts can recover without the optional native process identity probe", t => {
+	const f = interrupt(t, "unavailable");
+	assert.match(f.checkpoint, /\.\d+\.json$/);
+	assert.match(f.run("resume").text, /verified AB/);
+	assert.equal(f.calls().filter(s => s.startsWith("edit ")).length, 1);
 });
 
 for (const scenario of ["uncertain", "changed"]) {

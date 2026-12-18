@@ -65,7 +65,7 @@ async function spawnShell({ binary, owner, shell, cmd, cwd, env, log }: Launch):
 
 // A missing key means inspection failed. Never infer that a session closed
 // from a permissions error, or discard a record we couldn't verify.
-async function stamps(binary: string, pids: number[]) {
+export async function stamps(binary: string, pids: number[]) {
   const result: Stamps = {};
   const ids = [...new Set(pids)];
   for (let i = 0; i < ids.length; i += 512) {

@@ -3,6 +3,8 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync
 import { isAbsolute, join } from "node:path";
 import { getAgentDir, VERSION, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { onFileWritten, openRegularForRead, validateDevicePath } from "../file-contract.ts";
+import { stamps } from "../terminal/detached.ts";
+import { resolveBinaryPath } from "../terminal/runtime.ts";
 import { redactArgs } from "../tui-redaction/scanner.ts";
 import { DEFAULT_CODEMODE_YIELD_MS } from "./options.ts";
 
@@ -58,27 +60,46 @@ function remove(file: string) {
 	try { unlinkSync(file); } catch { /* Best effort. Other sessions can claim stale jobs. */ }
 }
 
-function inactive(pid: number) {
-	if (pid === 0) return true;
-	try { process.kill(pid, 0); return false; }
-	catch (err) { return (err as NodeJS.ErrnoException).code === "ESRCH"; }
+// A PID may have been recycled before Pi restarts. Use the terminal's existing
+// process identity probe, and retain the PID-only guard if the helper is absent.
+async function processStamp(pid: number) {
+	try {
+		const start = (await stamps(resolveBinaryPath(), [pid]))[pid];
+		return start ? hash(start).slice(0, 16) : start;
+	} catch { return undefined; }
 }
 
-export function interruptedScripts(ctx: ExtensionContext): Map<string, Checkpoint> {
+let owner: Promise<string> | undefined;
+function currentOwner() {
+	return owner ??= processStamp(process.pid).then(stamp => stamp ? process.pid + "-" + stamp : String(process.pid));
+}
+
+async function inactive(pid: number, recorded?: string) {
+	if (pid === 0) return true;
+	try { process.kill(pid, 0); }
+	catch (err) { if ((err as NodeJS.ErrnoException).code === "ESRCH") return true; }
+	if (!recorded) return false;
+	const live = await processStamp(pid);
+	return live !== undefined && live !== recorded;
+}
+
+export async function interruptedScripts(ctx: ExtensionContext) {
 	const pending = new Map<string, Checkpoint>();
 	const prefix = scope(ctx);
 	if (!prefix) return pending;
 	let files: string[];
 	try { files = readdirSync(directory()); } catch { return pending; }
 	for (const file of files) {
-		const match = /^([a-f0-9]{64}-)(cm_\d{14})\.(\d+)\.json(\.tmp)?$/.exec(file);
-		if (!match || !inactive(Number(match[3]))) continue;
+		const match = /^([a-f0-9]{64}-)(cm_\d{14})\.(\d+)(?:-([a-f0-9]{16}))?\.json(\.tmp)?$/.exec(file);
+		if (!match) continue;
 		const path = join(directory(), file);
 		try {
 			const stat = lstatSync(path);
 			if (!stat.isFile()) continue;
-			if (match[4] || Date.now() - stat.mtimeMs > MAX_AGE) { remove(path); continue; }
-			if (match[1] !== prefix || stat.size > MAX_BYTES) continue;
+			const stale = match[5] || Date.now() - stat.mtimeMs > MAX_AGE;
+			if (!stale && (match[1] !== prefix || stat.size > MAX_BYTES)) continue;
+			if (!(await inactive(Number(match[3]), match[4]))) continue;
+			if (stale) { remove(path); continue; }
 			const data: Snapshot = JSON.parse(readFileSync(path, "utf8"));
 			if (data.version !== VERSION_KEY || !Array.isArray(data.steps) || !data.steps.length) continue;
 			const call = findSource(ctx, key => key === data.source);
@@ -102,6 +123,7 @@ const uncertain = "A file operation has no confirmed result. Check the affected 
 
 export class Checkpoint {
 	private file?: string;
+	private owned?: string;
 	private stopped = false;
 	private issued = 0;
 	private delivered = 0;
@@ -119,13 +141,13 @@ export class Checkpoint {
 
 	get recovering() { return this.replay; }
 
-	private path(pid: number) { return join(directory(), this.prefix + this.id + "." + pid + ".json"); }
+	private path(owner: string) { return join(directory(), this.prefix + this.id + "." + owner + ".json"); }
 
 	// Write intent before dispatch and the receipt before replying to QuickJS.
 	// A process death on either side of rename leaves one complete snapshot.
 	private save() {
-		if (this.stopped) return;
-		const file = this.path(process.pid);
+		if (this.stopped || !this.owned) return;
+		const file = this.owned;
 		const temp = file + ".tmp";
 		try {
 			// Redacted values would change the script's behavior. Skip recovery
@@ -152,8 +174,8 @@ export class Checkpoint {
 
 	interrupt() {
 		this.stopped = true;
-		if (this.file !== this.path(process.pid)) return;
-		try { renameSync(this.file, this.path(0)); } catch { /* A crash is detected by the owner PID. */ }
+		if (!this.file || this.file !== this.owned) return;
+		try { renameSync(this.file, this.path("0")); } catch { /* A crash is detected by the owner PID. */ }
 		this.file = undefined;
 	}
 
@@ -167,12 +189,13 @@ export class Checkpoint {
 	}
 
 	async claim(ctx: ExtensionToolContext, signal?: AbortSignal) {
+		this.owned = this.path(await currentOwner());
+		signal?.throwIfAborted();
 		const source = this.prefix === scope(ctx) && findSource(ctx, key => key === this.data.source);
 		if (!source || !this.file) throw new Error("The script is no longer on this branch or its store changed.");
-		const owned = this.path(process.pid);
-		try { renameSync(this.file, owned); }
+		try { renameSync(this.file, this.owned); }
 		catch { throw new Error("This recovery has already been claimed or discarded."); }
-		this.file = owned;
+		this.file = this.owned;
 		try {
 			if (this.data.blocked) throw new Error(this.data.blocked);
 			const files = new Map<string, NonNullable<Step["written"]>>();
@@ -283,10 +306,13 @@ export class Checkpoint {
 			}
 			const step: Step = { name, request };
 			const position = this.data.steps.push(step);
-			if (name !== "read") {
-				this.lastWrite = position;
-				this.save();
+			if (name !== "read") this.lastWrite = position;
+			if (this.lastWrite && !this.owned) {
+				// Keep calls issued together in order while the first write probes ownership.
+				this.owned = this.path(await currentOwner());
+				options?.signal?.throwIfAborted();
 			}
+			if (name !== "read") this.save();
 			let result: Outcome;
 			try {
 				result = name === "read" ? await execute(name, args, options) :

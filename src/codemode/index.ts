@@ -162,9 +162,12 @@ export default function codemode(pi: ExtensionAPI): void {
 	};
 
 	// Register lifecycle cleanup before configureToolMode so single-slot test mocks keep mode handlers intact.
-	const restore = (ctx: ExtensionContext, reason: string) => {
+	const restore = async (ctx: ExtensionContext, reason: string) => {
 		resetJobs(reason);
-		interrupted = interruptedScripts(ctx);
+		const epoch = sessionEpoch;
+		const pending = await interruptedScripts(ctx);
+		if (epoch !== sessionEpoch) return;
+		interrupted = pending;
 		if (interrupted.size && ctx.hasUI) {
 			ctx.ui.notify(`Interrupted file script: ${[...interrupted.keys()].join(", ")}. Ask Pi to resume verification or cancel.`, "info");
 		}
@@ -373,8 +376,8 @@ export default function codemode(pi: ExtensionAPI): void {
 					if (!jobs.has(checkpoint.id)) {
 						checkpoint.interrupt();
 						if (epoch === sessionEpoch) {
-							const retry = interruptedScripts(ctx).get(checkpoint.id);
-							if (retry) interrupted.set(checkpoint.id, retry);
+							const retry = (await interruptedScripts(ctx)).get(checkpoint.id);
+							if (retry && epoch === sessionEpoch) interrupted.set(checkpoint.id, retry);
 						}
 					}
 				}
