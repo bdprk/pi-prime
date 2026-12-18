@@ -4,20 +4,23 @@ on:
   workflow_dispatch:
     inputs:
       pi_prime_version:
-        description: "Published npm version of pi-prime"
+        description: "Published pi-prime version or npm tag"
         required: false
-        default: "0.1.20"
+        default: "latest"
         type: string
       codex_version:
-        description: "Published npm version of @openai/codex"
+        description: "Published @openai/codex version or npm tag"
         required: false
-        default: "0.175.0"
+        default: "latest"
         type: string
       claude_code_version:
-        description: "Published npm version of @anthropic-ai/claude-code"
+        description: "Published @anthropic-ai/claude-code version or npm tag"
         required: false
-        default: "2.1.337"
+        default: "latest"
         type: string
+
+permissions:
+  contents: read
 
 jobs:
   compare:
@@ -29,9 +32,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version-file: .node-version
 
       - name: Ensure ripgrep is available (Linux)
         if: runner.os == 'Linux'
@@ -64,13 +70,14 @@ jobs:
       - name: Install published releases from npm (pi-prime, Codex CLI, Claude Code)
         shell: bash
         env:
-          PI_PRIME_VER: ${{ inputs.pi_prime_version || '0.1.20' }}
-          CODEX_VER: ${{ inputs.codex_version || '0.175.0' }}
-          CLAUDE_VER: ${{ inputs.claude_code_version || '2.1.337' }}
+          PI_PRIME_VER: ${{ inputs.pi_prime_version || 'latest' }}
+          CODEX_VER: ${{ inputs.codex_version || 'latest' }}
+          CLAUDE_VER: ${{ inputs.claude_code_version || 'latest' }}
         run: |
           mkdir -p "$RUNNER_TEMP/bench-pkg"
           cd "$RUNNER_TEMP/bench-pkg"
           npm init -y >/dev/null
+          npm pkg set --json 'allowScripts={"pi-prime":true,"@anthropic-ai/claude-code":true}'
           npm install \
             "pi-prime@${PI_PRIME_VER}" \
             @earendil-works/pi-coding-agent \
@@ -78,7 +85,6 @@ jobs:
             "@anthropic-ai/claude-code@${CLAUDE_VER}" \
             --omit=dev --legacy-peer-deps --no-audit --no-fund
           mv "$RUNNER_TEMP/bench-pkg/node_modules/pi-prime" "$RUNNER_TEMP/bench-pkg/pi-prime-pkg"
-          node "$RUNNER_TEMP/bench-pkg/node_modules/@anthropic-ai/claude-code/install.cjs" || true
           echo "=== Installed versions ==="
           node "$RUNNER_TEMP/bench-pkg/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" --version
           node "$RUNNER_TEMP/bench-pkg/node_modules/@openai/codex/bin/codex.js" --version
@@ -95,15 +101,12 @@ jobs:
       - name: Run symmetric 3-harness benchmark via localhost mock LLM loop
         shell: bash
         env:
-          PI_PRIME_VER: ${{ inputs.pi_prime_version || '0.1.20' }}
-          CODEX_VER: ${{ inputs.codex_version || '0.175.0' }}
-          CLAUDE_VER: ${{ inputs.claude_code_version || '2.1.337' }}
           RUNNER_OS_NAME: ${{ runner.os }}
         run: |
           cat <<'EOF' > "$RUNNER_TEMP/run-harness-compare.mjs"
           import http from "node:http";
           import { spawn } from "node:child_process";
-          import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+          import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
           import { arch, cpus, homedir, platform } from "node:os";
           import { join } from "node:path";
           import { performance } from "node:perf_hooks";
@@ -113,10 +116,14 @@ jobs:
           const repoDir = join(tempDir, "vscode");
           const isWin = process.platform === "win32";
 
-          const piCli = join(benchPkg, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
+          const installedVersion = dir => JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
+          const piHost = join(benchPkg, "node_modules/@earendil-works/pi-coding-agent");
+          const piCli = join(piHost, "dist/bundle/cli.js");
           const piPrimeEntry = join(benchPkg, "pi-prime-pkg");
-          const codexCli = join(benchPkg, "node_modules/@openai/codex/bin/codex.js");
-          const claudeExe = join(benchPkg, "node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+          const codexRoot = join(benchPkg, "node_modules/@openai/codex");
+          const claudeRoot = join(benchPkg, "node_modules/@anthropic-ai/claude-code");
+          const codexCli = join(codexRoot, "bin/codex.js");
+          const claudeExe = join(claudeRoot, "bin/claude.exe");
 
           function median(values) {
             const sorted = [...values].sort((a, b) => a - b);
@@ -147,7 +154,16 @@ jobs:
           const commit = (await runRawShell("git rev-parse --short HEAD")).out.trim();
           const tracked = (await runRawShell(isWin ? "(git ls-files).Count" : "git ls-files | wc -l")).out.trim();
           await runRawShell(isWin ? "Get-ChildItem src -Recurse -File -Name | Out-Null" : "find src -type f >/dev/null 2>&1");
-          await runRawShell("rg -l 'registerAction2' src >/dev/null 2>&1 || true");
+          await runRawShell("rg -l 'registerAction2' src");
+
+          // A CLI can exit successfully without answering a mock tool call.
+          function checkSession(name, code, steps, records, stderr) {
+            const expected = steps.filter(s => s.phase === "timed").length;
+            const timed = records.filter(r => r.phase === "timed");
+            if (code !== 0 || timed.length !== expected) {
+              throw new Error(`${name} exited ${code} with ${timed.length}/${expected} timed results. ${stderr.slice(-600)}`);
+            }
+          }
 
           // Generic Anthropic-Messages mock server runner (used symmetrically for BOTH pi+pi-prime AND Claude Code)
           async function runAnthropicHarness({ harnessName, spawnCmd, spawnArgs, envBuilder, steps, timeoutMs = 180_000 }) {
@@ -280,9 +296,7 @@ jobs:
             server.closeAllConnections();
             server.close();
             if (cleanup) cleanup();
-            if (code !== 0) {
-              console.error(`[WARN] ${harnessName} exited ${code}: ${stderr.slice(-600)}`);
-            }
+            checkSession(harnessName, code, steps, records, stderr);
             return { code, turn0Bytes, turn0Tools, records };
           }
 
@@ -404,9 +418,7 @@ jobs:
             server.closeAllConnections();
             server.close();
             safeRm(codexHome);
-            if (code !== 0) {
-              console.error(`[WARN] codex exited ${code}: ${stderr.slice(-600)}`);
-            }
+            checkSession("codex", code, steps, records, stderr);
             return { code, turn0Bytes, turn0Tools, records };
           }
 
@@ -506,7 +518,7 @@ jobs:
                 },
                 {
                   id: "ubiquitous_grep",
-                  label: "Ubiquitous code search (2273 files: rg -l / Claude Grep)",
+                  label: "Ubiquitous code search (rg -l / Claude Grep)",
                   pi: { tool: "exec_command", input: { cmd: "rg -l 'DisposableStore' src" }, warmTrigram: true },
                   codex: { tool: "exec_command", input: { cmd: "rg -l 'DisposableStore' src" } },
                   claudeBash: { tool: "Bash", input: { command: "rg -l 'DisposableStore' src" } },
@@ -529,7 +541,7 @@ jobs:
                 },
                 {
                   id: "gci_full",
-                  label: "Full 14882-file listing (Get-ChildItem -Recurse -File -Name)",
+                  label: "Full source listing (Get-ChildItem -Recurse -File -Name)",
                   pi: { tool: "exec_command", input: { cmd: "Get-ChildItem src -Recurse -File -Name" } },
                   codex: { tool: "exec_command", input: { cmd: "Get-ChildItem src -Recurse -File -Name" } },
                   claudeBash: { tool: "Bash", input: { command: "find src -type f" } },
@@ -559,7 +571,7 @@ jobs:
                 },
                 {
                   id: "ubiquitous_grep",
-                  label: "Ubiquitous code search (2273 files: rg -l / Claude Grep)",
+                  label: "Ubiquitous code search (rg -l / Claude Grep)",
                   pi: { tool: "exec_command", input: { cmd: "rg -l 'DisposableStore' src" }, warmTrigram: true },
                   codex: { tool: "exec_command", input: { cmd: "rg -l 'DisposableStore' src" } },
                   claudeBash: { tool: "Bash", input: { command: "rg -l 'DisposableStore' src" } },
@@ -727,9 +739,10 @@ jobs:
               node: process.version,
               corpus: `microsoft/vscode@${commit} (${tracked} tracked files)`,
               versions: {
-                pi_prime: process.env.PI_PRIME_VER,
-                codex: process.env.CODEX_VER,
-                claude_code: process.env.CLAUDE_VER,
+                pi: installedVersion(piHost),
+                pi_prime: installedVersion(piPrimeEntry),
+                codex: installedVersion(codexRoot),
+                claude_code: installedVersion(claudeRoot),
               },
               trigram_warm_probe_ms: trigramWarmMs,
             },
@@ -752,6 +765,7 @@ jobs:
             const pCl = progressNoise.claude_code;
             const md = [
               `## Head-to-Head Harness Comparison — ${report.env.runner} (\`${report.env.platform}\`, ${report.env.cpus} vCPU)`,
+              `Node \`${report.env.node}\` · Pi \`${report.env.versions.pi}\``,
               `Corpus: \`${report.env.corpus}\` · \`pi-prime@${report.env.versions.pi_prime}\` vs \`@openai/codex@${report.env.versions.codex}\` vs \`@anthropic-ai/claude-code@${report.env.versions.claude_code}\``,
               `Symmetric localhost mock LLM loop · Fastest zero-prompt/zero-sandbox mode for all harnesses · Median of ${ITERS} warm runs`,
               "",

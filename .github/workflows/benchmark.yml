@@ -4,10 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Published npm version of pi-prime to benchmark"
+        description: "Published pi-prime version or npm tag"
         required: false
-        default: "0.1.20"
+        default: "latest"
         type: string
+
+permissions:
+  contents: read
 
 jobs:
   benchmark:
@@ -19,9 +22,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version-file: .node-version
 
       - name: Ensure ripgrep is available (Linux)
         if: runner.os == 'Linux'
@@ -54,13 +60,14 @@ jobs:
       - name: Install published pi-prime from npm
         shell: bash
         env:
-          BENCH_VERSION: ${{ inputs.version || '0.1.20' }}
+          BENCH_VERSION: ${{ inputs.version || 'latest' }}
         run: |
           mkdir -p "$RUNNER_TEMP/bench-pkg"
           cd "$RUNNER_TEMP/bench-pkg"
           npm init -y >/dev/null
-          npm install "pi-prime@${BENCH_VERSION}" @earendil-works/pi-coding-agent --omit=dev --legacy-peer-deps
-          # Move pi-prime beside node_modules so Node 22 --experimental-transform-types loads it while resolving peer deps
+          npm pkg set --json 'allowScripts={"pi-prime":true}'
+          npm install "pi-prime@${BENCH_VERSION}" @earendil-works/pi-coding-agent tsx --omit=dev --legacy-peer-deps --no-audit --no-fund
+          # Historical TypeScript packages must be loaded outside node_modules.
           mv "$RUNNER_TEMP/bench-pkg/node_modules/pi-prime" "$RUNNER_TEMP/bench-pkg/pi-prime-pkg"
           ls -lh "$RUNNER_TEMP/bench-pkg/pi-prime-pkg/bin/"
 
@@ -75,10 +82,9 @@ jobs:
       - name: Run standardized benchmark suite
         shell: bash
         env:
-          BENCH_VERSION: ${{ inputs.version || '0.1.20' }}
           RUNNER_OS_NAME: ${{ runner.os }}
         run: |
-          cat <<'EOF' > "$RUNNER_TEMP/run-bench.mjs"
+          cat <<'EOF' > "$RUNNER_TEMP/bench-pkg/run-bench.mjs"
           import { spawn } from "node:child_process";
           import { appendFileSync, readFileSync } from "node:fs";
           import { cpus, platform, arch } from "node:os";
@@ -92,7 +98,12 @@ jobs:
           const isWin = process.platform === "win32";
 
           // Historical packages expose the sources. New releases export both benchmark APIs from the bundle.
-          const [entry] = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")).pi.extensions;
+          const pkg = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8"));
+          const [entry] = pkg.pi.extensions;
+          if (entry.endsWith(".ts")) {
+            const { register } = await import("tsx/esm/api");
+            register();
+          }
           const load = path => import(pathToFileURL(join(pkgRoot, entry.endsWith(".js") ? entry : path)).href);
           const { TerminalRuntime } = await load("src/terminal/runtime.ts");
           const { redactSecrets } = await load("src/tui-redaction.ts");
@@ -144,7 +155,7 @@ jobs:
           const commit = (await runShell("git rev-parse --short HEAD")).out.trim();
           const tracked = (await runShell(isWin ? "(git ls-files).Count" : "git ls-files | wc -l")).out.trim();
           await runShell(isWin ? "Get-ChildItem src -Recurse -File -Name | Out-Null" : "find src -type f >/dev/null 2>&1");
-          await runShell("rg -l 'registerAction2' src >/dev/null 2>&1 || true");
+          await runShell("rg -l 'registerAction2' src");
 
           const rt = new TerminalRuntime();
           try {
@@ -368,7 +379,7 @@ jobs:
                 platform: `${platform()}-${arch()}`,
                 cpus: cpus().length,
                 node: process.version,
-                pi_prime: process.env.BENCH_VERSION,
+                pi_prime: pkg.version,
                 corpus: `microsoft/vscode@${commit} (${tracked} tracked files)`,
                 trigram_warm_probe_ms: trigramWarmProbeMs,
               },
@@ -423,4 +434,4 @@ jobs:
             await rt.dispose();
           }
           EOF
-          node --experimental-transform-types "$RUNNER_TEMP/run-bench.mjs"
+          node "$RUNNER_TEMP/bench-pkg/run-bench.mjs"
