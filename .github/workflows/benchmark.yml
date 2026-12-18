@@ -4,9 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Published pi-prime version or npm tag"
+        description: "pi-prime npm version, tag, or checkout to build this revision"
         required: false
         default: "latest"
+        type: string
+      vscode_commit:
+        description: "Optional full microsoft/vscode commit SHA for reproducible comparisons"
+        required: false
         type: string
 
 permissions:
@@ -58,27 +62,12 @@ jobs:
           pwsh --version
           rg --version | Select-Object -First 1
 
-      - name: Install published pi-prime from npm
+      - name: Prepare benchmark package and corpus
         shell: bash
         env:
-          BENCH_VERSION: ${{ inputs.version || 'latest' }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/bench-pkg"
-          cd "$RUNNER_TEMP/bench-pkg"
-          npm init -y >/dev/null
-          npm pkg set --json 'allowScripts={"pi-prime":true}'
-          npm install "pi-prime@${BENCH_VERSION}" @earendil-works/pi-coding-agent tsx --omit=dev --legacy-peer-deps --no-audit --no-fund
-          # Historical TypeScript packages must be loaded outside node_modules.
-          mv "$RUNNER_TEMP/bench-pkg/node_modules/pi-prime" "$RUNNER_TEMP/bench-pkg/pi-prime-pkg"
-          ls -lh "$RUNNER_TEMP/bench-pkg/pi-prime-pkg/bin/"
-
-      - name: Clone public benchmark corpus (microsoft/vscode)
-        shell: bash
-        run: |
-          git clone --depth=1 https://github.com/microsoft/vscode.git "$RUNNER_TEMP/vscode"
-          cd "$RUNNER_TEMP/vscode"
-          echo "Commit: $(git rev-parse --short HEAD)"
-          echo "Tracked files: $(git ls-files | wc -l)"
+          PI_PRIME_VER: ${{ inputs.version || 'latest' }}
+          VSCODE_COMMIT: ${{ inputs.vscode_commit || 'HEAD' }}
+        run: bash .github/prepare-benchmark.sh shell
 
       - name: Run standardized benchmark suite
         shell: bash
@@ -87,7 +76,7 @@ jobs:
         run: |
           cat <<'EOF' > "$RUNNER_TEMP/bench-pkg/run-bench.mjs"
           import { spawn } from "node:child_process";
-          import { appendFileSync, readFileSync } from "node:fs";
+          import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
           import { cpus, platform, arch } from "node:os";
           import { join } from "node:path";
           import { performance } from "node:perf_hooks";
@@ -161,6 +150,7 @@ jobs:
             process.env.PI_PRIME_FAST_PATH = fastPath ? "1" : "0";
             const t0 = performance.now();
             const res = await rt.exec({ cmd, cwd, yield_time_ms: 120_000, max_output_tokens: 64_000 });
+            if (res.exit_code !== 0 || res.session_id != null || res.log_truncated) throw Error("Incomplete pi-prime command: " + cmd);
             return {
               ms: performance.now() - t0,
               code: res.exit_code ?? -1,
@@ -318,22 +308,29 @@ jobs:
               let baseSample = null;
               for (let i = 0; i < c.iters; i++) {
                 const r = await runShell(c.cmd);
+                if (r.code !== 0 || !lineCount(r.out) || (baseSample && lineCount(baseSample.out) !== lineCount(r.out))) {
+                  throw Error("Unstable shell baseline: " + c.name);
+                }
                 baseTimes.push(r.ms);
                 if (!baseSample) baseSample = r;
               }
 
               const firstPrime = await runPrime(rt, c.cmd);
+              const full = r => r.fullPath ? readFileSync(r.fullPath, "utf8") : r.out;
+              const expectedLines = lineCount(baseSample.out);
+              if (lineCount(full(firstPrime)) !== expectedLines) throw Error("Invalid warmup: " + c.name);
               const primeTimes = [];
               let primeSample = firstPrime;
               for (let i = 0; i < c.iters; i++) {
                 const r = await runPrime(rt, c.cmd);
+                if (lineCount(full(r)) !== expectedLines) throw Error("Mismatched line count: " + c.name);
                 primeTimes.push(r.ms);
                 primeSample = r;
               }
 
               const baseMed = median(baseTimes);
               const primeMed = median(primeTimes);
-              const primeFullOut = primeSample.fullPath ? readFileSync(primeSample.fullPath, "utf8") : primeSample.out;
+              const primeFullOut = full(primeSample);
               const parity =
                 baseSample.code === primeSample.code &&
                 lineCount(baseSample.out) === lineCount(primeFullOut);
@@ -341,6 +338,8 @@ jobs:
               shellResults.push({
                 name: c.name,
                 label: c.label,
+                baseline_runs_ms: baseTimes,
+                prime_runs_ms: primeTimes,
                 baseline_ms: Number(baseMed.toFixed(2)),
                 prime_first_ms: Number(firstPrime.ms.toFixed(2)),
                 prime_ms: Number(primeMed.toFixed(2)),
@@ -362,11 +361,13 @@ jobs:
             const viaShellTimes = [];
             for (let i = 0; i < N_DIRECT; i++) {
               const r = await runPrime(rt, directCmd, { fastPath: false });
+              if (r.out.trim() !== commit) throw Error("Unexpected shell revision");
               viaShellTimes.push(r.ms);
             }
             const directTimes = [];
             for (let i = 0; i < N_DIRECT; i++) {
               const r = await runPrime(rt, directCmd, { fastPath: true });
+              if (r.out.trim() !== commit) throw Error("Unexpected direct revision");
               directTimes.push(r.ms);
             }
             const viaShellMed = median(viaShellTimes);
@@ -378,6 +379,9 @@ jobs:
               : `node -e 'for(let i=1;i<=5000;i++){process.stdout.write("\\rCompiling crate "+i+"/5000 ["+"#".repeat(i%40)+"] "+(i/50).toFixed(1)+"%");} process.stdout.write("\\nFinished release build in 12.4s\\n");'`;
             const rawProgress = await runShell(progressCmd);
             const primeProgress = await runPrime(rt, progressCmd);
+            if (rawProgress.code !== 0 || ![rawProgress, primeProgress].every(r => r.out.includes("Finished release build in 12.4s"))) {
+              throw Error("Incomplete progress stream");
+            }
             const rawBytes = Buffer.byteLength(rawProgress.out, "utf8");
             const foldedBytes = Buffer.byteLength(primeProgress.out, "utf8");
 
@@ -401,6 +405,7 @@ jobs:
                 cpus: cpus().length,
                 node: process.version,
                 pi_prime: pkg.version,
+                git_head: pkg.gitHead,
                 corpus: `microsoft/vscode@${commit} (${tracked} tracked files)`,
                 trigram_warm_probe_ms: trigramWarmProbeMs,
               },
@@ -427,6 +432,7 @@ jobs:
               },
             };
 
+            writeFileSync(join(tempDir, "benchmark-shell.json"), JSON.stringify(report, null, 2) + "\n");
             console.log(JSON.stringify(report, null, 2));
 
             if (process.env.GITHUB_STEP_SUMMARY) {
@@ -458,3 +464,10 @@ jobs:
           }
           EOF
           node "$RUNNER_TEMP/bench-pkg/run-bench.mjs"
+
+      - name: Save shell samples
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shell-samples-${{ runner.os }}
+          path: ${{ runner.temp }}/benchmark-shell.json
+          if-no-files-found: error

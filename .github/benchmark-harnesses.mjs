@@ -594,6 +594,7 @@ const report = {
     node: process.version,
     corpus: `microsoft/vscode@${commit} (${tracked} tracked files)`,
     corpus_sha: corpusSha,
+    git_head: JSON.parse(readFileSync(join(piPrimeEntry, "package.json"), "utf8")).gitHead,
     versions: {
       pi: installedVersion(piHost),
       pi_prime: installedVersion(piPrimeEntry),

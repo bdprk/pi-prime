@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       pi_prime_version:
-        description: "Published pi-prime version or npm tag"
+        description: "pi-prime npm version, tag, or checkout to build this revision"
         required: false
         default: "latest"
         type: string
@@ -72,41 +72,14 @@ jobs:
           pwsh --version
           rg --version | Select-Object -First 1
 
-      - name: Install published releases from npm (pi-prime, Codex CLI, Claude Code)
+      - name: Prepare benchmark package and corpus
         shell: bash
         env:
           PI_PRIME_VER: ${{ inputs.pi_prime_version || 'latest' }}
           CODEX_VER: ${{ inputs.codex_version || 'latest' }}
           CLAUDE_VER: ${{ inputs.claude_code_version || 'latest' }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/bench-pkg"
-          cd "$RUNNER_TEMP/bench-pkg"
-          npm init -y >/dev/null
-          npm pkg set --json 'allowScripts={"pi-prime":true,"@anthropic-ai/claude-code":true}'
-          npm install \
-            "pi-prime@${PI_PRIME_VER}" \
-            @earendil-works/pi-coding-agent \
-            "@openai/codex@${CODEX_VER}" \
-            "@anthropic-ai/claude-code@${CLAUDE_VER}" \
-            --omit=dev --legacy-peer-deps --no-audit --no-fund
-          mv "$RUNNER_TEMP/bench-pkg/node_modules/pi-prime" "$RUNNER_TEMP/bench-pkg/pi-prime-pkg"
-          echo "=== Installed versions ==="
-          node "$RUNNER_TEMP/bench-pkg/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" --version
-          node "$RUNNER_TEMP/bench-pkg/node_modules/@openai/codex/bin/codex.js" --version
-          "$RUNNER_TEMP/bench-pkg/node_modules/@anthropic-ai/claude-code/bin/claude.exe" --version
-
-      - name: Clone public benchmark corpus (microsoft/vscode)
-        shell: bash
-        env:
           VSCODE_COMMIT: ${{ inputs.vscode_commit || 'HEAD' }}
-        run: |
-          [[ "$VSCODE_COMMIT" == HEAD || "$VSCODE_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1
-          git init -q "$RUNNER_TEMP/vscode"
-          cd "$RUNNER_TEMP/vscode"
-          git fetch --depth=1 https://github.com/microsoft/vscode.git "$VSCODE_COMMIT"
-          git checkout --detach FETCH_HEAD
-          echo "Commit: $(git rev-parse HEAD)"
-          echo "Tracked files: $(git ls-files | wc -l)"
+        run: bash .github/prepare-benchmark.sh harnesses
 
       - name: Run symmetric 3-harness benchmark via localhost mock LLM loop
         env:
