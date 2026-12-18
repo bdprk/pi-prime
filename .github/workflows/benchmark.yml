@@ -120,6 +120,17 @@ jobs:
             return trimmed ? trimmed.split(/\r?\n/).length : 0;
           }
 
+          function compareText(shell, prime) {
+            if (shell === prime) return "Identical";
+            const normalize = s => s.replaceAll("\r\n", "\n").replace(/\n$/, "");
+            const a = normalize(shell);
+            const b = normalize(prime);
+            if (a === b) return "Line endings";
+            // Keep duplicates and whitespace. Even one changed line number matters.
+            const sorted = s => s.split("\n").sort().join("\n");
+            return sorted(a) === sorted(b) ? "Line order" : "Different lines";
+          }
+
           function runShell(cmd, cwd = repoDir) {
             return new Promise((resolve, reject) => {
               const t0 = performance.now();
@@ -328,11 +339,14 @@ jobs:
                 prime_first_ms: Number(firstPrime.ms.toFixed(2)),
                 prime_ms: Number(primeMed.toFixed(2)),
                 speedup: Number((baseMed / primeMed).toFixed(1)),
+                baseline_exit_code: baseSample.code,
+                prime_exit_code: primeSample.code,
                 baseline_lines: lineCount(baseSample.out),
                 prime_lines: lineCount(primeFullOut),
                 spilled: Boolean(primeSample.fullPath),
                 parity,
-                exact_text: baseSample.out.trim() === primeFullOut.trim(),
+                exact_text: baseSample.out === primeFullOut,
+                text_comparison: compareText(baseSample.out, primeFullOut),
               });
             }
 
@@ -412,16 +426,18 @@ jobs:
             if (process.env.GITHUB_STEP_SUMMARY) {
               const shellName = isWin ? "pwsh" : "bash";
               const rows = shellResults
-                .map(r => `| ${r.label.replaceAll("|", "\\|")} | ${r.baseline_ms} ms | **${r.prime_ms} ms** | **${r.speedup}×** | ${r.parity ? "✅" : "⚠️"} (${r.prime_lines} lines) |`)
+                .map(r => `| ${r.label.replaceAll("|", "\\|")} | ${r.baseline_ms} ms | **${r.prime_ms} ms** | **${r.speedup}×** | ${r.parity ? "✅" : "⚠️"} (${r.prime_lines} lines) | ${r.text_comparison} |`)
                 .join("\n");
               const md = [
                 `## pi-prime@${report.env.pi_prime} — ${report.env.runner} (\`${report.env.platform}\`, ${report.env.cpus} vCPU)`,
                 `Corpus: \`${report.env.corpus}\` · Node \`${report.env.node}\``,
                 "",
                 `### Transparent Shell Fast-Path (median of 5 runs, same shell commands)`,
-                `| Workload | Baseline (${shellName}) | pi-prime | Speedup | Exit code and line count |`,
-                `|---|---:|---:|---:|:---:|`,
+                `| Workload | Baseline (${shellName}) | pi-prime | Speedup | Exit code and line count | Output comparison |`,
+                `|---|---:|---:|---:|:---:|---|`,
                 rows,
+                "",
+                "Line order compares all lines after normalizing line endings. An unordered listing can return different files when limited to the first 20.",
                 "",
                 `### Runtime Overhead & Guardrails`,
                 `- **Direct-Exec (\`git rev-parse --short HEAD\`, median of ${N_DIRECT})**: ${viaShellMed.toFixed(2)} ms (${shellName}) → **${directMed.toFixed(2)} ms** (**${report.direct_exec.speedup}×**)`,
