@@ -1,7 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { open, readdir, rm, rmdir, utimes, type FileHandle } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -18,7 +19,8 @@ const WINDOWS = process.platform === "win32";
 const BINARY_NAME = WINDOWS ? "pi-prime-terminal.exe" : "pi-prime-terminal";
 // In source this is src/terminal/runtime.ts. The published ESM bundle is index.js.
 const MODULE_FILE = fileURLToPath(import.meta.url);
-const PACKAGE_ROOT = resolve(dirname(MODULE_FILE), basename(MODULE_FILE) === "index.js" ? "." : "../..");
+const BUNDLED = basename(MODULE_FILE) === "index.js";
+const PACKAGE_ROOT = resolve(dirname(MODULE_FILE), BUNDLED ? "." : "../..");
 const DEV_BINARY = join(PACKAGE_ROOT, "src", "terminal", "native", "target", "release", BINARY_NAME);
 const INSTALLED_BINARY = join(PACKAGE_ROOT, "bin", BINARY_NAME);
 export const NATIVE_INSTALLER = join(PACKAGE_ROOT, "scripts", "install-native.mjs");
@@ -33,6 +35,28 @@ function isExecutable(path: string): boolean {
   }
 }
 
+// npm can hoist the platform alias next to the extension or nest it below it.
+// Read both manifests afresh so a Pi /reload cannot pair two different releases.
+export function resolvePlatformBinary(root: string): string | undefined {
+  const target = `${process.platform}-${process.arch}`;
+  const manifest = join(root, "package.json");
+  const alias = `@l1ngzi/pi-prime-${target}`;
+  let platformManifest: string;
+  try {
+    platformManifest = createRequire(manifest).resolve(`${alias}/package.json`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "MODULE_NOT_FOUND") return undefined;
+    throw error;
+  }
+  const { version } = JSON.parse(readFileSync(manifest, "utf8"));
+  const platform = JSON.parse(readFileSync(platformManifest, "utf8"));
+  if (platform.name !== "pi-prime" || platform.version !== `${version}-${target}`) {
+    throw new Error(`Expected pi-prime@${version}-${target} for the native terminal.`);
+  }
+  const binary = join(dirname(platformManifest), BINARY_NAME);
+  return isExecutable(binary) ? binary : undefined;
+}
+
 export function resolveBinaryPath(): string {
   const override = process.env.PI_PRIME_TERMINAL_BIN?.trim();
   if (override) {
@@ -40,6 +64,10 @@ export function resolveBinaryPath(): string {
     throw new Error(`PI_PRIME_TERMINAL_BIN does not exist or is not executable: ${resolve(override)}`);
   }
   if (isExecutable(INSTALLED_BINARY)) return INSTALLED_BINARY;
+  if (BUNDLED) {
+    const platform = resolvePlatformBinary(PACKAGE_ROOT);
+    if (platform) return platform;
+  }
   if (isExecutable(DEV_BINARY)) return DEV_BINARY;
   throw new Error(`Missing executable native helper (${BINARY_NAME}).`);
 }

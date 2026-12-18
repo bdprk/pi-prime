@@ -13,10 +13,13 @@ if [[ "$PI_PRIME_VER" == checkout ]]; then
   npm run build
   npm run pack:extension
   dest="$bench/pi-prime-pkg"
-  mkdir -p "$dest/bin"
+  target=$(node -p 'process.platform+"-"+process.arch')
+  name="pi-prime-$(node -p 'require("./package.json").version')"
+  helper="$dest/node_modules/@l1ngzi/pi-prime-$target"
+  mkdir -p "$helper"
   # Git Bash tar cannot reliably resolve a Windows drive path passed to -C.
-  (cd "$dest" && tar -xzf - --strip-components=1) < "dist/pi-prime-$(node -p 'require("./package.json").version').tgz"
-  cp bin/pi-prime-terminal* "$dest/bin/"
+  (cd "$dest" && tar -xzf - --strip-components=1) < "dist/$name.tgz"
+  (cd "$helper" && tar -xzf - --strip-components=1) < "dist/host/$name-$target.tgz"
   echo "Built checkout $GITHUB_SHA"
 else
   packages+=("pi-prime@$PI_PRIME_VER")
@@ -35,7 +38,11 @@ if [[ "$PI_PRIME_VER" != checkout ]]; then
   # Historical TypeScript packages must be loaded outside node_modules.
   mv node_modules/pi-prime pi-prime-pkg
 fi
-ls -lh pi-prime-pkg/bin/
+if [[ -d pi-prime-pkg/bin ]]; then
+  ls -lh pi-prime-pkg/bin/
+else
+  (cd pi-prime-pkg && node -e 'console.log("Native package", require("@l1ngzi/pi-prime-"+process.platform+"-"+process.arch+"/package.json").version)')
+fi
 node -e 'const {version, gitHead} = require("./pi-prime-pkg/package.json"); console.log("pi-prime", version, gitHead)'
 if [[ "$PI_PRIME_VER" == checkout ]]; then
   node -e 'console.log("Bundle SHA-256", require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("pi-prime-pkg/index.js")).digest("hex"))'

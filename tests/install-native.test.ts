@@ -10,7 +10,37 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 import { ChecksumError, installNative, parseChecksums, ReleaseAssetError, resolveAssetName, sha256Hex } from "../scripts/install-native.mjs";
-import { resolveBinaryPath } from "../src/terminal/runtime.ts";
+import { resolveBinaryPath, resolvePlatformBinary } from "../src/terminal/runtime.ts";
+
+for (const nested of [false, true]) {
+	test(`npm platform alias resolves an exact native version (${nested ? "nested" : "hoisted"})`, async t => {
+		const dir = await mkdtemp(join(tmpdir(), "pi-prime-alias-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const root = join(dir, "node_modules", "pi-prime");
+		const target = `${process.platform}-${process.arch}`;
+		const platform = join(nested ? root : dir, "node_modules", "@l1ngzi", `pi-prime-${target}`);
+		const file = join(platform, process.platform === "win32" ? "pi-prime-terminal.exe" : "pi-prime-terminal");
+		mkdirSync(root, { recursive: true });
+		const main = (version: string) => writeFileSync(join(root, "package.json"), JSON.stringify({ name: "pi-prime", version }));
+		main("1.2.3");
+		assert.equal(resolvePlatformBinary(root), undefined);
+		mkdirSync(platform, { recursive: true });
+		const native = (name: string, version: string) =>
+			writeFileSync(join(platform, "package.json"), JSON.stringify({ name, version }));
+		native("pi-prime", `1.2.3-${target}`);
+		assert.equal(resolvePlatformBinary(root), undefined);
+		writeFileSync(file, "native", { mode: 0o755 });
+		assert.equal(resolvePlatformBinary(root), fs.realpathSync(file));
+		main("1.2.4");
+		assert.throws(() => resolvePlatformBinary(root), /Expected pi-prime@1\.2\.4-/);
+		native("unrelated", `1.2.4-${target}`);
+		assert.throws(() => resolvePlatformBinary(root), /Expected pi-prime/);
+		native("pi-prime", "1.2.4-different-cpu");
+		assert.throws(() => resolvePlatformBinary(root), /Expected pi-prime/);
+		native("pi-prime", `1.2.4-${target}`);
+		assert.equal(resolvePlatformBinary(root), fs.realpathSync(file));
+	});
+}
 
 test("parseChecksums and resolveAssetName map supported platforms cleanly", () => {
 	assert.equal(resolveAssetName("win32", "x64"), "pi-prime-terminal-win32-x64.exe");

@@ -2,7 +2,7 @@
   <img alt="pi-prime" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/icon.png" width="96">
   <h1>pi-prime</h1>
   <p><strong>THE BEST YOU CAN GET.</strong> <em>Until you build your own.</em></p>
-  <p>A one-command <a href="https://pi.dev">Pi</a> extension that delivers zero-dependency, low-intrusion core upgrades to your coding agent foundation, while letting you personalize your own agent on top of it.<br>All source code and tests are fully open source—issue reports, reproductions, and feedback are always welcome.</p>
+  <p>A one-command <a href="https://pi.dev">Pi</a> extension that delivers native tools without third-party runtime npm dependencies and leaves room to customize your agent.<br>All source code and tests are fully open source—issue reports, reproductions, and feedback are always welcome.</p>
   <p>
     <a href="https://arena.frontierharness.org/review/#run-70"><img alt="FrontierHarness Arena Lite 92% #1" src="https://img.shields.io/badge/FrontierHarness_Arena_Lite-92%25_%231-C4321D?style=flat&labelColor=101419"></a>
     <a href="https://www.npmjs.com/package/pi-prime"><img alt="npm version" src="https://img.shields.io/npm/v/pi-prime?style=flat&label=npm&color=1D3557&labelColor=101419"></a>
@@ -208,7 +208,7 @@ Recovery covers scripts using only `read`, `edit` and `write`. It stops on an un
 
 ## Installation & Updates
 
-**New in 0.1.37** — Ask the main agent for an independent review. Follow the Reviewer card as it works and expand it to inspect recent steps or read the final report. Messages sent during a review stay in Pi’s queue.
+**New in 0.1.38** — One command installs the native terminal, even with npm install scripts disabled. npm selects the helper for your operating system and CPU.
 
 **Windows upgrades from before 0.1.34** — If a previous version installed the filesystem service, run `/terminal fs uninstall` in that version before updating. The update leaves existing services untouched.
 
@@ -223,9 +223,9 @@ pi -e npm:pi-prime                     # Try once without installing
 pi update --extension npm:pi-prime     # Update the extension
 ```
 
-If npm 12 skips the install script, Pi keeps its built-in shell tools. To enable the native terminal, review and run the `node` command in the `[pi-prime] Native terminal skipped` message, then run `/reload` in Pi. This leaves npm's global script policy unchanged.
+Windows, Linux and macOS support x64 and ARM64. A default install downloads the extension and one matching helper. No administrator privileges are required. If you omit optional dependencies, Pi keeps its built-in shell tools. To add the helper manually, review and run the `node` command shown in the `[pi-prime] Native terminal skipped` message, then run `/reload`.
 
-The npm package loads one ESM bundle. Source checkouts keep the TypeScript entry point. To test the release package locally, run `npm ci --legacy-peer-deps`, `npm test` and `npm run pack:extension`. The last step installs the tarball from `dist/` in a temporary directory and exercises it through Pi.
+The extension loads one ESM bundle. Source checkouts keep the TypeScript entry point. To test a release locally, run `npm ci --legacy-peer-deps`, `npm test`, then `npm run pack:extension`. The last command uses a temporary local registry to install both tarballs through Pi with install scripts disabled and runs the integration tests.
 
 </details>
 

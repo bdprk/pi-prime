@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.38] - 2026-12-18
+
+- Install the native terminal through npm platform selection. Windows, Linux and macOS on x64 and ARM64 receive one matching helper even when npm blocks install scripts.
+- Remove the published package's `postinstall` hook. Loading Pi requires no download or extraction. Users who omit optional dependencies keep the built-in shell and can still install the helper manually.
+- Test a clean Pi installation against the packed extension and native helper with install scripts disabled.
+
 ## [0.1.37] - 2026-12-18
 
 - **Breaking change** — Remove the `/review` command and the `review` tool. Ask the main agent for an independent review in chat. Change `-review` to `-spawn_agent` in tool settings if you previously disabled reviews.

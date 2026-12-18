@@ -24,6 +24,8 @@ const ASSETS = {
 	"darwin-x64": "pi-prime-terminal-darwin-x64",
 };
 
+export const NATIVE_TARGETS = Object.freeze(Object.keys(ASSETS));
+
 export class ReleaseAssetError extends Error {}
 
 export class ChecksumError extends ReleaseAssetError {

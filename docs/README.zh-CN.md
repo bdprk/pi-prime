@@ -2,7 +2,7 @@
   <img alt="pi-prime" src="https://raw.githubusercontent.com/l1ngzi/pi-prime/main/docs/assets/icon.png" width="96">
   <h1>pi-prime</h1>
   <p><strong>THE BEST YOU CAN GET.</strong> <em>Until you build your own.</em></p>
-  <p>一键安装的 <a href="https://pi.dev">Pi</a> 扩展，提供零依赖、低侵入的 Coding Agent 底座核心升级，并允许您以此为基础个性化您自己的 Agent。<br>代码与全部测试完全开源，欢迎反馈问题、分享复现结果或直接参与改进。</p>
+  <p>一条命令为 <a href="https://pi.dev">Pi</a> 装上原生终端与文件工具。运行时无需第三方 npm 依赖，仍可按自己的习惯定制 Agent。<br>代码与测试全部开源，欢迎反馈问题、分享复现结果或直接参与改进。</p>
   <p>
     <a href="https://arena.frontierharness.org/review/#run-70"><img alt="FrontierHarness Arena Lite 92% #1" src="https://img.shields.io/badge/FrontierHarness_Arena_Lite-92%25_%231-C4321D?style=flat&labelColor=101419"></a>
     <a href="https://www.npmjs.com/package/pi-prime"><img alt="npm version" src="https://img.shields.io/npm/v/pi-prime?style=flat&label=npm&color=1D3557&labelColor=101419"></a>
@@ -208,7 +208,7 @@ pi install npm:pi-prime
 
 ## 安装与更新
 
-**0.1.37 更新** — 直接告诉主 Agent 你想独立审核哪些改动。Reviewer 卡片会实时显示进度，展开可回看最近的操作和最终报告。审核期间发出的消息会在 Pi 里排队。
+**0.1.38 更新** — 一条安装命令即可启用原生终端。npm 按操作系统和 CPU 选择对应的程序，即使禁用安装脚本也能使用。
 
 **从 0.1.34 之前的 Windows 版本升级** — 如果旧版装过文件系统服务，请先在旧版中执行 `/terminal fs uninstall`，再更新扩展。更新不会自动卸载已有服务。
 
@@ -223,9 +223,9 @@ pi -e npm:pi-prime                     # 不安装，单次临时试用
 pi update --extension npm:pi-prime     # 更新扩展
 ```
 
-如果 npm 12 跳过安装脚本，Pi 会继续使用内置 Shell 工具。要启用原生终端，先核对并执行 `[pi-prime] Native terminal skipped` 提示里的 `node` 命令，再回到 Pi 执行 `/reload`。这样无需更改 npm 的全局脚本策略。
+Windows、Linux 和 macOS 均提供 x64 和 ARM64 版本。默认安装只下载扩展和一份匹配的原生程序，无需管理员权限。若主动省略可选依赖，Pi 会保留内置 Shell 工具。需要原生终端时，可核对并执行 `[pi-prime] Native terminal skipped` 提示中的 `node` 命令，再执行 `/reload`。
 
-npm 包只加载一个 ESM 扩展文件，源码开发仍使用 TypeScript 入口。要在本地验证发布包，依次运行 `npm ci --legacy-peer-deps`、`npm test` 和 `npm run pack:extension`。最后一步会把 `dist/` 下的压缩包安装进临时目录，再用 Pi 实测。
+npm 包只加载一个 ESM 扩展文件，源码开发仍使用 TypeScript 入口。要在本地验证发布包，依次运行 `npm ci --legacy-peer-deps`、`npm test` 和 `npm run pack:extension`。最后一步会在临时目录启动本地测试仓库，禁用安装脚本，通过 Pi 安装并验证主包和本机平台包。
 
 </details>
 

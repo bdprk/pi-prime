@@ -1,6 +1,6 @@
 {
   "name": "pi-prime",
-  "version": "0.1.37",
+  "version": "0.1.38",
   "description": "A sharpened, reliable core harness package for Pi: native PTY terminal, strict UTF-8 file tools, adaptive codemode & tool search, lean compaction & session recall, OpenRouter fixes, and TUI polish.",
   "type": "module",
   "license": "Apache-2.0",
@@ -43,6 +43,7 @@
     "postinstall": "node scripts/install-native.mjs",
     "build": "node scripts/install-native.mjs --build",
     "pack:extension": "node scripts/pack-extension.mjs",
+    "pack:platforms": "node scripts/pack-platforms.mjs",
     "check": "tsc --noEmit",
     "test:differential": "tsx --test tests/terminal-differential.ts tests/terminal-smart-fold-differential.ts",
     "pretest": "npm run build",
