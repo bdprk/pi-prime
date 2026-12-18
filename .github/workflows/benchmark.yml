@@ -19,7 +19,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -91,8 +91,11 @@ jobs:
           const repoDir = join(tempDir, "vscode");
           const isWin = process.platform === "win32";
 
-          const { TerminalRuntime } = await import(pathToFileURL(join(pkgRoot, "src/terminal/runtime.ts")).href);
-          const { redactSecrets } = await import(pathToFileURL(join(pkgRoot, "src/tui-redaction.ts")).href);
+          // Historical packages expose the sources. New releases export both benchmark APIs from the bundle.
+          const [entry] = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")).pi.extensions;
+          const load = path => import(pathToFileURL(join(pkgRoot, entry.endsWith(".js") ? entry : path)).href);
+          const { TerminalRuntime } = await load("src/terminal/runtime.ts");
+          const { redactSecrets } = await load("src/tui-redaction.ts");
 
           function median(values) {
             const sorted = [...values].sort((a, b) => a - b);

@@ -10,8 +10,9 @@ import { Type } from 'typebox';
 import { piRoot } from './pi-sdk.mjs';
 const { discoverAndLoadExtensions } = await import(pathToFileURL(join(piRoot, 'dist/core/extensions/loader.js')));
 const { createAgentSession, createCodemodeExtension, createToolSearchExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } = await import(pathToFileURL(join(piRoot, 'dist/index.js')));
-const packageRoot = fileURLToPath(new URL('../', import.meta.url));
-const entryFile = fileURLToPath(new URL('../src/index.ts', import.meta.url));
+const packageRoot = process.env.PI_PRIME_TEST_PACKAGE || fileURLToPath(new URL('../', import.meta.url));
+const { pi } = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
+const entryFile = join(packageRoot, pi.extensions[0]);
 const testsDir = fileURLToPath(new URL('.', import.meta.url));
 
 test('fresh Pi sessions use the model-specific tool surface and honor explicit selections', async t => {
@@ -45,11 +46,17 @@ test('fresh Pi sessions use the model-specific tool surface and honor explicit s
     assert.deepEqual(loader.getExtensions().errors, []);
     const { session } = await createAgentSession({ cwd, agentDir: cwd, model, modelRuntime, tools,
       resourceLoader: loader, settingsManager, sessionManager: SessionManager.inMemory(cwd) });
-    t.after(() => session.dispose());
+    t.after(async () => {
+      // SDK dispose() invalidates the runner without asking extensions to close their processes.
+      try { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); }
+      finally { session.dispose(); }
+    });
     await session.bindExtensions({});
     const requests = [];
     const codemodeSections = [];
     const script = `
+      const cmd = await tools.exec_command({cmd:"echo loaded-helper", yield_time_ms: 10000});
+      if (cmd.exit_code !== 0 || cmd.output.trim() !== "loaded-helper") throw Error(JSON.stringify(cmd));
       await tools.write({ path: "probe.txt", content: "before\\nbefore\\ntail" });
       const block = await tools.read({ path: "probe.txt", offset: 2, limit: 1, forEdit: true });
       await tools.edit({ path: "probe.txt", edits: [{ ...block, newText: block.oldText.replace("before", "after") }] });

@@ -42,6 +42,7 @@
   "scripts": {
     "postinstall": "node scripts/install-native.mjs",
     "build": "node scripts/install-native.mjs --build",
+    "pack:extension": "node scripts/pack-extension.mjs",
     "check": "tsc --noEmit",
     "test:differential": "tsx --test tests/terminal-differential.ts tests/terminal-smart-fold-differential.ts",
     "pretest": "npm run build",
@@ -55,11 +56,12 @@
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.12",
     "@types/ssh2": "^1.15.5",
+    "esbuild": "0.28.2",
     "ssh2": "^1.17.0",
-    "tsx": "^4.20.0",
+    "tsx": "^4.23.16",
     "typebox": "1.3.27",
-    "typescript": "^5.9.0"
+    "typescript": "7.1.2"
   }
 }

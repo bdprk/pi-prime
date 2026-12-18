@@ -30,20 +30,26 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        node: ["26"]
+        include:
+          - os: ubuntu-latest
+            node: "22.19.0"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: ${{ matrix.node }}
+          cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-          targets: ${{ inputs.build_binaries && runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
+      - name: Install the repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install the macOS cross target
+        if: inputs.build_binaries && runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src/terminal/native
 
@@ -53,19 +59,7 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --manifest-path src/terminal/native/Cargo.toml
 
-      - name: Hash locked dependencies
-        id: deps-hash
-        run: |
-          node -e "const fs = require('node:fs'), crypto = require('node:crypto'); const lock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8')); const { '': root = {}, ...deps } = lock.packages ?? {}; const { version: _, ...rootMeta } = root; fs.appendFileSync(process.env.GITHUB_OUTPUT, 'hash=' + crypto.createHash('sha256').update(JSON.stringify({ rootMeta, deps })).digest('hex') + String.fromCharCode(10));"
-
-      - uses: actions/cache@v4
-        id: node-modules-cache
-        with:
-          path: node_modules
-          key: node-modules-${{ runner.os }}-node22-${{ steps.deps-hash.outputs.hash }}
-
-      - name: Install Node devDependencies
-        if: steps.node-modules-cache.outputs.cache-hit != 'true'
+      - name: Install locked development dependencies
         env:
           PI_PRIME_SKIP_NATIVE_INSTALL: "1"
         run: npm ci --legacy-peer-deps
@@ -98,6 +92,16 @@ jobs:
         id: suite
         run: npm test
 
+      - name: Verify the packed ESM extension
+        run: npm run pack:extension
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.build_binaries && runner.os == 'Linux' && matrix.node == '26'
+        with:
+          name: npm-package
+          path: dist/pi-prime-*.tgz
+          if-no-files-found: error
+
       - name: Compare accelerated commands with installed tools and check Smart Fold against original events
         if: ${{ !cancelled() && steps.suite.outcome != 'skipped' }}
         env:
@@ -112,7 +116,7 @@ jobs:
           node .github/package-native.mjs bin/pi-prime-terminal
           node .github/package-native.mjs src/terminal/native/target/x86_64-apple-darwin/release/pi-prime-terminal x64
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.build_binaries && runner.os == 'macOS'
         with:
           name: native-darwin
@@ -137,18 +141,20 @@ jobs:
     env:
       BINARY: src/terminal/native/target/${{ matrix.target }}/release/pi-prime-terminal${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version-file: .node-version
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-          components: ${{ runner.os == 'Windows' && 'llvm-tools-preview' || '' }}
+      - name: Install Rust build target
+        run: rustup toolchain install --no-self-update --target ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Windows inspection tools
+        if: runner.os == 'Windows'
+        run: rustup component add llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src/terminal/native
           key: ${{ matrix.target }}
@@ -177,7 +183,7 @@ jobs:
         shell: bash
         run: node .github/package-native.mjs "$BINARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.target }}
           path: dist/*.br

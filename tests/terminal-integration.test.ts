@@ -412,7 +412,7 @@ const r = await tools.exec_command(${JSON.stringify({ cmd: shell("1..120 | ForEa
           seen += started.output;
         }
       }
-      const stopped = await io.execute("stop", { session_id: started.session_id!, chars: "\u0003", yield_time_ms: 5000 });
+      const stopped: AgentToolResult<unknown> = await io.execute("stop", { session_id: started.session_id!, chars: "\u0003", yield_time_ms: 5000 });
       let status = stopped.structuredContent as TerminalOutput;
       assert.equal(status.interrupt_sent, true, `expected interrupt_sent on Ctrl+C (tty=${tty}): ${JSON.stringify(status)}`);
       const exitDeadline = performance.now() + 15_000;
