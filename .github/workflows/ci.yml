@@ -148,7 +148,9 @@ jobs:
           node-version-file: .node-version
 
       - name: Install Rust build target
-        run: rustup toolchain install --no-self-update --target ${{ matrix.target }}
+        run: |
+          rustup toolchain install --no-self-update
+          rustup target add ${{ matrix.target }}
 
       - name: Install Windows inspection tools
         if: runner.os == 'Windows'
