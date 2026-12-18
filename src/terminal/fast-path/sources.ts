@@ -16,7 +16,18 @@ import {
   type Context,
 } from "./eval.ts";
 
-function human(n: number): string {
+function human(n: number, platform: ShellPlan["platform"]): string {
+  if (platform === "darwin") {
+    // macOS du -h reserves four columns. Scale up when rounding would need
+    // a fourth digit, discarding the prior unit's fraction at each step.
+    let unit = 0;
+    while (n >= 999.5 && unit < 6) {
+      n = Math.floor(n) / 1024;
+      unit++;
+    }
+    const digits = unit > 0 && n < 9.95 ? n.toFixed(1) : String(Math.round(n));
+    return (digits + "BKMGTPE"[unit]).padStart(4);
+  }
   if (n < 1024) return String(n);
   const p = Math.min(6, Math.floor(Math.log(n) / Math.log(1024)));
   const size = n / 1024 ** p,
@@ -43,7 +54,7 @@ export async function disk(plan: ShellPlan, s: Extract<Source, { op: "du" }>, ct
   const rows: Row[] = [];
   let total = 0;
   const emit = (n: number, path: string) =>
-    rows.push(scalar((s.unit === "human" ? human(n) : Math.ceil(n / s.unit)) + "\t" + path));
+    rows.push(scalar((s.unit === "human" ? human(n, plan.platform) : Math.ceil(n / s.unit)) + "\t" + path));
   const only = plan.targets.length === 1 ? plan.targets[0] : undefined;
   if (only?.wildcard === "*" && s.summary) {
     const result = await ctx

@@ -9,6 +9,15 @@ import { FsRuntime } from "../src/terminal/fs-runtime.ts";
 import { TerminalRuntime } from "../src/terminal/runtime.ts";
 import { win, fixture, toggle, hasBinary, compareWalk } from "./terminal-fast-path-helpers.ts";
 
+test("du -h matches macOS rounding and field width before sorting", { skip: process.platform !== "darwin" }, async t => {
+  const cwd = await fixture(t);
+  await writeFile(join(cwd, "src", "small"), Buffer.alloc(56 * 1024, 1));
+  await writeFile(join(cwd, "src", "large"), Buffer.alloc(1776 * 1024, 1));
+  await writeFile(join(cwd, "src", "empty"), "");
+  const compare = compareWalk(t, cwd);
+  await compare("du -sh src/* | sort -hr | head -n 10");
+});
+
 test("find pruning agrees with the shell for directories, files and anchored paths", { skip: win }, async t => {
   const cwd = await fixture(t);
   for (const dir of ["src/gen", "build", "sub/build"]) {
