@@ -1,7 +1,7 @@
 ﻿import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import codemode from "../codemode.ts";
+import codemode from "../src/codemode.ts";
 
 test("cyclic Code Mode output preserves own __proto__ fields from JSON", async () => {
 	let tool!: ToolDefinition;
@@ -25,4 +25,5 @@ test("cyclic Code Mode output preserves own __proto__ fields from JSON", async (
 	assert.ok(output.type === "text");
 	assert.deepEqual(JSON.parse(output.text), { ["__proto__"]: { id: 42 }, self: "[Circular]" });
 });
+
 
