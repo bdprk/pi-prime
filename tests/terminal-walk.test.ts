@@ -9,6 +9,11 @@ import { FsRuntime } from "../src/terminal/fs-runtime.ts";
 import { shellPath } from "../src/terminal/runtime.ts";
 import { win, fixture, hasBinary, compareWalk } from "./terminal-fast-path-helpers.ts";
 
+test("Windows where preserves the shell diagnostic for missing files", { skip: !win }, async (t) => {
+  const compare = compareWalk(t, await fixture(t));
+  await compare("cmd /c where /r . missing.txt");
+});
+
 test("Windows listings match the real tools for SYSTEM-only files", { skip: !win }, async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "pi-system-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
