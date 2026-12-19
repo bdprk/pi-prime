@@ -567,6 +567,20 @@ test("filtered pages pack complete receipts, identify clipping and hide obsolete
 	assert.match(textOf(await call({ entryId: mixed })), /More results: .*offset=9\.$/);
 });
 
+test("a line starting with an inline code span preserves the next citation boundary", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const content = "## Build\n```npm run build``` compiles the project.\n## Release\nPublish.";
+	const entryId = session.appendMessage({ role: "user", content, timestamp: 1 });
+	const kept = session.appendMessage({ role: "user", content: "Continue.", timestamp: 2 });
+	session.appendCompaction("Build [@1]", kept, 7500, {
+		references: [{ ref: 1, entryId, offset: "[user]\n".length }],
+	}, true);
+	const page = await tool.execute("read", { ref: 1 }, undefined, undefined, { sessionManager: session } as never);
+	assert.match(textOf(page), /npm run build/);
+	assert.doesNotMatch(textOf(page), /## Release/);
+});
+
 test("malformed checkpoints cannot retarget a number, cite a retained turn or revive a lookup copy", async () => {
 	const { tool } = setupRecall();
 	const session = SessionManager.inMemory();
