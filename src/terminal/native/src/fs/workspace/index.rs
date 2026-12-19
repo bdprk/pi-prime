@@ -217,6 +217,25 @@ impl WorkspaceIndex {
         });
     }
 
+    // A delayed watcher event can replay an entire initial listing. Keep
+    // refreshes in the same mode as the initial scan until a query requests
+    // full postings. Promotion flips the flag before scheduling its workers.
+    fn index_document(
+        &self,
+        path: &Path,
+        info: &DirEntryInfo,
+        cancel: &AtomicBool,
+    ) -> Option<Document> {
+        info.searchable().then(|| {
+            document(
+                path,
+                info.logical_size,
+                cancel,
+                self.defer_postings.load(Ordering::Relaxed),
+            )
+        })
+    }
+
     fn build_dir(&self, dir: Directory) -> Result<()> {
         check_cancel(&self.stopped)?;
         let top = dir.path == self.root;
@@ -280,14 +299,7 @@ impl WorkspaceIndex {
                     .into_par_iter()
                     .map(|(key, path, info)| -> Result<_> {
                         check_cancel(&self.stopped)?;
-                        let content = info.searchable().then(|| {
-                            document(
-                                &path,
-                                info.logical_size,
-                                &self.stopped,
-                                self.defer_postings.load(Ordering::Relaxed),
-                            )
-                        });
+                        let content = self.index_document(&path, &info, &self.stopped);
                         let entry = SearchEntry::new(path, &info, true);
                         Ok((key, entry, content))
                     })
@@ -504,9 +516,7 @@ impl WorkspaceIndex {
             let mut batch = Vec::with_capacity(REFRESH_BATCH);
             for (k, child, info) in iter.by_ref().take(REFRESH_BATCH) {
                 check_cancel(cancel)?;
-                let doc = info
-                    .searchable()
-                    .then(|| document(&child, info.logical_size, cancel, false));
+                let doc = self.index_document(&child, &info, cancel);
                 batch.push((k, SearchEntry::new(child, &info, true), doc));
             }
             if batch.is_empty() {
@@ -593,9 +603,7 @@ impl WorkspaceIndex {
             return self.refresh_dir(&path, cancel);
         }
         check_cancel(cancel)?;
-        let doc = info
-            .searchable()
-            .then(|| document(&path, info.logical_size, cancel, false));
+        let doc = self.index_document(&path, &info, cancel);
         let mut tree = self.tree.lock().unwrap();
         let was_dir = tree
             .paths

@@ -245,6 +245,13 @@ fn short_searches_remain_complete_during_signature_promotion() {
     // Delayed setup events could otherwise schedule a reconcile on the
     // very workers we're about to pause to observe the intermediate state.
     detach_watcher_when_ready(&ws);
+    // Replay a late file notification and a directory-only edit. Both
+    // refresh paths must preserve the workspace's current indexing mode.
+    ws.dirty.lock().unwrap().push(t.0.join("first"));
+    assert_eq!(grep(&m, &t.0, "longIdentifier").total_matches, 1);
+    t.write("second", format!("{padding}otherVariable xyz updated"));
+    ws.dirty.lock().unwrap().push(t.0.clone());
+    assert_eq!(grep(&m, &t.0, "otherVariable").total_matches, 1);
     let deferred = || ws.tree.lock().unwrap().grams.deferred_docs().count();
     assert_eq!(deferred(), 2);
     let gate = pause_builders(&m);
@@ -253,6 +260,12 @@ fn short_searches_remain_complete_during_signature_promotion() {
     assert_eq!(short.total_matches, 2);
     assert_eq!(deferred(), 2);
     assert_eq!(grep(&m, &t.0, "otherVariable").total_matches, 1);
+    // Edits arriving once promotion has begun need full postings even if
+    // all of the promotion workers are still paused.
+    let third = t.write("third", format!("{padding}addedLater pqr"));
+    ws.dirty.lock().unwrap().push(third);
+    assert_eq!(grep(&m, &t.0, "pqr").total_matches, 1);
+    assert_eq!(deferred(), 2);
     drop(gate);
     eventually(|| deferred() == 0);
     assert_eq!(grep(&m, &t.0, "abc").total_matches, 2);
