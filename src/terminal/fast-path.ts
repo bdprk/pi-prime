@@ -29,11 +29,13 @@ function noMatchMessage(style: "where" | "dir", cwd: string, signal?: AbortSigna
   if (cached !== undefined) return Promise.resolve(cached);
   if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Aborted"));
   return new Promise<string>((res, reject) => {
-    const binary = join(process.env.SystemRoot!, "System32", style === "where" ? "where.exe" : "cmd.exe");
+    const system32 = join(process.env.SystemRoot!, "System32");
+    // Match the PTY code page before where.exe starts, away from workspace executables.
+    const command = style === "where" ? `chcp.com 65001 >nul && where.exe ${randomUUID()}` : `dir /b ${randomUUID()}`;
     execFile(
-      binary,
-      style === "where" ? [randomUUID()] : ["/d", "/c", "dir", "/b", randomUUID()],
-      { cwd, env: { ...process.env, PATH: dirname(binary) }, windowsHide: true, timeout: 5_000, signal },
+      join(system32, "cmd.exe"),
+      ["/d", "/c", command],
+      { cwd: style === "where" ? system32 : cwd, env: { ...process.env, PATH: system32 }, windowsHide: true, timeout: 5_000, signal },
       (error, _out, err) => {
         if (error?.code === 1 && err) {
           missMessages.set(style, err);
