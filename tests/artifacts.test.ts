@@ -9,6 +9,22 @@ const artifactsUrl = new URL("../src/artifacts.ts", import.meta.url).href;
 const loader = import.meta.resolve("tsx");
 const content = "Retained output: 中文 😀\n";
 
+test("archiveText includes the omission notice in its UTF-8 byte limit", async t => {
+	const { archiveText, privateArtifacts } = await import("../src/artifacts.ts");
+	const root = await mkdtemp(join(tmpdir(), "pi-prime-artifacts-test-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const limit = 16 * 1024 * 1024;
+	const text = "start" + "😀".repeat(limit / 4) + "end";
+	const result = await privateArtifacts.run(root, () => archiveText("codemode", "output.txt", text));
+	assert.equal(result.truncated, true);
+	const bytes = await readFile(result.path);
+	assert.ok(bytes.length <= limit, `Archived ${bytes.length} bytes`);
+	const body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	assert.ok(body.startsWith("start😀") && body.endsWith("😀end"));
+	assert.ok(body.includes("middle omitted"));
+	assert.ok(!body.includes("\uFFFD"));
+});
+
 for (const budget of ["age", "size"] as const) {
 	test(`artifact GC by ${budget} counts live terminal logs and uses the newest child timestamp`, async t => {
 		const root = await mkdtemp(join(tmpdir(), "pi-prime-artifacts-test-"));
