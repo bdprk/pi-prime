@@ -76,11 +76,13 @@ export async function archiveText(kind: "codemode", filename: string, text: stri
 	const truncated = bytes.length > MAX_TEXT_BYTES;
 	let body = text;
 	if (truncated) {
-		let end = MAX_TEXT_BYTES / 2;
-		let start = bytes.length - end;
+		const notice = "\n\n[Archive size limit reached; middle omitted.]\n\n";
+		const budget = MAX_TEXT_BYTES - Buffer.byteLength(notice);
+		let end = Math.floor(budget / 2);
+		let start = bytes.length - (budget - end);
 		while ((bytes[end] & 0xc0) === 0x80) end--;
 		while ((bytes[start] & 0xc0) === 0x80) start++;
-		body = bytes.subarray(0, end).toString("utf8") + "\n\n[Archive size limit reached; middle omitted.]\n\n" + bytes.subarray(start).toString("utf8");
+		body = bytes.subarray(0, end).toString("utf8") + notice + bytes.subarray(start).toString("utf8");
 	}
 	const path = join(artifactDirectory(kind), filename);
 	await writeFile(path, body, { encoding: "utf8", mode: 0o600 });
