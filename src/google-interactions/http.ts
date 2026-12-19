@@ -22,7 +22,7 @@ export function requestHeaders(model: ChatModel, options: StreamOptions): Header
 			else headers.set(key, value);
 		}
 	}
-	if (!options.apiKey?.trim() && !headers.get("x-goog-api-key")?.trim() && !headers.get("authorization")?.trim()) {
+	if (!headers.get("x-goog-api-key")?.trim() && !headers.get("authorization")?.trim()) {
 		throw new Error(`No API key for provider: ${model.provider}`);
 	}
 	return headers;
