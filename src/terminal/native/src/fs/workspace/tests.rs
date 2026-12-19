@@ -62,7 +62,9 @@ fn detach_watcher_when_ready(ws: &Arc<WorkspaceIndex>) {
     eventually(|| {
         ws.watcher.lock().unwrap().take();
         let _ = std::mem::take(&mut *ws.dirty.lock().unwrap());
-        ws.state.lock().unwrap().phase == Phase::Ready && ws.watcher.lock().unwrap().is_none()
+        // Some backends stop asynchronously. Wait for the callback to
+        // release its reference before clearing the last pending events.
+        ws.state.lock().unwrap().phase == Phase::Ready && Arc::strong_count(&ws.dirty) == 1
     });
     let _ = std::mem::take(&mut *ws.dirty.lock().unwrap());
 }
@@ -95,6 +97,135 @@ fn large_literals_are_pruned_and_refreshed_after_same_length_edits() {
 }
 
 #[test]
+fn identifier_search_matches_cold_walk_after_case_only_edits() {
+    let t = Temp::new();
+    t.write(".git/HEAD", "");
+    t.write(".gitignore", "ignored/\n");
+    let text = |s: &str| format!("{}prefix{s}_42\r\n", " ".repeat(512));
+    let needle = "ClassFactory";
+    let file = t.write("src/a/name.txt", text("CLASSFACTORY"));
+    for path in ["src/.hidden/b/x", "src/.hidden/b/y", "src/ignored/z"] {
+        t.write(path, text(needle));
+    }
+    let utf16 = [0xff, 0xfe]
+        .into_iter()
+        .chain(text(needle).encode_utf16().flat_map(u16::to_le_bytes))
+        .collect::<Vec<_>>();
+    t.write("src/a/utf16.txt", utf16);
+    // Streaming rg can match inside the first complete block even when
+    // the file ends in half of a UTF-16 code unit.
+    let mut odd = vec![b' '; super::super::shell_grep::CHUNK_BYTES + 1];
+    odd[..14].copy_from_slice(b"\xff\xfeCLASSFACTORY");
+    for (dst, byte) in odd[8194..]
+        .iter_mut()
+        .zip("ClassFactory\n".encode_utf16().flat_map(u16::to_le_bytes))
+    {
+        *dst = byte;
+    }
+    t.write("src/b/odd.txt", odd);
+    let m = WorkspaceManager::new().unwrap();
+    let opts = ShellGrepOptions {
+        respect_gitignore: true,
+        lf_only: true,
+        mode: "files_with_matches".into(),
+        ..Default::default()
+    };
+    let search = || {
+        let result = shell_grep(&m, &t.0.join("src"), needle, &opts, &RUN).unwrap();
+        (
+            result.indexed,
+            result
+                .rows
+                .into_iter()
+                .map(|row| row.path)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let gate = pause_builders(&m);
+    let (indexed, cold) = search();
+    assert!(!indexed);
+    assert_eq!(cold, ["a/utf16.txt", "b/odd.txt"]);
+    drop(gate);
+    eventually(|| {
+        let (indexed, warm) = search();
+        indexed && warm == cold
+    });
+    fs::write(&file, text(needle)).unwrap();
+    eventually(|| {
+        let (indexed, warm) = search();
+        indexed && warm == ["a/name.txt", "a/utf16.txt", "b/odd.txt"]
+    });
+}
+
+#[test]
+fn external_hard_link_writes_do_not_need_local_watch_events() {
+    let t = Temp::new();
+    let outside = Temp::new();
+    let padding = " ".repeat(512);
+    let path = t.write("input", format!("{padding}CLASSFACTORY"));
+    let alias = outside.0.join("alias");
+    fs::hard_link(path, &alias).unwrap();
+    let m = WorkspaceManager::new().unwrap();
+    eventually(|| grep(&m, &t.0, "ClassFactory").indexed);
+    assert_eq!(m.unindexed_text_docs(), 1);
+    fs::write(&alias, format!("{padding}ClassFactory")).unwrap();
+    assert_eq!(grep(&m, &t.0, "ClassFactory").total_matches, 1);
+}
+
+#[test]
+fn explicit_edit_to_searchable_rules_path_survives_reconciliation() {
+    let t = Temp::new();
+    let padding = " ".repeat(512);
+    let path = t.write("src/info/exclude", format!("{padding}CLASSFACTORY"));
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    let m = WorkspaceManager::new().unwrap();
+    eventually(|| grep(&m, &t.0, "ClassFactory").indexed);
+    let ws = m.active().pop().unwrap();
+    detach_watcher_when_ready(&ws);
+    fs::write(&path, format!("{padding}ClassFactory")).unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    ws.dirty.lock().unwrap().push(path);
+    eventually(|| {
+        let result = grep(&m, &t.0, "ClassFactory");
+        result.indexed && result.total_matches == 1
+    });
+}
+
+#[test]
+fn short_searches_remain_complete_during_signature_promotion() {
+    let t = Temp::new();
+    t.write(".git/HEAD", "");
+    let padding = " ".repeat(512);
+    t.write("first", format!("{padding}longIdentifier abc"));
+    t.write("second", format!("{padding}otherVariable xyz"));
+    t.write("small", "abc");
+    let m = WorkspaceManager::new().unwrap();
+    eventually(|| grep(&m, &t.0, "longIdentifier").indexed);
+    let ws = m.active().pop().unwrap();
+    // Delayed setup events could otherwise schedule a reconcile on the
+    // very workers we're about to pause to observe the intermediate state.
+    detach_watcher_when_ready(&ws);
+    let deferred = || ws.tree.lock().unwrap().grams.deferred_docs().count();
+    assert_eq!(deferred(), 2);
+    let gate = pause_builders(&m);
+    let short = grep(&m, &t.0, "abc");
+    assert!(short.indexed);
+    assert_eq!(short.total_matches, 2);
+    assert_eq!(deferred(), 2);
+    assert_eq!(grep(&m, &t.0, "otherVariable").total_matches, 1);
+    drop(gate);
+    eventually(|| deferred() == 0);
+    assert_eq!(grep(&m, &t.0, "abc").total_matches, 2);
+    assert_eq!(grep(&m, &t.0, "xyz").total_matches, 1);
+    assert_eq!(grep(&m, &t.0, "longIdentifier").total_matches, 1);
+}
+
+#[test]
 fn large_encoded_or_binary_data_never_gets_a_literal_mask() {
     let t = Temp::new();
     let mut data = vec![b'x'; MAX_INDEXED_FILE_BYTES as usize + 2];
@@ -102,14 +233,14 @@ fn large_encoded_or_binary_data_never_gets_a_literal_mask() {
     data[..2].copy_from_slice(b"\xff\xfe");
     fs::write(&path, &data).unwrap();
     assert!(matches!(
-        document(&path, data.len() as u64, &RUN),
+        document(&path, data.len() as u64, &RUN, false),
         Document::Unindexed
     ));
     data[..2].copy_from_slice(b"ab");
     data[BINARY_PREFIX + 1] = 0;
     fs::write(&path, &data).unwrap();
     assert!(matches!(
-        document(&path, data.len() as u64, &RUN),
+        document(&path, data.len() as u64, &RUN, false),
         Document::Unindexed
     ));
 }
@@ -286,6 +417,41 @@ fn replaced_directories_and_root_trigger_reconcile_and_refresh_honors_cancel() {
             "mismatched root_id must require reconcile and watcher reattach"
         );
     }
+}
+
+#[test]
+fn scoped_index_watches_parent_rules_and_expands_for_a_sibling() {
+    let t = Temp::new();
+    t.write(".git/info/exclude", "exclude.txt\n");
+    t.write(".gitignore", "ignored.txt\n");
+    t.write("pkg/.gitignore", "nested.txt\n");
+    for path in [
+        "pkg/src/visible",
+        "pkg/src/ignored.txt",
+        "pkg/src/exclude.txt",
+        "pkg/src/nested.txt",
+        "other/sibling",
+    ] {
+        t.write(path, "scopeMarker");
+    }
+    let m = WorkspaceManager::new().unwrap();
+    let src = t.0.join("pkg/src");
+    let hits = |dir: &Path, n| {
+        let result = grep(&m, dir, "scopeMarker");
+        result.indexed && result.total_matches == n
+    };
+    eventually(|| hits(&src, 1));
+    assert_eq!(m.active()[0].root, src);
+    t.write(".gitignore", "");
+    eventually(|| hits(&src, 2));
+    t.write(".git/info/exclude", "");
+    eventually(|| hits(&src, 3));
+    t.write("pkg/.gitignore", "");
+    eventually(|| hits(&src, 4));
+    eventually(|| hits(&t.0.join("other"), 1));
+    eventually(|| hits(&t.0, 5));
+    assert_eq!(m.active().len(), 1);
+    assert_eq!(m.active()[0].root, t.0);
 }
 
 #[test]
@@ -542,10 +708,10 @@ fn lru_and_idle_eviction_release_watchers() {
     let dirs: Vec<_> = (0..9).map(|_| Temp::new()).collect();
     let m = WorkspaceManager::new().unwrap();
     for t in &dirs[..8] {
-        m.workspace(&t.0);
+        m.workspace(&t.0, &QueryPlan::FullScan);
     }
-    m.workspace(&dirs[0].0);
-    m.workspace(&dirs[8].0);
+    m.workspace(&dirs[0].0, &QueryPlan::FullScan);
+    m.workspace(&dirs[8].0, &QueryPlan::FullScan);
     assert_eq!(m.active().len(), 8);
     assert!(!m.active().iter().any(|w| w.root == dirs[1].0));
     m.cache.lock().unwrap().front_mut().unwrap().0 = Instant::now() - IDLE;
@@ -560,7 +726,7 @@ fn replays_events_after_a_file_was_indexed_before_publishing_ready() {
     let file = t.write("sample", "before");
     let m = WorkspaceManager::new().unwrap();
     let gate = pause_builders(&m);
-    let ws = m.workspace(&t.0);
+    let ws = m.workspace(&t.0, &QueryPlan::FullScan);
     let publishing = ws.state.lock().unwrap();
     drop(gate);
     eventually(|| {

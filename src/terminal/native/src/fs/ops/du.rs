@@ -176,6 +176,11 @@ fn build_rel_utf16(scratch: &mut std::path::PathBuf, parent: &Path, name_utf16: 
 impl DiskWalk<'_> {
     #[cfg(not(windows))]
     fn collect(&self, path: &Path, depth: usize, dir: bool, total: Totals, order: &[usize]) {
+        // Summary walks still count every child, but descendants outside
+        // the output depth need neither a relative path nor the shared heap.
+        if depth > self.opts.max_depth || self.opts.limit == 0 {
+            return;
+        }
         self.top.lock().unwrap().collect(
             self.opts,
             path.strip_prefix(self.root).unwrap_or(path),
@@ -581,28 +586,33 @@ impl DiskWalk<'_> {
             totals.logical_bytes = 0;
             totals.allocated_bytes = 0;
         }
-        let entries = match platform::scan_dir_entries(path, true) {
+        let ordered = self.opts.shell_order && depth < self.opts.max_depth;
+        let entries = match platform::scan_du_entries(path, ordered, self.cancel) {
             Ok(entries) => entries,
             Err(_) => {
                 totals.error_count += 1;
                 return Ok((totals, Vec::new()));
             }
         };
+        check_cancel(self.cancel)?;
         let mut dirs = Vec::new();
+        let skip_hidden = if depth == 0 {
+            self.opts.skip_root_hidden.unwrap_or(self.opts.skip_hidden)
+        } else {
+            self.opts.skip_hidden
+        };
+        let relative = if self.opts.exclude_globs.is_empty() {
+            None
+        } else {
+            Some(path.strip_prefix(self.root)?)
+        };
         for (index, info) in entries.into_iter().enumerate() {
             check_cancel(self.cancel)?;
-            let skip_hidden = if depth == 0 {
-                self.opts.skip_root_hidden.unwrap_or(self.opts.skip_hidden)
-            } else {
-                self.opts.skip_hidden
-            };
             if depth == 0
                 && self.opts.skip_root_dotfiles
                 && info.name.as_encoded_bytes().starts_with(b".")
                 || skip_hidden && info.is_hidden
-                || self
-                    .excludes
-                    .matches(&path.strip_prefix(self.root)?.join(&info.name))
+                || relative.is_some_and(|p| self.excludes.matches(&p.join(&info.name)))
             {
                 continue;
             }
@@ -660,7 +670,7 @@ impl DiskWalk<'_> {
                 top.next_dir += 1;
                 let parent_depth = top.depth;
                 let child_path = top.path.join(&child_info.name);
-                let child_order = if self.opts.shell_order {
+                let child_order = if self.opts.shell_order && parent_depth < self.opts.max_depth {
                     let mut p = top.order.clone();
                     p.push(index);
                     p
@@ -684,7 +694,7 @@ impl DiskWalk<'_> {
             } else {
                 let mut finished = stack.pop().unwrap();
                 if let Some(parent) = stack.last_mut() {
-                    if self.opts.shell_order {
+                    if self.opts.shell_order && finished.depth <= self.opts.max_depth {
                         finished.order.push(usize::MAX);
                     }
                     self.collect(
@@ -721,12 +731,14 @@ impl DiskWalk<'_> {
             .into_par_iter()
             .map(|(info, index)| -> Result<Totals> {
                 let child = path.join(&info.name);
-                let mut position = order.to_vec();
-                if self.opts.shell_order {
+                let ordered = self.opts.shell_order && depth < self.opts.max_depth;
+                let mut position = Vec::new();
+                if ordered {
+                    position.extend_from_slice(order);
                     position.push(index);
                 }
                 let total = self.visit(&child, &info, depth + 1, &position)?;
-                if self.opts.shell_order {
+                if ordered {
                     position.push(usize::MAX);
                 }
                 self.collect(&child, depth + 1, true, total, &position);

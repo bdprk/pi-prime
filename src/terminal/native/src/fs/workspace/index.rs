@@ -52,6 +52,7 @@ pub(super) struct WorkspaceIndex {
     pub(super) shell_fallback_dirs: Mutex<HashSet<PathBuf>>,
     pub(super) git_dirs: Mutex<HashSet<PathBuf>>,
     pub(super) root_id: Mutex<Option<(u64, u64)>>,
+    pub(super) repository: PathBuf,
     pub(super) root: PathBuf,
     pub(super) state: Mutex<State>,
     pub(super) tree: Mutex<Tree>,
@@ -61,6 +62,7 @@ pub(super) struct WorkspaceIndex {
     pub(super) external_rules: Arc<Mutex<HashSet<PathBuf>>>,
     pub(super) watch_failed: AtomicBool,
     pub(super) stopped: AtomicBool,
+    pub(super) defer_postings: AtomicBool,
     pub(super) background: Arc<Background>,
 }
 
@@ -113,6 +115,37 @@ impl WorkspaceIndex {
         }
     }
 
+    fn inherited_rules(&self) -> Result<Rules> {
+        if self.repository == self.root {
+            if !self.root.join(".git").exists() {
+                for parent in self.root.ancestors().skip(1) {
+                    self.watch_rule(&parent.join(".gitignore"));
+                }
+            }
+            return Ok(Rules::inherited(&self.root));
+        }
+
+        // Keep the full repository's ignore semantics even though our
+        // recursive watch starts lower down. Install watches before reading.
+        for parent in self.root.ancestors().skip(1) {
+            for name in [".git", ".gitignore", ".ignore", ".rgignore", ".fdignore"] {
+                let path = parent.join(name);
+                self.watch_rule(&path);
+                if matches!(name, ".ignore" | ".rgignore" | ".fdignore") && path.exists() {
+                    self.shell_fallback_dirs
+                        .lock()
+                        .unwrap()
+                        .insert(self.root.clone());
+                }
+            }
+            if parent == self.repository {
+                self.watch_rule(&git_exclude(parent));
+                break;
+            }
+        }
+        Rules::for_search(&self.repository, &self.root)
+    }
+
     pub(super) fn start(self: &Arc<Self>) {
         let ws = self.clone();
         self.background.spawn(move || {
@@ -145,17 +178,13 @@ impl WorkspaceIndex {
                     "workspace root identity changed or unavailable during attach"
                 );
                 ws.watch_failed.store(false, Ordering::Relaxed);
-                if !ws.root.join(".git").exists() {
-                    for parent in ws.root.ancestors().skip(1) {
-                        ws.watch_rule(&parent.join(".gitignore"));
-                    }
-                }
+                let inherited = ws.inherited_rules()?;
                 for record in ws.tree.lock().unwrap().records.values_mut() {
                     record.seen = false;
                 }
                 ws.build_dir(Directory {
                     path: ws.root.clone(),
-                    inherited: Rules::inherited(&ws.root),
+                    inherited,
                 })?;
                 anyhow::ensure!(
                     !ws.watch_failed.load(Ordering::Relaxed),
@@ -251,9 +280,14 @@ impl WorkspaceIndex {
                     .into_par_iter()
                     .map(|(key, path, info)| -> Result<_> {
                         check_cancel(&self.stopped)?;
-                        let content = info
-                            .searchable()
-                            .then(|| document(&path, info.logical_size, &self.stopped));
+                        let content = info.searchable().then(|| {
+                            document(
+                                &path,
+                                info.logical_size,
+                                &self.stopped,
+                                self.defer_postings.load(Ordering::Relaxed),
+                            )
+                        });
                         let entry = SearchEntry::new(path, &info, true);
                         Ok((key, entry, content))
                     })
@@ -447,7 +481,7 @@ impl WorkspaceIndex {
     // and a full reconcile is required. Disk reads run outside `self.tree` and check `cancel`.
     pub(super) fn refresh_dir(&self, dir_path: &Path, cancel: &AtomicBool) -> Result<bool> {
         check_cancel(cancel)?;
-        let Some(inherited) = Rules::before(&self.root, dir_path) else {
+        let Some(inherited) = Rules::before(&self.repository, dir_path) else {
             return Ok(true);
         };
         let Some(infos) = Self::scan_dir_cancellable(dir_path, cancel)? else {
@@ -472,7 +506,7 @@ impl WorkspaceIndex {
                 check_cancel(cancel)?;
                 let doc = info
                     .searchable()
-                    .then(|| document(&child, info.logical_size, cancel));
+                    .then(|| document(&child, info.logical_size, cancel, false));
                 batch.push((k, SearchEntry::new(child, &info, true), doc));
             }
             if batch.is_empty() {
@@ -516,7 +550,7 @@ impl WorkspaceIndex {
                 .is_some_and(|e| e.dir));
         };
         let parent = path.parent().unwrap();
-        let rules = Rules::before(&self.root, parent).map(|r| {
+        let rules = Rules::before(&self.repository, parent).map(|r| {
             r.enter(
                 parent,
                 parent.join(".git").exists(),
@@ -561,7 +595,7 @@ impl WorkspaceIndex {
         check_cancel(cancel)?;
         let doc = info
             .searchable()
-            .then(|| document(&path, info.logical_size, cancel));
+            .then(|| document(&path, info.logical_size, cancel, false));
         let mut tree = self.tree.lock().unwrap();
         let was_dir = tree
             .paths
@@ -641,6 +675,47 @@ impl WorkspaceIndex {
             drop(_refresh_guard);
             state = self.state.lock().unwrap();
         }
+    }
+
+    // Called with the ready guard. A session searching long identifiers can
+    // use the signature index alone. The first less selective search starts
+    // a single background upgrade; queries keep using the live tree meanwhile.
+    pub(super) fn promote_if_needed(self: &Arc<Self>, plan: &QueryPlan, tree: &Tree) {
+        if !self.defer_postings.load(Ordering::Relaxed)
+            || matches!(plan, QueryPlan::FullScan)
+            || plan.prefers_signatures() && !tree.grams.signatures_full()
+        {
+            return;
+        }
+        self.defer_postings.store(false, Ordering::Relaxed);
+        let ws = self.clone();
+        self.background.spawn(move || {
+            let pending: Vec<_> = {
+                let tree = ws.tree.lock().unwrap();
+                tree.grams
+                    .deferred_docs()
+                    .filter_map(|id| {
+                        let e = &tree.records[&id].entry;
+                        Some((id, e.path.clone(), e.stamp?.size))
+                    })
+                    .collect()
+            };
+            let _ = pending.into_par_iter().try_for_each(|(id, path, size)| {
+                check_cancel(&ws.stopped)?;
+                let doc = document(&path, size, &ws.stopped, false);
+                let mut tree = ws.tree.lock().unwrap();
+                // A watcher refresh always creates a new SearchEntry, even
+                // for edits preserving the path, file size and timestamp.
+                if tree
+                    .records
+                    .get(&id)
+                    .is_some_and(|r| Arc::ptr_eq(&r.entry.path, &path))
+                {
+                    tree.grams.add_doc(id, doc);
+                }
+                Ok::<_, anyhow::Error>(())
+            });
+        });
     }
 
     pub(super) fn retire(&self) {

@@ -47,41 +47,50 @@ impl WorkspaceManager {
         }
     }
 
-    pub(super) fn workspace(&self, dir: &Path) -> Arc<WorkspaceIndex> {
-        let root = workspace_root(dir);
+    pub(super) fn workspace(&self, dir: &Path, plan: &QueryPlan) -> Arc<WorkspaceIndex> {
+        let repository = workspace_root(dir);
         self.evict_idle();
         let mut cache = self.cache.lock().unwrap();
-        let ws = if let Some(pos) = cache.iter().position(|(_, ws)| ws.root == root) {
-            cache.remove(pos).unwrap().1
-        } else {
-            if cache.len() == MAX_WORKSPACES {
-                cache.pop_front().unwrap().1.retire();
+        // A subtree search should not walk, watch and read unrelated siblings.
+        // Expand once to repository coverage if a later request needs it.
+        let mut root = dir.to_owned();
+        if let Some(pos) = cache.iter().position(|(_, ws)| ws.repository == repository) {
+            let ws = cache.remove(pos).unwrap().1;
+            if dir.starts_with(&ws.root) {
+                cache.push_back((Instant::now(), ws.clone()));
+                return ws;
             }
-            let ws = Arc::new(WorkspaceIndex {
-                shell_fallback_dirs: Default::default(),
-                git_dirs: Default::default(),
-                root_id: Default::default(),
-                root,
-                dirty: Default::default(),
-                state: Mutex::new(State {
-                    phase: Phase::Warming,
-                    retry_at: None,
-                    refreshing: false,
-                }),
-                tree: Mutex::new(Tree {
-                    grams: TrigramIndex::sharing(self.trigram_bytes.clone()),
-                    ..Default::default()
-                }),
-                watcher: Default::default(),
-                extra_dirs: Default::default(),
-                external_rules: Default::default(),
-                watch_failed: AtomicBool::new(false),
-                stopped: false.into(),
-                background: self.background.clone(),
-            });
-            ws.start();
-            ws
-        };
+            ws.retire();
+            root = repository.clone();
+        }
+        if cache.len() == MAX_WORKSPACES {
+            cache.pop_front().unwrap().1.retire();
+        }
+        let ws = Arc::new(WorkspaceIndex {
+            shell_fallback_dirs: Default::default(),
+            git_dirs: Default::default(),
+            root_id: Default::default(),
+            repository,
+            root,
+            dirty: Default::default(),
+            state: Mutex::new(State {
+                phase: Phase::Warming,
+                retry_at: None,
+                refreshing: false,
+            }),
+            tree: Mutex::new(Tree {
+                grams: TrigramIndex::sharing(self.trigram_bytes.clone()),
+                ..Default::default()
+            }),
+            watcher: Default::default(),
+            extra_dirs: Default::default(),
+            external_rules: Default::default(),
+            watch_failed: AtomicBool::new(false),
+            stopped: false.into(),
+            defer_postings: plan.prefers_signatures().into(),
+            background: self.background.clone(),
+        });
+        ws.start();
         cache.push_back((Instant::now(), ws.clone()));
         ws
     }
@@ -96,7 +105,7 @@ impl WorkspaceManager {
         filter: impl Fn(&SearchEntry) -> bool,
         cancel: &AtomicBool,
     ) -> Result<Option<Vec<SearchEntry>>> {
-        let ws = self.workspace(search);
+        let ws = self.workspace(search, plan);
         let Some(_guard) = ws.ready_guard(cancel)? else {
             return Ok(None);
         };
@@ -109,6 +118,7 @@ impl WorkspaceManager {
             "Workspace requires shell traversal"
         );
         let tree = ws.tree.lock().unwrap();
+        ws.promote_if_needed(plan, &tree);
         // A subtree omitted by the workspace walk has no postings. Recheck
         // its own traversal rules instead of claiming a definitive empty result.
         if search != ws.root && !tree.paths.contains_key(&order_key(search)) {
@@ -131,7 +141,7 @@ impl WorkspaceManager {
             cache
                 .iter()
                 .rev()
-                .find(|(_, ws)| ws.root == search)
+                .find(|(_, ws)| ws.root == search && ws.repository == search)
                 .map(|(_, ws)| ws.clone())
         };
         let Some(ws) = ws else {
@@ -149,10 +159,9 @@ impl WorkspaceManager {
         {
             return Ok(None);
         }
-        ws.tree
-            .lock()
-            .unwrap()
-            .select(search, plan, scope, &filter, cancel)
+        let tree = ws.tree.lock().unwrap();
+        ws.promote_if_needed(plan, &tree);
+        tree.select(search, plan, scope, &filter, cancel)
     }
 
     #[cfg(test)]

@@ -664,7 +664,7 @@ fn append_file_matches(
 pub(super) fn scan_bounded_batches(
     pool: &rayon::ThreadPool,
     indexed: bool,
-    files: &[(PathBuf, String, Option<u64>)],
+    files: &[(impl AsRef<Path> + Sync, String, Option<u64>)],
     o: &ShellGrepOptions,
     matcher: &Matcher,
     cancel: &AtomicBool,
@@ -675,7 +675,12 @@ pub(super) fn scan_bounded_batches(
         ..Default::default()
     };
     let mut bytes = 0usize;
-    let batch_size = if o.limit.is_some() {
+    // Listing and reductions never stop at a row limit: totals must be
+    // exact. They retain at most one small row per file, so use a wider
+    // work queue to avoid waiting on the slowest file every few dozen opens.
+    let batch_size = if o.mode != "lines" || o.limit == Some(0) {
+        (pool.current_num_threads() * 128).max(1024)
+    } else if o.limit.is_some() {
         (pool.current_num_threads() * 4).max(16)
     } else {
         (pool.current_num_threads() * 32).max(128)
@@ -685,7 +690,7 @@ pub(super) fn scan_bounded_batches(
         let scanned: Vec<_> = pool.install(|| {
             batch
                 .par_iter()
-                .map(|(p, label, sz)| scan(p, label, *sz, o, matcher, cancel))
+                .map(|(p, label, sz)| scan(p.as_ref(), label, *sz, o, matcher, cancel))
                 .collect()
         });
         for result in scanned {
@@ -802,10 +807,10 @@ pub fn shell_grep(
             },
             cancel,
         )? {
-            let mut files: Vec<(PathBuf, String, Option<u64>)> = Vec::with_capacity(entries.len());
+            let mut files = Vec::with_capacity(entries.len());
             for e in entries {
-                let rel = e.path.strip_prefix(&root)?;
-                files.push((e.path.to_path_buf(), normalized(rel)?.into_owned(), None));
+                let label = normalized(e.path.strip_prefix(&root)?)?.into_owned();
+                files.push((e.path, label, None));
             }
             files.sort_unstable_by(|a, b| a.1.cmp(&b.1));
             return scan_bounded_batches(pool, true, &files, o, &matcher, cancel);

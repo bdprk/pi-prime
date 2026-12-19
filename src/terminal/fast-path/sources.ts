@@ -159,8 +159,8 @@ export async function grepRows(
       lastNumber = 0,
       displayThrough = 0;
     for (const [i, row] of g.rows.entries()) {
-      const path = info.isDirectory() ? resolve(t.path, row.path) : t.path;
       if (s.style === "sls") {
+        const path = info.isDirectory() ? resolve(t.path, row.path) : t.path;
         if (!row.is_match || (o.max_per_file === 1 && lastPath === path)) continue;
         const r: Extract<Row, { kind: "match" }> = {
           kind: "match",

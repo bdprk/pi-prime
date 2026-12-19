@@ -171,7 +171,12 @@ pub(super) enum Matcher<'a> {
 impl<'a> Matcher<'a> {
     pub(super) fn new(pattern: &'a str, o: &ShellGrepOptions) -> Result<Self> {
         let ignore_case = o.ignore_case || (o.smart_case && smart_ignore_case(pattern, o.literal)?);
-        if o.literal && !ignore_case && !o.word_regexp && !o.line_regexp {
+        // A plain regex (no metacharacters or flags) needs no regex engine.
+        if !ignore_case
+            && !o.word_regexp
+            && !o.line_regexp
+            && (o.literal || !pattern.chars().any(regex_syntax::is_meta_character))
+        {
             return Ok(Self::Fixed(Box::new(memchr::memmem::Finder::new(pattern))));
         }
         let mut expr = if o.literal {
@@ -315,36 +320,45 @@ pub(super) fn read_more(
     single_shot_size: Option<usize>,
     cancel: &AtomicBool,
 ) -> Result<bool> {
-    let start = buf.len();
-    let target = start.saturating_add(want);
-    if buf.len() < target {
-        buf.resize(target, 0);
-    }
-    let mut pos = start;
-    while pos < target {
-        check_cancel(cancel)?;
-        let n = match file.read(&mut buf[pos..target]) {
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e.into()),
-        };
-        if n == 0 {
-            buf.truncate(pos);
-            return Ok(true);
-        }
-        pos += n;
-        // On Windows synchronous local files, reading exactly `sz < target` bytes into a
-        // larger buffer proves EOF in one ReadFile syscall without a second EOF probe.
-        #[cfg(windows)]
-        if start == 0 && single_shot_size.is_some_and(|sz| sz > 0 && pos == sz && sz < target) {
-            buf.truncate(pos);
-            return Ok(true);
-        }
-        #[cfg(not(windows))]
+    // Let std read into spare capacity instead of zeroing a full 64 KiB
+    // before every read. Keep the Windows one-ReadFile EOF shortcut below.
+    #[cfg(not(windows))]
+    {
         let _ = single_shot_size;
+        check_cancel(cancel)?;
+        let n = file.take(want as u64).read_to_end(buf)?;
+        Ok(n < want)
     }
-    buf.truncate(pos);
-    Ok(false)
+    #[cfg(windows)]
+    {
+        let start = buf.len();
+        let target = start.saturating_add(want);
+        if buf.len() < target {
+            buf.resize(target, 0);
+        }
+        let mut pos = start;
+        while pos < target {
+            check_cancel(cancel)?;
+            let n = match file.read(&mut buf[pos..target]) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if n == 0 {
+                buf.truncate(pos);
+                return Ok(true);
+            }
+            pos += n;
+            // On Windows synchronous local files, reading exactly `sz < target` bytes into a
+            // larger buffer proves EOF in one ReadFile syscall without a second EOF probe.
+            if start == 0 && single_shot_size.is_some_and(|sz| sz > 0 && pos == sz && sz < target) {
+                buf.truncate(pos);
+                return Ok(true);
+            }
+        }
+        buf.truncate(pos);
+        Ok(false)
+    }
 }
 
 pub(in crate::fs) fn decode_utf16_lossy(

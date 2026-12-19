@@ -39,6 +39,30 @@ fn bom_crlf_and_regex_anchors_match_in_buffered_and_streaming_files() {
 }
 
 #[test]
+fn listing_checks_the_whole_opening_block_for_binary_fallback() {
+    let t = Temp::new();
+    let o = ShellGrepOptions {
+        mode: "files_with_matches".into(),
+        lf_only: true,
+        ..Default::default()
+    };
+    let matcher = Matcher::new("plainName", &o).unwrap();
+    let run = AtomicBool::new(false);
+    for offset in [CHUNK_BYTES - 1, CHUNK_BYTES] {
+        let mut data = b"plainName\n".to_vec();
+        data.resize(offset, b' ');
+        data.push(0);
+        let file = t.write("late-nul", data);
+        let result = scan(&file, "late-nul", None, &o, &matcher, &run);
+        if offset < CHUNK_BYTES {
+            assert!(result.err().unwrap().to_string().contains("Binary"));
+        } else {
+            assert_eq!(result.unwrap().count, 1);
+        }
+    }
+}
+
+#[test]
 fn powershell_counts_bare_cr_in_skipped_chunks_and_decoded_text() {
     let t = Temp::new();
     let o = ShellGrepOptions {

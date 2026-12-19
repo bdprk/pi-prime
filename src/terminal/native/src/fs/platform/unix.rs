@@ -3,6 +3,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(any(target_os = "macos", test))]
+mod bulk;
 
 pub(super) fn mtime_ns(meta: &fs::Metadata) -> i128 {
     use std::os::unix::fs::MetadataExt;
@@ -87,6 +91,14 @@ impl StatU64 for i64 {
     }
 }
 
+fn stat_at(fd: libc::c_int, name: &std::ffi::CStr) -> io::Result<libc::stat> {
+    let mut st = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(st)
+}
+
 fn dir_entry_from_stat(name: OsString, st: &libc::stat) -> DirEntryInfo {
     let fmt = st.st_mode & libc::S_IFMT;
     DirEntryInfo {
@@ -119,7 +131,7 @@ impl Drop for UnixDirReader {
 }
 
 impl UnixDirReader {
-    fn open_mode(dir: &Path, mode: UnixScanMode) -> io::Result<Self> {
+    fn open_mode(dir: &Path, mode: UnixScanMode, flags: libc::c_int) -> io::Result<Self> {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
 
@@ -128,7 +140,7 @@ impl UnixDirReader {
         let fd = unsafe {
             libc::open(
                 c_dir.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | flags,
             )
         };
         if fd < 0 {
@@ -165,26 +177,16 @@ impl UnixDirReader {
             } else {
                 UnixScanMode::FastTypes
             },
+            0,
         )
     }
 
     pub(in crate::fs) fn open_full(dir: &Path) -> io::Result<Self> {
-        Self::open_mode(dir, UnixScanMode::FullMetadata)
+        Self::open_mode(dir, UnixScanMode::FullMetadata, 0)
     }
 
     pub(in crate::fs) fn child_kind(&self, name: &std::ffi::CStr) -> Option<(bool, bool)> {
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe {
-            libc::fstatat(
-                self.dirfd,
-                name.as_ptr(),
-                &mut st,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } != 0
-        {
-            return None;
-        }
+        let st = stat_at(self.dirfd, name).ok()?;
         let fmt = st.st_mode & libc::S_IFMT;
         Some((fmt == libc::S_IFDIR, fmt == libc::S_IFREG))
     }
@@ -204,24 +206,18 @@ impl UnixDirReader {
                 return Ok(None);
             }
             let name_ptr = unsafe { std::ptr::addr_of!((*ent).d_name).cast::<libc::c_char>() };
-            let name_bytes = unsafe { CStr::from_ptr(name_ptr).to_bytes() };
+            let c_name = unsafe { CStr::from_ptr(name_ptr) };
+            let name_bytes = c_name.to_bytes();
             if name_bytes == b"." || name_bytes == b".." {
                 continue;
             }
             let name = std::ffi::OsStr::from_bytes(name_bytes).to_os_string();
             let info = if self.mode == UnixScanMode::FullMetadata {
-                let mut st: libc::stat = unsafe { std::mem::zeroed() };
-                if unsafe {
-                    libc::fstatat(self.dirfd, name_ptr, &mut st, libc::AT_SYMLINK_NOFOLLOW)
-                } != 0
-                {
-                    let err = io::Error::last_os_error();
-                    if err.kind() == io::ErrorKind::NotFound {
-                        continue;
-                    }
-                    return Err(err);
+                match stat_at(self.dirfd, c_name) {
+                    Ok(st) => dir_entry_from_stat(name, &st),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
                 }
-                dir_entry_from_stat(name, &st)
             } else {
                 let d_type = unsafe { (*ent).d_type };
                 let (is_dir, is_file, is_symlink) = match d_type {
@@ -232,17 +228,11 @@ impl UnixDirReader {
                         (false, false, false)
                     }
                     _ => {
-                        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-                        if unsafe {
-                            libc::fstatat(self.dirfd, name_ptr, &mut st, libc::AT_SYMLINK_NOFOLLOW)
-                        } != 0
-                        {
-                            let err = io::Error::last_os_error();
-                            if err.kind() == io::ErrorKind::NotFound {
-                                continue;
-                            }
-                            return Err(err);
-                        }
+                        let st = match stat_at(self.dirfd, c_name) {
+                            Ok(st) => st,
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                            Err(e) => return Err(e),
+                        };
                         let fmt = st.st_mode & libc::S_IFMT;
                         (
                             fmt == libc::S_IFDIR,
@@ -272,6 +262,29 @@ pub fn scan_dir_entries(dir: &Path, need_metadata: bool) -> io::Result<Vec<DirEn
         found.push(info);
     }
     Ok(found)
+}
+
+// du only needs type, sizes, and identities for multiply linked files.
+// A bulk listing has no guaranteed readdir order. Never use it to order
+// visible shell rows, and never publish a partial batch on fallback.
+pub(in crate::fs) fn scan_du_entries(
+    dir: &Path,
+    _preserve_order: bool,
+    cancel: &AtomicBool,
+) -> io::Result<Vec<DirEntryInfo>> {
+    #[cfg(target_os = "macos")]
+    if !_preserve_order && let Some(entries) = bulk::scan(dir, cancel) {
+        return Ok(entries);
+    }
+    let mut reader = UnixDirReader::open_mode(dir, UnixScanMode::FullMetadata, libc::O_NOFOLLOW)?;
+    let mut entries = Vec::new();
+    while !cancel.load(Ordering::Relaxed) {
+        let Some(entry) = reader.next_entry()? else {
+            break;
+        };
+        entries.push(entry);
+    }
+    Ok(entries)
 }
 
 pub fn long_path(path: &Path) -> std::path::PathBuf {

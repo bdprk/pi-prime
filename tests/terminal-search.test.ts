@@ -9,6 +9,18 @@ import { FsRuntime } from "../src/terminal/fs-runtime.ts";
 import { TerminalRuntime } from "../src/terminal/runtime.ts";
 import { win, fixture, toggle, hasBinary, compareWalk } from "./terminal-fast-path-helpers.ts";
 
+test("du summaries pick up edits below the output depth without following links", { skip: win }, async t => {
+  const cwd = await fixture(t);
+  const nested = join(cwd, "src", "pkg", "inner");
+  await mkdir(nested, { recursive: true });
+  await symlink(join(cwd, "src"), join(nested, "loop"), "dir");
+  const compare = compareWalk(t, cwd);
+  for (const kib of [12, 1152]) {
+    await writeFile(join(nested, ".payload"), Buffer.alloc(kib * 1024, 1));
+    await compare("du -sh src/* | sort -hr | head -n 10");
+  }
+});
+
 test("du -h matches macOS rounding and field width before sorting", { skip: process.platform !== "darwin" }, async t => {
   const cwd = await fixture(t);
   await writeFile(join(cwd, "src", "small"), Buffer.alloc(56 * 1024, 1));

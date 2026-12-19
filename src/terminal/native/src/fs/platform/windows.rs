@@ -289,7 +289,7 @@ fn open(path: &Path, access: u32, flags: u32) -> io::Result<OwnedHandle> {
     open_wide(&wide(path)?, access, flags)
 }
 
-fn handle_info(handle: &OwnedHandle) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+pub(super) fn handle_info(handle: &impl AsRawHandle) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = std::mem::MaybeUninit::uninit();
     if unsafe { GetFileInformationByHandle(handle.as_raw_handle().cast(), info.as_mut_ptr()) } == 0
     {

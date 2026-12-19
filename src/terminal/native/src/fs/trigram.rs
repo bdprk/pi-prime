@@ -23,31 +23,32 @@ fn key(bytes: &[u8]) -> u32 {
 }
 
 fn trigrams(bytes: &[u8]) -> Box<[u32]> {
-    let mut grams = if bytes.len() < 8192 {
-        bytes.windows(3).map(key).collect::<Vec<_>>()
-    } else {
-        // Reuse a 24-bit membership bitmap per indexing worker. Only clear
-        // words touched by this document, and only sort distinct trigrams.
-        thread_local! { static SEEN: RefCell<Vec<u64>> = RefCell::new(vec![0; 1 << 18]); }
-        SEEN.with_borrow_mut(|seen| {
-            let mut grams = Vec::new();
-            for k in bytes.windows(3).map(key) {
-                let word = &mut seen[(k >> 6) as usize];
-                let bit = 1 << (k & 63);
-                if *word & bit == 0 {
-                    *word |= bit;
-                    grams.push(k);
-                }
+    if bytes.len() < 256 {
+        let mut grams = bytes.windows(3).map(key).collect::<Vec<_>>();
+        grams.sort_unstable();
+        grams.dedup();
+        return grams.into_boxed_slice();
+    }
+    // Postings require distinct keys, not sorted keys. Roll the folded
+    // trigram one byte at a time and reset only touched membership words.
+    thread_local! { static SEEN: RefCell<Vec<u64>> = RefCell::new(vec![0; 1 << 18]); }
+    SEEN.with_borrow_mut(|seen| {
+        let mut grams = Vec::with_capacity((bytes.len() / 3).min(4096));
+        let mut k = key(bytes) >> 8;
+        for b in &bytes[2..] {
+            k = ((k & 0xffff) << 8) | u32::from(b.to_ascii_lowercase());
+            let word = &mut seen[(k >> 6) as usize];
+            let bit = 1 << (k & 63);
+            if *word & bit == 0 {
+                *word |= bit;
+                grams.push(k);
             }
-            for k in &grams {
-                seen[(*k >> 6) as usize] = 0;
-            }
-            grams
-        })
-    };
-    grams.sort_unstable();
-    grams.dedup();
-    grams.into_boxed_slice()
+        }
+        for k in &grams {
+            seen[(*k >> 6) as usize] = 0;
+        }
+        grams.into_boxed_slice()
+    })
 }
 
 // Preserve source fallback on toolchains predating AtomicUsize::try_update.
@@ -143,21 +144,96 @@ impl LargeMask {
     }
 }
 
+// A second, case-sensitive sieve for identifier fragments. Trigrams such as
+// "get" and "ser" are poor evidence that a file contains "getUserName".
+// Sample every overlapping eight-byte window *within* a run, not just whole
+// tokens: substring matches need not start or end at a token boundary.
+fn identifier_grams(bytes: &[u8]) -> impl Iterator<Item = u64> {
+    const SEPARATOR: [u8; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < table.len() {
+            let b = i as u8;
+            table[i] = (!b.is_ascii_alphanumeric() && b != b'_') as u8;
+            i += 1;
+        }
+        table
+    };
+    // One bit for each byte in the last window; seed with separators so
+    // that no window can pass before we've consumed eight bytes.
+    let mut separators = u8::MAX;
+    bytes.iter().enumerate().filter_map(move |(i, &b)| {
+        separators = (separators << 1) | SEPARATOR[b as usize];
+        if separators != 0 {
+            return None;
+        }
+        let word = u64::from_le_bytes(bytes[i - 7..=i].try_into().unwrap());
+        Some(word.wrapping_mul(0x9E3779B97F4A7C15))
+    })
+}
+
+#[derive(Default)]
+pub struct IdentifierMask(Box<[u64]>);
+
+impl IdentifierMask {
+    fn build(bytes: &[u8]) -> Self {
+        // One bit per four source bytes. Small files are cheap to verify and
+        // seldom have enough distinct grams to produce false positives.
+        if bytes.len() < 256 {
+            return Self::default();
+        }
+        let mut words = vec![0; bytes.len().div_ceil(256)];
+        for gram in identifier_grams(bytes) {
+            let bit = Self::bit(gram, words.len());
+            words[bit / 64] |= 1 << (bit % 64);
+        }
+        Self(words.into_boxed_slice())
+    }
+
+    fn bit(gram: u64, words: usize) -> usize {
+        // Multiply-high maps into a variable-sized array without division.
+        (((gram >> 32) * (words * 64) as u64) >> 32) as usize
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.0.as_ref())
+    }
+
+    fn allows(&self, grams: &[u64]) -> bool {
+        self.0.is_empty()
+            || grams.iter().all(|&gram| {
+                let bit = Self::bit(gram, self.0.len());
+                self.0[bit / 64] & (1 << (bit % 64)) != 0
+            })
+    }
+}
+
+// All real keys fit in 24 bits. This extra posting covers documents
+// with an identifier signature but no trigram postings yet. Always
+// union it into the candidates, even for short or case-folded queries.
+const DEFERRED: u32 = 1 << 24;
+
 pub enum Document {
     Large(LargeMask),
     Binary,
     Unindexed,
-    Indexed(Box<[u32]>),
+    Indexed(Box<[u32]>, IdentifierMask),
 }
 
 impl Document {
-    pub fn from_bytes(bytes: &[u8]) -> Self {
+    pub fn from_bytes(bytes: &[u8], defer_postings: bool) -> Self {
         if binary(bytes) {
             Self::Binary
         } else if bytes.len() as u64 > MAX_INDEXED_FILE_BYTES {
             Self::Unindexed
         } else {
-            Self::Indexed(trigrams(bytes))
+            let mask = IdentifierMask::build(bytes);
+            let grams = if defer_postings && mask.bytes() > 0 {
+                Box::from([DEFERRED])
+            } else {
+                trigrams(bytes)
+            };
+            Self::Indexed(grams, mask)
         }
     }
 }
@@ -165,7 +241,7 @@ impl Document {
 #[cfg(test)]
 impl<T: AsRef<[u8]>> From<T> for Document {
     fn from(bytes: T) -> Self {
-        Self::from_bytes(bytes.as_ref())
+        Self::from_bytes(bytes.as_ref(), false)
     }
 }
 
@@ -180,7 +256,21 @@ pub enum TrigramExpr {
 #[derive(Debug, PartialEq)]
 pub enum QueryPlan {
     FullScan,
-    Narrow(TrigramExpr, Option<String>),
+    Narrow(TrigramExpr, Option<RequiredLiteral>),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct RequiredLiteral {
+    text: String,
+    probes: Vec<u64>,
+}
+
+impl QueryPlan {
+    pub(super) fn prefers_signatures(&self) -> bool {
+        // A single occupied bit is weak evidence. Require several distinct
+        // probes before deferring the more expensive inverted index.
+        matches!(self, Self::Narrow(_, Some(lit)) if lit.probes.len() >= 4)
+    }
 }
 
 use TrigramExpr::*;
@@ -267,9 +357,41 @@ fn expression(hir: &Hir) -> TrigramExpr {
     }
 }
 
+// Only a literal required by every match can reject a document. In
+// particular, don't use a branch of an alternation, a folded character
+// class, or the pattern's spelling (e.g. an unescaped dot) as byte evidence.
+fn required_literal(hir: &Hir) -> Option<&[u8]> {
+    match hir.kind() {
+        HirKind::Literal(lit) => Some(&lit.0),
+        HirKind::Concat(parts) => parts
+            .iter()
+            .filter_map(required_literal)
+            .max_by_key(|s| s.len()),
+        HirKind::Capture(c) => required_literal(&c.sub),
+        HirKind::Repetition(r) if r.min > 0 => required_literal(&r.sub),
+        _ => None,
+    }
+}
+
+fn mask_literal(bytes: &[u8]) -> Option<RequiredLiteral> {
+    if bytes.len() < 5 || !bytes.iter().all(|&b| b.is_ascii_graphic() || b == b' ') {
+        return None;
+    }
+    let mut probes: Vec<_> = identifier_grams(bytes).take(32).collect();
+    probes.sort_unstable();
+    probes.dedup();
+    Some(RequiredLiteral {
+        text: String::from_utf8(bytes.to_vec()).unwrap(),
+        probes,
+    })
+}
+
 pub fn plan_query(pattern: &str, literal: bool, ignore_case: bool) -> QueryPlan {
-    let expr = if literal && !ignore_case {
-        literal_expr(pattern.as_bytes())
+    let (expr, exact) = if literal && !ignore_case {
+        (
+            literal_expr(pattern.as_bytes()),
+            mask_literal(pattern.as_bytes()),
+        )
     } else {
         let escaped;
         let source = if literal {
@@ -278,22 +400,23 @@ pub fn plan_query(pattern: &str, literal: bool, ignore_case: bool) -> QueryPlan 
         } else {
             pattern
         };
-        regex_syntax::ParserBuilder::new()
+        let Ok(hir) = regex_syntax::ParserBuilder::new()
             .utf8(false)
             .case_insensitive(ignore_case)
             .build()
             .parse(source)
-            .map(|hir| expression(&hir))
-            .unwrap_or(Unknown)
+        else {
+            return QueryPlan::FullScan;
+        };
+        (
+            expression(&hir),
+            required_literal(&hir).and_then(mask_literal),
+        )
     };
     if expr == Unknown {
         QueryPlan::FullScan
     } else {
-        let exact = literal
-            && !ignore_case
-            && pattern.len() >= 5
-            && pattern.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
-        QueryPlan::Narrow(expr, exact.then(|| pattern.to_owned()))
+        QueryPlan::Narrow(expr, exact)
     }
 }
 
@@ -317,13 +440,11 @@ impl Hasher for U32Hasher {
     }
     #[inline]
     fn write_u32(&mut self, i: u32) {
-        let mut x = i;
-        x ^= x >> 16;
-        x = x.wrapping_mul(0x7feb_352d);
-        x ^= x >> 15;
-        x = x.wrapping_mul(0x846c_a68b);
-        x ^= x >> 16;
-        self.0 = u64::from(x);
+        // HashMap uses the low bits for the bucket and high bits for its
+        // control byte. Zero-extending a 32-bit mix defeats the latter.
+        self.0 = u64::from(i)
+            .wrapping_mul(0x9E3779B97F4A7C15)
+            .rotate_left(32);
     }
     #[inline]
     fn finish(&self) -> u64 {
@@ -482,6 +603,15 @@ impl Posting {
             debug_assert!(slot > self.last_slot);
             slot - self.last_slot
         };
+        // Common grams usually append a single-byte delta to a long list.
+        if delta < 128
+            && let PostingData::Heap(v) = &mut self.data
+        {
+            v.push(delta as u8);
+            self.last_slot = slot;
+            self.count += 1;
+            return v.capacity() - before;
+        }
         let mut tmp = [0u8; 5];
         let n = write_varint(delta, &mut tmp);
         match &mut self.data {
@@ -580,11 +710,71 @@ impl Iterator for DeltaIter<'_> {
     }
 }
 
+// This column is optional. Keep its storage separate from the posting
+// slots so a large workspace can free the entire column under pressure.
+#[derive(Default)]
+struct IdentifierMasks {
+    by_slot: Vec<IdentifierMask>,
+    heap: usize,
+    disabled: bool,
+}
+
+impl IdentifierMasks {
+    fn bytes(&self) -> usize {
+        self.heap + self.by_slot.capacity() * std::mem::size_of::<IdentifierMask>()
+    }
+
+    fn insert(
+        &mut self,
+        slot: usize,
+        mask: IdentifierMask,
+        shared: &AtomicUsize,
+        budget: usize,
+    ) -> usize {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        if self.disabled || mask.bytes() == 0 {
+            return 0;
+        }
+        let slots = &mut self.by_slot;
+        let extra = slot + 1 - slots.len();
+        let cost =
+            mask.bytes() + vec_growth_bytes::<IdentifierMask>(slots.len(), slots.capacity(), extra);
+        if self.bytes() + cost > LIMIT || !reserve(shared, cost, budget) {
+            self.disabled = true;
+            return 0;
+        }
+        self.heap += mask.bytes();
+        self.by_slot.resize_with(slot + 1, IdentifierMask::default);
+        self.by_slot[slot] = mask;
+        cost
+    }
+
+    fn remove(&mut self, slot: usize) -> usize {
+        let Some(mask) = self.by_slot.get_mut(slot) else {
+            return 0;
+        };
+        let released = std::mem::take(mask).bytes();
+        self.heap -= released;
+        released
+    }
+
+    fn compact(&mut self, remap: &[u32]) {
+        let mut old = 0;
+        self.by_slot.retain(|_| {
+            let live = remap[old] != u32::MAX;
+            old += 1;
+            live
+        });
+        self.by_slot.shrink_to_fit();
+    }
+}
+
 pub struct TrigramIndex {
     postings: HashMap<u32, Posting, BuildU32Hasher>,
     ext_to_slot: HashMap<u32, u32, BuildU32Hasher>,
     slot_to_ext: Vec<u32>,
     slot_grams: Vec<u32>,
+    identifiers: IdentifierMasks,
     slot_live: Vec<u64>,
     postings_buckets: usize,
     ext_buckets: usize,
@@ -608,6 +798,7 @@ impl Default for TrigramIndex {
             ext_to_slot: HashMap::with_hasher(BuildU32Hasher),
             slot_to_ext: Vec::new(),
             slot_grams: Vec::new(),
+            identifiers: IdentifierMasks::default(),
             slot_live: Vec::new(),
             postings_buckets: 0,
             ext_buckets: 0,
@@ -666,6 +857,7 @@ impl TrigramIndex {
             .saturating_add(table_bytes::<u32, u32>(self.ext_buckets))
             .saturating_add(self.slot_to_ext.capacity() * std::mem::size_of::<u32>())
             .saturating_add(self.slot_grams.capacity() * std::mem::size_of::<u32>())
+            .saturating_add(self.identifiers.bytes())
             .saturating_add(self.slot_live.capacity() * std::mem::size_of::<u64>())
     }
 
@@ -734,6 +926,7 @@ impl TrigramIndex {
             self.ext_to_slot = HashMap::with_hasher(BuildU32Hasher);
             self.slot_to_ext = Vec::new();
             self.slot_grams = Vec::new();
+            self.identifiers = IdentifierMasks::default();
             self.slot_live = Vec::new();
             self.postings_buckets = 0;
             self.ext_buckets = 0;
@@ -768,6 +961,7 @@ impl TrigramIndex {
         }
         self.slot_to_ext = new_slot_to_ext;
         self.slot_grams = new_slot_grams;
+        self.identifiers.compact(&remap);
         self.ext_to_slot = new_ext_to_slot;
         self.ext_buckets = buckets_for_cap(self.ext_to_slot.capacity());
         self.slot_live = new_slot_live;
@@ -818,8 +1012,8 @@ impl TrigramIndex {
     // lock. Write-through callers can also pass bytes directly.
     pub fn add_doc(&mut self, id: u32, doc: impl Into<Document>) {
         self.remove_doc(id);
-        let grams = match doc.into() {
-            Document::Indexed(grams) => grams,
+        let (grams, identifiers) = match doc.into() {
+            Document::Indexed(grams, mask) => (grams, mask),
             Document::Binary => {
                 self.binary_docs.insert(id);
                 return;
@@ -863,11 +1057,27 @@ impl TrigramIndex {
             cost = self.addition_cost(slot, &grams);
         }
         if !reserve(&self.shared_bytes, cost, self.budget) {
-            self.unindexed_text_docs.insert(id);
-            return;
+            let released = self.identifiers.bytes();
+            if released > 0 {
+                self.identifiers = IdentifierMasks {
+                    disabled: true,
+                    ..Default::default()
+                };
+                self.bytes -= released;
+                self.shared_bytes.fetch_sub(released, Ordering::Relaxed);
+                // addition_cost stops as soon as a document cannot fit. That
+                // lower bound is not a reservation after freeing the column.
+                cost = self.addition_cost(slot, &grams);
+            }
+            if released == 0 || !reserve(&self.shared_bytes, cost, self.budget) {
+                self.unindexed_text_docs.insert(id);
+                return;
+            }
         }
-
         let old_bytes = self.bytes;
+        cost +=
+            self.identifiers
+                .insert(slot as usize, identifiers, &self.shared_bytes, self.budget);
         self.slot_to_ext.push(id);
         self.slot_grams.push(grams.len() as u32);
         self.set_live(slot, true);
@@ -904,6 +1114,11 @@ impl TrigramIndex {
             return;
         };
         let gram_count = self.slot_grams[slot as usize] as usize;
+        let released = self.identifiers.remove(slot as usize);
+        if released > 0 {
+            self.bytes -= released;
+            self.shared_bytes.fetch_sub(released, Ordering::Relaxed);
+        }
         self.set_live(slot, false);
         self.live_docs -= 1;
         self.dead_slots += 1;
@@ -972,13 +1187,39 @@ impl TrigramIndex {
         }
     }
 
+    fn deferred_slots(&self) -> impl Iterator<Item = u32> + '_ {
+        self.postings
+            .get(&DEFERRED)
+            .into_iter()
+            .flat_map(Posting::iter)
+            .filter(|&slot| self.is_live(slot))
+    }
+
+    pub(super) fn signatures_full(&self) -> bool {
+        self.identifiers.disabled
+    }
+
+    pub(super) fn deferred_docs(&self) -> impl Iterator<Item = u32> + '_ {
+        self.deferred_slots().map(|s| self.slot_to_ext[s as usize])
+    }
+
     pub fn query_candidates(&self, plan: &QueryPlan) -> CandidateSet {
         match plan {
             QueryPlan::FullScan => CandidateSet::All,
             QueryPlan::Narrow(expr, pattern) => {
+                let probes = pattern
+                    .as_ref()
+                    .map_or(&[][..], |lit| lit.probes.as_slice());
                 let mut docs: Vec<u32> = self
                     .evaluate_slots(expr)
                     .into_iter()
+                    .chain(self.deferred_slots())
+                    .filter(|&s| {
+                        self.identifiers
+                            .by_slot
+                            .get(s as usize)
+                            .is_none_or(|mask| mask.allows(probes))
+                    })
                     .map(|s| self.slot_to_ext[s as usize])
                     .collect();
                 docs.sort_unstable();
@@ -992,7 +1233,7 @@ impl TrigramIndex {
                     .filter(|id| {
                         pattern
                             .as_ref()
-                            .is_none_or(|k| self.masks.get(id).is_none_or(|m| m.allows(k)))
+                            .is_none_or(|k| self.masks.get(id).is_none_or(|m| m.allows(&k.text)))
                     })
                     .collect();
                 fallback.sort_unstable();
@@ -1130,6 +1371,10 @@ mod tests {
             );
         }
         assert_eq!(
+            docs(&index, "zz_never_present$", false, false),
+            CandidateSet::Docs(vec![])
+        );
+        assert_eq!(
             docs(&index, "token.[0-9]+", false, false),
             CandidateSet::Docs(vec![2])
         );
@@ -1190,6 +1435,83 @@ mod tests {
             candidates(r"alpha\b", false, false),
             CandidateSet::Docs(vec![1, 5])
         );
+    }
+
+    #[test]
+    fn identifier_masks_only_check_required_substrings() {
+        let mut index = TrigramIndex::default();
+        let padding = " ".repeat(300);
+        let pieces = "get etU tUs Use ser erN rNa Nam ame";
+        let files = [
+            format!("{padding}prefixgetUserName_1"),
+            format!("{padding}{pieces}"),
+            pieces.to_string(), // too short for a mask; still a candidate
+            format!("{padding}GETUSERNAME"),
+            format!("{padding}otherChoice"),
+        ];
+        for (id, text) in files.iter().enumerate() {
+            index.add_doc(id as u32, text);
+        }
+        for (pat, literal) in [
+            ("getUserName", true),
+            ("getUserName", false),
+            (r"(getUserName)+_\d", false),
+        ] {
+            let hits = index.query_candidates(&plan_query(pat, literal, false));
+            assert_eq!(hits, CandidateSet::Docs(vec![0, 2]), "{pat}");
+        }
+        for (pattern, fold) in [
+            ("getUserName", true),
+            ("(?i:getUserName)", false),
+            ("getUserName|otherChoice", false),
+            ("(?:getUserName)?otherChoice", false),
+            (r"prefix.getUserName|GETUSERNAME", false),
+            (r"\x67etUserName.*", false),
+        ] {
+            let matcher = regex::bytes::RegexBuilder::new(pattern)
+                .case_insensitive(fold)
+                .build()
+                .unwrap();
+            let candidates = index.query_candidates(&plan_query(pattern, false, fold));
+            if let CandidateSet::Docs(ids) = candidates {
+                for (id, text) in files.iter().enumerate() {
+                    if matcher.is_match(text.as_bytes()) {
+                        assert!(ids.contains(&(id as u32)), "{pattern} missed {id}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn identifier_masks_follow_live_slots_and_yield_space_to_postings() {
+        let shared = Arc::new(AtomicUsize::new(0));
+        let mut t = TrigramIndex::sharing(shared.clone());
+        let text = |s: &str| format!("{}{s}", " ".repeat(2048));
+        let needle = "longIdentifier";
+        let query = plan_query(needle, false, false);
+        t.add_doc(1, text(needle));
+        t.add_doc(2, "small");
+        t.add_doc(3, text(needle));
+        t.add_doc(1, text("LONGIDENTIFIER"));
+        t.remove_doc(2);
+        t.compact();
+        assert_eq!(t.query_candidates(&query), CandidateSet::Docs(vec![3]));
+        assert!(t.identifiers.bytes() > 0);
+        assert_eq!(shared.load(Ordering::Relaxed), t.bytes);
+
+        // The next posting cannot fit unless we reclaim the optional masks.
+        let extra = t.addition_cost(t.slot_to_ext.len() as u32, &trigrams(b"xyz"));
+        assert!(extra > 0);
+        t.budget = t.bytes + extra - 1;
+        t.add_doc(4, "xyz");
+        assert!(t.unindexed_text_docs.is_empty());
+        assert_eq!(t.identifiers.bytes(), 0);
+        assert_eq!(t.query_candidates(&query), CandidateSet::Docs(vec![1, 3]));
+        assert_eq!(shared.load(Ordering::Relaxed), t.bytes);
+        assert!(t.bytes <= t.budget);
+        drop(t);
+        assert_eq!(shared.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -1385,13 +1707,17 @@ mod tests {
                 + posting_heap
                 + t.ext_to_slot.capacity() * std::mem::size_of::<(u32, u32)>()
                 + t.slot_to_ext.capacity() * std::mem::size_of::<u32>()
+                + t.identifiers.bytes()
                 + t.slot_live.capacity() * std::mem::size_of::<u64>()
         };
         let mut t = TrigramIndex::default();
         for i in 0..257u32 {
             t.add_doc(
                 i,
-                Document::Indexed(Box::new([0x616161 + (i / 26) * 256 + (i % 26)])),
+                Document::Indexed(
+                    Box::new([0x616161 + (i / 26) * 256 + (i % 26)]),
+                    IdentifierMask::default(),
+                ),
             );
             assert!(
                 t.bytes >= storage_floor(&t),
@@ -1416,7 +1742,10 @@ mod tests {
         for i in 0..512u32 {
             full.add_doc(
                 i,
-                Document::Indexed(Box::new([0x616161 + (i / 26) * 256 + (i % 26)])),
+                Document::Indexed(
+                    Box::new([0x616161 + (i / 26) * 256 + (i % 26)]),
+                    IdentifierMask::default(),
+                ),
             );
         }
         full.budget = full.bytes;
@@ -1425,7 +1754,10 @@ mod tests {
             let prev_dead = full.dead_slots;
             full.add_doc(
                 i,
-                Document::Indexed(Box::new([0x616161 + (i / 26) * 256 + (i % 26)])),
+                Document::Indexed(
+                    Box::new([0x616161 + (i / 26) * 256 + (i % 26)]),
+                    IdentifierMask::default(),
+                ),
             );
             if full.dead_slots < prev_dead {
                 compactions += 1;
@@ -1467,7 +1799,10 @@ mod tests {
         let big_grams: Vec<u32> = (0..4000u32)
             .map(|i| 0x610000 + (i / 256) * 256 + (i % 256))
             .collect();
-        skew.add_doc(1, Document::Indexed(big_grams.into_boxed_slice()));
+        skew.add_doc(
+            1,
+            Document::Indexed(big_grams.into_boxed_slice(), IdentifierMask::default()),
+        );
         skew.add_doc(2, b"xyz");
         skew.budget = skew.bytes;
         let mut skew_compactions = 0usize;

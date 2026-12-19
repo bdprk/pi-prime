@@ -225,6 +225,8 @@ pub struct Stamp {
     pub mtime_ns: i128,
     pub size: u64,
     pub(super) id: Option<(u64, u64)>,
+    #[cfg(unix)]
+    nlink: Option<u64>,
 }
 impl From<&DirEntryInfo> for Stamp {
     fn from(e: &DirEntryInfo) -> Self {
@@ -232,6 +234,8 @@ impl From<&DirEntryInfo> for Stamp {
             mtime_ns: e.mtime_ns,
             size: e.logical_size,
             id: e.file_id,
+            #[cfg(unix)]
+            nlink: e.nlink,
         }
     }
 }
@@ -263,7 +267,12 @@ impl SearchEntry {
     }
 }
 
-pub(super) fn document(path: &Path, size: u64, cancel: &AtomicBool) -> Document {
+pub(super) fn document(
+    path: &Path,
+    size: u64,
+    cancel: &AtomicBool,
+    defer_postings: bool,
+) -> Document {
     let cap = if size > MAX_INDEXED_FILE_BYTES {
         BINARY_PREFIX as u64
     } else {
@@ -273,6 +282,9 @@ pub(super) fn document(path: &Path, size: u64, cancel: &AtomicBool) -> Document 
     let Ok(mut file) = platform::open_file(path) else {
         return Document::Unindexed;
     };
+    if !platform::single_link(&file) {
+        return Document::Unindexed;
+    }
     let stamp = || {
         file.metadata()
             .ok()
@@ -295,30 +307,26 @@ pub(super) fn document(path: &Path, size: u64, cancel: &AtomicBool) -> Document 
         None
     };
     if let Some(be) = utf16_be {
-        let eof = size <= MAX_INDEXED_FILE_BYTES;
-        if bytes.len() == 2 || (bytes.len() >= 4 && (!eof || bytes.len() % 2 == 0)) {
-            let mut pending = None;
-            let mut decoded = Vec::new();
-            if super::shell_grep::decode_utf16_lossy(
-                &bytes[2..],
-                be,
-                &mut pending,
-                &mut decoded,
-                eof,
-            )
-            .is_some()
-            {
-                return if size > MAX_INDEXED_FILE_BYTES {
-                    Document::Unindexed
-                } else {
-                    Document::from_bytes(&decoded)
-                };
-            }
+        // A streaming search can already have matched decoded text before
+        // it encounters a trailing odd byte or a NUL in a later chunk.
+        // Raw-byte evidence is unsafe when decoding is ambiguous.
+        if size > MAX_INDEXED_FILE_BYTES || !bytes.len().is_multiple_of(2) {
+            return Document::Unindexed;
         }
+        let mut decoded = Vec::new();
+        return match super::shell_grep::decode_utf16_lossy(
+            &bytes[2..],
+            be,
+            &mut None,
+            &mut decoded,
+            true,
+        ) {
+            Some(_) => Document::from_bytes(&decoded, defer_postings),
+            None => Document::Unindexed,
+        };
     }
     if size > MAX_INDEXED_FILE_BYTES && !binary(&bytes) {
         if let Some(stamp) = before
-            && utf16_be.is_none()
             && let Some(mask) = LargeMask::build(&bytes, &mut file, size, cancel)
             && let Ok(meta) = file.metadata()
             && meta.len() == size
@@ -328,7 +336,7 @@ pub(super) fn document(path: &Path, size: u64, cancel: &AtomicBool) -> Document 
         }
         Document::Unindexed
     } else {
-        Document::from_bytes(&bytes)
+        Document::from_bytes(&bytes, defer_postings)
     }
 }
 
@@ -372,12 +380,12 @@ impl Tree {
         Some(record.entry)
     }
 
-    pub(super) fn is_hidden_under(
+    fn is_hidden_under<'a>(
         &self,
         search: &Path,
-        entry: &SearchEntry,
+        entry: &'a SearchEntry,
         scope: SearchScope,
-        hidden_cache: &mut HashMap<PathBuf, bool>,
+        hidden_cache: &mut HashMap<&'a std::ffi::OsStr, bool>,
     ) -> Result<bool> {
         if scope.skip_hidden_files && entry.is_hidden {
             return Ok(true);
@@ -388,36 +396,48 @@ impl Tree {
         let Ok(rel) = entry.path.strip_prefix(search) else {
             return Ok(false);
         };
-        for ancestor in rel
+        // Most Unix source paths have no dot in a directory component.
+        #[cfg(unix)]
+        if rel
+            .parent()
+            .is_none_or(|p| !p.as_os_str().as_encoded_bytes().contains(&b'.'))
+        {
+            return Ok(false);
+        }
+        // Cache visibility *including* ancestors, scoped to this search root.
+        // Siblings then need only one borrowed key, even on Windows where a
+        // directory can be hidden independently of its name.
+        let parents = rel
             .ancestors()
             .skip(1)
             .take_while(|p| !p.as_os_str().is_empty())
-        {
-            #[cfg(not(windows))]
-            if !ancestor
-                .file_name()
-                .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
-            {
-                continue;
+            .filter(|p| {
+                cfg!(windows)
+                    || p.file_name()
+                        .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+            });
+        let mut visited = 0;
+        let mut hidden = false;
+        for ancestor in parents.clone() {
+            if let Some(&known) = hidden_cache.get(ancestor.as_os_str()) {
+                hidden = known;
+                break;
             }
-            if let Some(&h) = hidden_cache.get(ancestor) {
-                if h {
-                    return Ok(true);
-                }
-                continue;
-            }
+            visited += 1;
             let full = search.join(ancestor);
-            let h = if let Some(&id) = self.paths.get(&order_key(&full)) {
+            hidden = if let Some(&id) = self.paths.get(&order_key(&full)) {
                 self.records[&id].entry.is_hidden
             } else {
                 platform::entry_info(&full)?.is_hidden
             };
-            hidden_cache.insert(ancestor.to_owned(), h);
-            if h {
-                return Ok(true);
+            if hidden {
+                break;
             }
         }
-        Ok(false)
+        for ancestor in parents.take(visited) {
+            hidden_cache.insert(ancestor.as_os_str(), hidden);
+        }
+        Ok(hidden)
     }
 
     pub(super) fn select(
@@ -437,7 +457,8 @@ impl Tree {
             for id in ids {
                 check_cancel(cancel)?;
                 let e = &self.records[&id].entry;
-                if path_key(&e.path).starts_with(&base)
+                if (e.path.starts_with(search)
+                    || cfg!(windows) && path_key(&e.path).starts_with(&base))
                     && filter(e)
                     && !self.is_hidden_under(search, e, scope, &mut hidden_cache)?
                 {
@@ -492,7 +513,10 @@ impl Dirty {
     pub(super) fn push(&mut self, path: PathBuf) {
         if rules_changed(&path) {
             self.reconcile = true;
-        } else if !path.components().any(|c| c.as_os_str() == ".git") {
+        }
+        // A rules path can itself be searchable (e.g. src/info/exclude).
+        // Keep explicit edits even when the rescan sees an unchanged stamp.
+        if !path.components().any(|c| c.as_os_str() == ".git") {
             self.paths.insert(path);
         }
     }
@@ -504,7 +528,12 @@ impl Dirty {
     ) {
         match event {
             Ok(e) if e.need_rescan() || matches!(e.kind, EventKind::Other | EventKind::Any) => {
-                self.reconcile = true
+                self.reconcile = true;
+                for path in e.paths {
+                    if path.starts_with(root) {
+                        self.push(path);
+                    }
+                }
             }
             Ok(e)
                 if !matches!(e.kind, EventKind::Access(_))

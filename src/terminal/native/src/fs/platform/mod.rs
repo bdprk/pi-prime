@@ -45,6 +45,18 @@ impl DirEntryInfo {
     }
 }
 
+// Directory watchers cannot see writes made through an alias outside the
+// workspace. Don't use negative content evidence unless there is one link.
+pub(in crate::fs) fn single_link(file: &fs::File) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata().is_ok_and(|m| m.nlink() == 1)
+    }
+    #[cfg(windows)]
+    windows::handle_info(file).is_ok_and(|info| info.nNumberOfLinks == 1)
+}
+
 pub fn open_file(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -359,10 +371,10 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(unix)]
-pub(in crate::fs) use unix::UnixDirReader;
 #[cfg(all(unix, test))]
 use unix::mtime_ns;
+#[cfg(unix)]
+pub(in crate::fs) use unix::{UnixDirReader, scan_du_entries};
 #[cfg(unix)]
 pub use unix::{
     entry_info, long_path, ps_has_nonstandard_ascii_case, ps_sort_key, scan_dir_entries,
