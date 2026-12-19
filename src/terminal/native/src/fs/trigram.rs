@@ -173,7 +173,11 @@ fn identifier_grams(bytes: &[u8]) -> impl Iterator<Item = u64> {
 }
 
 #[derive(Default)]
-pub struct IdentifierMask(Box<[u64]>);
+pub struct IdentifierMask {
+    words: Box<[u64]>,
+    // Only present until the full postings replace a deferred slot.
+    folded: Box<[u64]>,
+}
 
 impl IdentifierMask {
     fn build(bytes: &[u8]) -> Self {
@@ -187,7 +191,10 @@ impl IdentifierMask {
             let bit = Self::bit(gram, words.len());
             words[bit / 64] |= 1 << (bit % 64);
         }
-        Self(words.into_boxed_slice())
+        Self {
+            words: words.into_boxed_slice(),
+            folded: Box::default(),
+        }
     }
 
     fn bit(gram: u64, words: usize) -> usize {
@@ -196,21 +203,53 @@ impl IdentifierMask {
     }
 
     fn bytes(&self) -> usize {
-        std::mem::size_of_val(self.0.as_ref())
+        std::mem::size_of_val(self.words.as_ref()) + std::mem::size_of_val(self.folded.as_ref())
     }
 
-    fn allows(&self, grams: &[u64]) -> bool {
-        self.0.is_empty()
-            || grams.iter().all(|&gram| {
-                let bit = Self::bit(gram, self.0.len());
-                self.0[bit / 64] & (1 << (bit % 64)) != 0
+    // Blocked Bloom filter for the interval before promotion. A short or
+    // case-insensitive query would otherwise open every deferred file.
+    // All four bits are in one word, so each probe costs a single load.
+    fn folded_probe(key: u32, len: usize) -> (usize, u64) {
+        let hash = u64::from(key).wrapping_mul(0x9E3779B97F4A7C15);
+        let word = (((hash >> 32) * len as u64) >> 32) as usize;
+        let h = hash ^ (hash >> 32);
+        let bits = (1 << (h & 63))
+            | (1 << ((h >> 6) & 63))
+            | (1 << ((h >> 12) & 63))
+            | (1 << ((h >> 18) & 63));
+        (word, bits)
+    }
+
+    fn defer(&mut self, keys: &[u32]) {
+        // Eight bits per distinct folded trigram. Reuse the same keys as
+        // the inverted index, including punctuation and non-ASCII bytes.
+        let mut words = vec![0; keys.len().div_ceil(8)];
+        for &key in keys {
+            let (word, bits) = Self::folded_probe(key, words.len());
+            words[word] |= bits;
+        }
+        self.folded = words.into_boxed_slice();
+    }
+
+    fn allows(&self, probes: &[u64], required: &[u32]) -> bool {
+        if !probes.is_empty() {
+            return self.words.is_empty()
+                || probes.iter().all(|&gram| {
+                    let bit = Self::bit(gram, self.words.len());
+                    self.words[bit / 64] & (1 << (bit % 64)) != 0
+                });
+        }
+        self.folded.is_empty()
+            || required.iter().all(|&key| {
+                let (word, bits) = Self::folded_probe(key, self.folded.len());
+                self.folded[word] & bits == bits
             })
     }
 }
 
 // All real keys fit in 24 bits. This extra posting covers documents
-// with an identifier signature but no trigram postings yet. Always
-// union it into the candidates, even for short or case-folded queries.
+// with signatures but no trigram postings yet. It participates in every
+// query. Missing masks cannot exclude a document.
 const DEFERRED: u32 = 1 << 24;
 
 pub enum Document {
@@ -227,11 +266,13 @@ impl Document {
         } else if bytes.len() as u64 > MAX_INDEXED_FILE_BYTES {
             Self::Unindexed
         } else {
-            let mask = IdentifierMask::build(bytes);
-            let grams = if defer_postings && mask.bytes() > 0 {
+            let mut mask = IdentifierMask::build(bytes);
+            let grams = trigrams(bytes);
+            let grams = if defer_postings && !mask.words.is_empty() {
+                mask.defer(&grams);
                 Box::from([DEFERRED])
             } else {
-                trigrams(bytes)
+                grams
             };
             Self::Indexed(grams, mask)
         }
@@ -274,6 +315,26 @@ impl QueryPlan {
 }
 
 use TrigramExpr::*;
+
+// Probe only mandatory keys. In particular a term inside an alternation
+// cannot rule out a file on behalf of the other branches. Bound the work
+// per document even when a query has a very large expression tree.
+const MAX_PROBES: usize = 32;
+
+fn required_trigrams(expr: &TrigramExpr) -> Vec<u32> {
+    let terms = match expr {
+        All(terms) => terms.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    terms
+        .iter()
+        .filter_map(|term| match term {
+            Trigram(key) => Some(*key),
+            _ => None,
+        })
+        .take(MAX_PROBES)
+        .collect()
+}
 
 fn combine(mut parts: Vec<TrigramExpr>, all: bool) -> TrigramExpr {
     if all {
@@ -377,7 +438,7 @@ fn mask_literal(bytes: &[u8]) -> Option<RequiredLiteral> {
     if bytes.len() < 5 || !bytes.iter().all(|&b| b.is_ascii_graphic() || b == b' ') {
         return None;
     }
-    let mut probes: Vec<_> = identifier_grams(bytes).take(32).collect();
+    let mut probes: Vec<_> = identifier_grams(bytes).take(MAX_PROBES).collect();
     probes.sort_unstable();
     probes.dedup();
     Some(RequiredLiteral {
@@ -731,7 +792,9 @@ impl IdentifierMasks {
         shared: &AtomicUsize,
         budget: usize,
     ) -> usize {
-        const LIMIT: usize = 16 * 1024 * 1024;
+        // Limit this workspace's optional filters, including the temporary
+        // folded ones, to a quarter of the shared posting budget.
+        const LIMIT: usize = MAX_TRIGRAM_MEMORY_BYTES / 4;
         if self.disabled || mask.bytes() == 0 {
             return 0;
         }
@@ -1210,6 +1273,11 @@ impl TrigramIndex {
                 let probes = pattern
                     .as_ref()
                     .map_or(&[][..], |lit| lit.probes.as_slice());
+                let required = if probes.is_empty() && self.postings.contains_key(&DEFERRED) {
+                    required_trigrams(expr)
+                } else {
+                    Vec::new()
+                };
                 let mut docs: Vec<u32> = self
                     .evaluate_slots(expr)
                     .into_iter()
@@ -1218,7 +1286,7 @@ impl TrigramIndex {
                         self.identifiers
                             .by_slot
                             .get(s as usize)
-                            .is_none_or(|mask| mask.allows(probes))
+                            .is_none_or(|mask| mask.allows(probes, &required))
                     })
                     .map(|s| self.slot_to_ext[s as usize])
                     .collect();
@@ -1480,6 +1548,74 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn deferred_filters_keep_required_matches_and_release_memory_on_promotion() {
+        let shared = Arc::new(AtomicUsize::new(0));
+        let mut index = TrigramIndex::sharing(shared.clone());
+        let padding = " ".repeat(512);
+        let files =
+            ["xTerm xhr", "foo.bar", "abc", "aKc", "xyz", "λ今夜"].map(|s| format!("{padding}{s}"));
+        for (id, text) in files.iter().enumerate() {
+            index.add_doc(id as u32, Document::from_bytes(text.as_bytes(), true));
+        }
+        assert_eq!(index.deferred_docs().count(), files.len());
+        assert_eq!(
+            index.query_candidates(&plan_query("xhr", true, false)),
+            CandidateSet::Docs(vec![0])
+        );
+        for (pattern, fold) in [
+            ("XTERM", true),
+            (r"foo\.bar", false),
+            ("(?:abc|xyz)", false),
+            ("(xyz|foo).*bar", false),
+            ("aKc", true),
+            ("λ今夜", false),
+            ("(?i:xterm)|xyz", false),
+            ("(abc)?xhr", false),
+        ] {
+            let matcher = regex::bytes::RegexBuilder::new(pattern)
+                .case_insensitive(fold)
+                .build()
+                .unwrap();
+            let plan = plan_query(pattern, false, fold);
+            if let CandidateSet::Docs(ids) = index.query_candidates(&plan) {
+                for (id, text) in files.iter().enumerate() {
+                    if matcher.is_match(text.as_bytes()) {
+                        assert!(ids.contains(&(id as u32)), "{pattern} missed {id}");
+                    }
+                }
+            }
+        }
+        let before = index.identifiers.heap;
+        for (id, text) in files.iter().enumerate() {
+            index.add_doc(id as u32, text);
+        }
+        index.compact();
+        assert_eq!(index.deferred_docs().count(), 0);
+        assert!(index.identifiers.heap < before);
+        assert_eq!(index.bytes, shared.load(Ordering::Relaxed));
+        drop(index);
+        assert_eq!(shared.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn dropped_deferred_masks_cannot_hide_matches() {
+        let mut index = TrigramIndex::default();
+        // Permit only the slot and its deferred posting.
+        index.budget = index.addition_cost(0, &[DEFERRED]);
+        let text = format!("{}abc longIdentifier", " ".repeat(512));
+        index.add_doc(1, Document::from_bytes(text.as_bytes(), true));
+        assert!(index.signatures_full());
+        assert_eq!(index.identifiers.bytes(), 0);
+        assert_eq!(index.deferred_docs().count(), 1);
+        for pat in ["abc", "longIdentifier"] {
+            assert_eq!(
+                index.query_candidates(&plan_query(pat, true, false)),
+                CandidateSet::Docs(vec![1])
+            );
         }
     }
 
