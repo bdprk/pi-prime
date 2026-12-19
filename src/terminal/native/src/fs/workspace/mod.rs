@@ -499,6 +499,7 @@ impl Tree {
 pub(super) struct Dirty {
     pub(super) paths: HashSet<PathBuf>,
     pub(super) reconcile: bool,
+    pub(super) lost_events: bool,
 }
 pub(super) fn rules_changed(path: &Path) -> bool {
     path.file_name().is_some_and(|n| {
@@ -527,7 +528,11 @@ impl Dirty {
         external: &Mutex<HashSet<PathBuf>>,
     ) {
         match event {
-            Ok(e) if e.need_rescan() || matches!(e.kind, EventKind::Other | EventKind::Any) => {
+            // An overflow can report a directory or no paths at all. The
+            // entries it names are not an exhaustive list of changed files.
+            Err(_) => self.lost_events = true,
+            Ok(e) if e.need_rescan() => self.lost_events = true,
+            Ok(e) if matches!(e.kind, EventKind::Other | EventKind::Any) => {
                 self.reconcile = true;
                 for path in e.paths {
                     if path.starts_with(root) {
@@ -557,7 +562,6 @@ impl Dirty {
                     }
                 }
             }
-            Err(_) => self.reconcile = true,
             _ => {}
         }
     }

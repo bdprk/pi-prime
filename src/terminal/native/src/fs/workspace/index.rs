@@ -634,9 +634,16 @@ impl WorkspaceIndex {
             }
             check_cancel(cancel)?;
             let dirty = std::mem::take(&mut *self.dirty.lock().unwrap());
-            if dirty.reconcile {
-                // Keep explicit changes as well: a write can preserve size and mtime.
-                self.dirty.lock().unwrap().paths.extend(dirty.paths);
+            if dirty.reconcile || dirty.lost_events {
+                // A write can preserve size, identity and mtime. After a
+                // watcher overflow we don't know which stamps to distrust.
+                if dirty.lost_events {
+                    for record in self.tree.lock().unwrap().records.values_mut() {
+                        record.entry.stamp = None;
+                    }
+                } else {
+                    self.dirty.lock().unwrap().paths.extend(dirty.paths);
+                }
                 state.phase = Phase::Reconciling;
                 self.start();
                 return Ok(None);

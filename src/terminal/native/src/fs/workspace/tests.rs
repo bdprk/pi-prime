@@ -197,6 +197,41 @@ fn explicit_edit_to_searchable_rules_path_survives_reconciliation() {
 }
 
 #[test]
+fn lost_watch_events_invalidate_negative_evidence_even_when_the_stamp_is_unchanged() {
+    let t = Temp::new();
+    t.write(".git/HEAD", "");
+    let padding = " ".repeat(512);
+    let path = t.write("src/input", format!("{padding}CLASSFACTORY"));
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    let m = WorkspaceManager::new().unwrap();
+    let src = t.0.join("src");
+    eventually(|| grep(&m, &src, "ClassFactory").indexed);
+    let ws = m.active().pop().unwrap();
+    detach_watcher_when_ready(&ws);
+    fs::write(&path, format!("{padding}ClassFactory")).unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    // Queue overflow can report only the root, or no path at all.
+    let event = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+    ws.dirty
+        .lock()
+        .unwrap()
+        .event(Ok(event), &ws.root, &ws.external_rules);
+    assert!(!grep(&m, &src, "ClassFactory").indexed);
+    eventually(|| {
+        let r = grep(&m, &src, "ClassFactory");
+        if r.indexed {
+            assert_eq!(r.total_matches, 1);
+        }
+        r.indexed
+    });
+}
+
+#[test]
 fn short_searches_remain_complete_during_signature_promotion() {
     let t = Temp::new();
     t.write(".git/HEAD", "");
