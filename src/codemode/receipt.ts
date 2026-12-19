@@ -36,7 +36,7 @@ const serializeOutput = `(value, asText = false, safeFallback = true) => {
 				if (typeof item.toJSON === "function") return sanitize(item.toJSON());
 				if (Array.isArray(item)) return item.map(sanitize);
 				const source = item instanceof Error ? toErrorPlain(item) : item;
-				const copy = {};
+				const copy = Object.create(null);
 				for (const key of Object.keys(source)) copy[key] = sanitize(source[key]);
 				return copy;
 			} finally { stack.delete(item); }
