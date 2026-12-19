@@ -59,7 +59,9 @@ export function* headings(text: string) {
 			if (marker.startsWith(fence) && !match[2].trim()) fence = "";
 		} else if (marker.startsWith("#")) {
 			if (match[2].trim()) yield { title: match[0], offset: match.index, level: marker.length };
-		} else fence = marker;
+		} else if (marker.startsWith("~") || !match[2].includes("`")) {
+			fence = marker;
+		}
 	}
 }
 
