@@ -90,21 +90,6 @@ test("only structured temporary 402 retries; body, effort and successful respons
 	assert.equal(calls, 1);
 });
 
-test("outer cancellation aborts an in-flight OpenRouter request", async () => {
-	const controller = new AbortController();
-	const fetch = openRouterFetch({
-		signal: controller.signal,
-		fetch: async (_input, init) => {
-			await nextTick();
-			init?.signal?.throwIfAborted();
-			return new Response("ok");
-		},
-	});
-	const request = fetch("https://openrouter.ai", { signal: new AbortController().signal });
-	controller.abort();
-	await assert.rejects(request, { name: "AbortError" });
-});
-
 test("reservation retries respect Pi's smaller retry and per-wait budgets", async () => {
 	for (const [options, expected] of [[{ maxRetries: 1 }, 2], [{ maxRetries: 2 }, 3], [{ maxRetryDelayMs: 1 }, 1], [{ maxRetryDelayMs: 0 }, 4]] as const) {
 		let calls = 0;
@@ -136,6 +121,36 @@ test("reservation retries stop after three retries or six minutes, and cancellat
 	await nextTick(); controller.abort();
 	await rejected;
 	assert.equal(calls, 1);
+});
+
+test("OpenRouter forwards both outer and per-request cancellation to in-flight requests", async () => {
+	const outer = new AbortController();
+	const fetch = openRouterFetch({
+		signal: outer.signal,
+		fetch: async (input, init) => {
+			const { signal } = new Request(input, init);
+			await nextTick();
+			signal.throwIfAborted();
+			return new Response("ok");
+		},
+	});
+
+	const original = new AbortController();
+	const input = new Request("https://openrouter.ai", { signal: original.signal });
+	const inherited = fetch(input);
+	const detached = fetch(input, { signal: null });
+	original.abort();
+	await assert.rejects(inherited, { name: "AbortError" });
+	assert.equal((await detached).status, 200);
+
+	const replacement = new AbortController();
+	const overridden = fetch(input, { signal: replacement.signal });
+	replacement.abort(new Error("request cancelled"));
+	await assert.rejects(overridden, /request cancelled/);
+
+	const pending = fetch(input, { signal: new AbortController().signal });
+	outer.abort(new Error("outer cancelled"));
+	await assert.rejects(pending, /outer cancelled/);
 });
 
 test("other statuses stay native and embedded Retry-After is supported", async t => {

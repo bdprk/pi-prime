@@ -74,10 +74,12 @@ export function openRouterFetch(options: Pick<StreamOptions, "fetch" | "signal" 
 	const maxDelay = options.maxRetryDelayMs || Infinity;
 	let retries = 0, waited = 0;
 	return async (input, init) => {
-		const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+		// Fetch inherits the input signal only when init.signal is omitted or undefined.
+		// An explicit null detaches it, while the outer cancellation still applies.
+		const { signal: requestSignal = input instanceof Request ? input.signal : undefined } = init ?? {};
 		const signal = options.signal && requestSignal && options.signal !== requestSignal
 			? AbortSignal.any([options.signal, requestSignal])
-			: options.signal ?? requestSignal;
+			: options.signal ?? requestSignal ?? undefined;
 		if (options.signal) init = { ...init, signal };
 		for (;;) {
 			signal?.throwIfAborted();
