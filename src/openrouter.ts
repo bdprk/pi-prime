@@ -74,7 +74,11 @@ export function openRouterFetch(options: Pick<StreamOptions, "fetch" | "signal" 
 	const maxDelay = options.maxRetryDelayMs || Infinity;
 	let retries = 0, waited = 0;
 	return async (input, init) => {
-		const signal = options.signal ?? init?.signal ?? (input instanceof Request ? input.signal : undefined) ?? undefined;
+		const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+		const signal = options.signal && requestSignal && options.signal !== requestSignal
+			? AbortSignal.any([options.signal, requestSignal])
+			: options.signal ?? requestSignal;
+		if (options.signal) init = { ...init, signal };
 		for (;;) {
 			signal?.throwIfAborted();
 			const response = await fetch(input instanceof Request ? input.clone() : input, init);

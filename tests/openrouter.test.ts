@@ -90,6 +90,21 @@ test("only structured temporary 402 retries; body, effort and successful respons
 	assert.equal(calls, 1);
 });
 
+test("outer cancellation aborts an in-flight OpenRouter request", async () => {
+	const controller = new AbortController();
+	const fetch = openRouterFetch({
+		signal: controller.signal,
+		fetch: async (_input, init) => {
+			await nextTick();
+			init?.signal?.throwIfAborted();
+			return new Response("ok");
+		},
+	});
+	const request = fetch("https://openrouter.ai", { signal: new AbortController().signal });
+	controller.abort();
+	await assert.rejects(request, { name: "AbortError" });
+});
+
 test("reservation retries respect Pi's smaller retry and per-wait budgets", async () => {
 	for (const [options, expected] of [[{ maxRetries: 1 }, 2], [{ maxRetries: 2 }, 3], [{ maxRetryDelayMs: 1 }, 1], [{ maxRetryDelayMs: 0 }, 4]] as const) {
 		let calls = 0;
