@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import { createHash, randomInt } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -252,11 +253,11 @@ export class Checkpoint {
 		await new Promise<void>(resolve => {
 			const wake = () => {
 				clearTimeout(timer);
-				signal?.removeEventListener("abort", wake);
+				abortListener?.[Symbol.dispose]();
 				resolve();
 			};
 			const timer = setTimeout(wake, DEFAULT_CODEMODE_YIELD_MS);
-			signal?.addEventListener("abort", wake, { once: true });
+			const abortListener = signal && addAbortListener(signal, wake);
 			this.waiting.set(order, wake);
 			queueMicrotask(() => {
 				while (this.waiting.has(this.delivered)) {

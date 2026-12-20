@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { Usage } from "@earendil-works/pi-ai";
 import {
 	createCodemodeExtension,
@@ -541,7 +542,7 @@ export default function codemode(pi: ExtensionAPI): void {
 			job.cancelRequested = true;
 			job.controller.abort(signal?.reason ?? new Error("Execution aborted"));
 		};
-		signal?.addEventListener("abort", onForegroundAbort, { once: true });
+		const abortListener = signal && addAbortListener(signal, onForegroundAbort);
 		runningJobs.add(job);
 		const executeScript = async () => {
 			try {
@@ -632,7 +633,7 @@ export default function codemode(pi: ExtensionAPI): void {
 			job.pendingStoreEntries.length = 0;
 			throw error;
 		} finally {
-			signal?.removeEventListener("abort", onForegroundAbort);
+			abortListener?.[Symbol.dispose]();
 			job.waiters.length = 0;
 		}
 	};

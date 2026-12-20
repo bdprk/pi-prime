@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { Usage } from "@earendil-works/pi-ai";
 import type { AgentToolResult, AgentToolUpdateCallback, CodemodeToolDetails, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { runScriptCall } from "../edit-history.ts";
@@ -63,7 +64,7 @@ export function createWorkerSlotPool(getEpoch: () => number) {
 				let done = false;
 				const cleanup = () => {
 					clearTimeout(timer);
-					signal?.removeEventListener("abort", onAbort);
+					abortListener?.[Symbol.dispose]();
 					const index = slotQueue.indexOf(entry);
 					if (index >= 0) slotQueue.splice(index, 1);
 				};
@@ -93,7 +94,7 @@ export function createWorkerSlotPool(getEpoch: () => number) {
 					},
 				};
 				slotQueue.push(entry);
-				signal?.addEventListener("abort", onAbort, { once: true });
+				const abortListener = signal && addAbortListener(signal, onAbort);
 			});
 		},
 	};
@@ -284,7 +285,7 @@ export function waitForJob(
 		const finish = (reason?: "timeout" | "aborted") => {
 			clearTimeout(timer);
 			job.settleWaiters.delete(onSettled);
-			signal?.removeEventListener("abort", onAbort);
+			abortListener?.[Symbol.dispose]();
 			if (reason) resolve({ kind: reason });
 			else settle();
 		};
@@ -292,6 +293,6 @@ export function waitForJob(
 		const onAbort = () => finish("aborted");
 		const timer = setTimeout(() => finish("timeout"), Math.ceil(Math.max(0, waitMs)));
 		job.settleWaiters.add(onSettled);
-		signal?.addEventListener("abort", onAbort, { once: true });
+		const abortListener = signal && addAbortListener(signal, onAbort);
 	});
 }
