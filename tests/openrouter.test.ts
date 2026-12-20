@@ -123,6 +123,36 @@ test("reservation retries stop after three retries or six minutes, and cancellat
 	assert.equal(calls, 1);
 });
 
+test("OpenRouter forwards both outer and per-request cancellation to in-flight requests", async () => {
+	const outer = new AbortController();
+	const fetch = openRouterFetch({
+		signal: outer.signal,
+		fetch: async (input, init) => {
+			const { signal } = new Request(input, init);
+			await nextTick();
+			signal.throwIfAborted();
+			return new Response("ok");
+		},
+	});
+
+	const original = new AbortController();
+	const input = new Request("https://openrouter.ai", { signal: original.signal });
+	const inherited = fetch(input);
+	const detached = fetch(input, { signal: null });
+	original.abort();
+	await assert.rejects(inherited, { name: "AbortError" });
+	assert.equal((await detached).status, 200);
+
+	const replacement = new AbortController();
+	const overridden = fetch(input, { signal: replacement.signal });
+	replacement.abort(new Error("request cancelled"));
+	await assert.rejects(overridden, /request cancelled/);
+
+	const pending = fetch(input, { signal: new AbortController().signal });
+	outer.abort(new Error("outer cancelled"));
+	await assert.rejects(pending, /outer cancelled/);
+});
+
 test("other statuses stay native and embedded Retry-After is supported", async t => {
 	for (const status of [401, 429, 500]) {
 		const response = Response.json({ metadata }, { status });
