@@ -45,7 +45,7 @@ export function parseToolQuery(query: string, known: ReadonlySet<string>): { nam
 	// Known names can be separated by spaces. Commas also allow a list to report a misspelling.
 	const names = tokens.filter(name => known.has(name) || !/^(?:and|or)$/i.test(name));
 	const explicit = names.some(name => known.has(name))
-		&& (names.every(name => known.has(name)) || (query.includes(",") && query.split(",").every(part => /^[\w.$:-]+$/u.test(part.trim()))));
+		&& (names.every(name => known.has(name)) || (query.includes(",") && query.split(",").every(part => /^[\p{L}\p{M}\p{N}_.$:-]+$/u.test(part.trim()))));
 	return { names: explicit ? names : tokens, explicit };
 }
 

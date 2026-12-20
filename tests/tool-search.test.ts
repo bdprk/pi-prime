@@ -130,6 +130,7 @@ test("name lists with missing or hidden names keep exact matches in direct and s
     ["web_search and web_fetch", ["web_search", "web_fetch"], undefined],
     ["web_fetch, web_search, web_fetch", ["web_fetch", "web_search"], undefined],
     ["pdf_reader, pdf_archive", ["pdf_reader"], "pdf_archive"],
+    ["web_search, 搜索工具", ["web_search"], "搜索工具"],
     ["find powershell web_fetch", ["web_fetch"], "find"],
   ] as const) {
     const direct = setup(tools, ["tool_search"]);
