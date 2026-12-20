@@ -263,6 +263,14 @@ test("line redraws keep the latest update and preserve real newlines", () => {
   assert.equal(positioned.text, "before\nprogress 100%\ndone");
 });
 
+test("CSI moves to column one overwrite the current line", () => {
+  for (const move of ["\x1b[G", "\x1b[1G", "\x1b[01G", "\x1b[0G"]) {
+    const output = new OutputBuffer(512);
+    output.append(Buffer.from("before\nold" + move + "new"));
+    assert.equal(output.text, "before\nnew", JSON.stringify(move));
+  }
+});
+
 test("ConPTY horizontal cursor moves separate fields and preserve indented rows", () => {
   const output = new OutputBuffer(512);
   output.append(Buffer.from("\x1b[2J\x1b[1;9H12\x1b[6"));
