@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { createReadToolDefinition, type ExtensionAPI, type ExtensionToolContext, type ReadToolInput, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { mutateFile, validateDevicePath } from "../src/file-contract.ts";
 import read, { readForDisplay } from "../src/read.ts";
@@ -13,6 +14,16 @@ import read, { readForDisplay } from "../src/read.ts";
 let tool!: ToolDefinition;
 const api = { getSettings: () => ({}), registerTool: definition => { tool = definition as ToolDefinition; } } as ExtensionAPI;
 await read(api);
+
+test("read accepts a mixed-case file URL scheme and preserves the path", async t => {
+	const directory = await mkdtemp(join(tmpdir(), "pi-prime-url-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const file = join(directory, "Case #1.txt");
+	await writeFile(file, "hello");
+	const path = pathToFileURL(file).href.replace(/^file:/, "FiLe:");
+	const result = await execute({ path }, { cwd: directory } as ExtensionToolContext);
+	assert.equal(result.structuredContent, "hello");
+});
 
 test("the registered read tool guides focused, broad, and independent reads", () => {
 	const guidelines = tool.promptGuidelines ?? [];
