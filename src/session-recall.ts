@@ -35,7 +35,7 @@ function searchHistory(branch: SessionEntry[], callId: string, toolName?: string
 		if (entry.type !== "message") return !filtered;
 		const message = entry.message;
 		if (message.role === "toolResult") {
-			if (!toolName && isRecallMessage(message) && !(isError && message.isError)) return false;
+			if (!toolName && !isError && isRecallMessage(message)) return false;
 			if (!filtered) return true;
 			// A handled failure may be recorded inside a successful batch. A
 			// context replacement hides nested provenance as well as its text.
