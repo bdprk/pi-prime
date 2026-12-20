@@ -408,8 +408,7 @@ function createModelPickerComponent(
 			if (drag) {
 				if (kb.matches(data, "tui.select.cancel")) drag = undefined;
 				else return;
-			}
-			if (kb.matches(data, "tui.select.cancel")) {
+			} else if (kb.matches(data, "tui.select.cancel")) {
 				back();
 			} else if (kb.matches(data, "tui.select.confirm")) {
 				activate();

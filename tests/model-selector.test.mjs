@@ -158,6 +158,21 @@ test('/model opens favorites above providers; Enter drills down, Esc returns; no
   assert.equal(result.settingsText, JSON.stringify(initialSettings)); // Enter must not save defaults
 });
 
+test('Escape cancels a drag and keeps the model picker open', async () => {
+  const result = await withSelector(({ component: c, dir }) => {
+    const source = row(c, 'a [alpha]');
+    const target = row(c, 'c [beta]');
+    c.handleMouse(mouse('press', source));
+    c.handleMouse(mouse('drag', target));
+    c.handleInput('\x1b');
+    c.handleMouse(mouse('release', target));
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'pi-prime-models.json'), 'utf8')).order, []);
+    c.handleInput('\r');
+  });
+  assert.deepEqual(result.notices, []);
+  assert.deepEqual(result.selections, [models[0]]);
+});
+
 test('whole-row drag reorders favorites without selecting or moving providers', async () => {
   const result = await withSelector(({ component: c, dir, selections }) => {
     const from = row(c, 'a [alpha]'), to = row(c, 'c [beta]');
