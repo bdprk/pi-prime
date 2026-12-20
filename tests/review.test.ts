@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { getCurrentTools, createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, initTheme, ModelRegistry, ModelRuntime, SessionManager, SettingsManager, ToolExecutionComponent, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
@@ -1104,6 +1105,7 @@ test("reviewers can read their own spill logs without accepting forged paths or 
 				return reply([tool("code-log", "read", { path: code, limit: 1 })]);
 			case 5: return reply([tool("fake", "codemode", { code: "text(" + JSON.stringify("Full output: " + outside) + ")" })]);
 			case 6: return reply([tool("blocked", "read", { path: outside })]);
+			case 7: return reply([tool("blocked-url", "read", { path: pathToFileURL(outside).href.replace(/^file:/, "FiLe:") })]);
 			default: return reply([text(result)]);
 		}
 	});
@@ -1114,6 +1116,7 @@ test("reviewers can read their own spill logs without accepting forged paths or 
 	assert(code, observed[3].slice(-250));
 	assert.match(observed[4], /CODE_MARK/);
 	assert.match(observed[6], /inside the review playground/);
+	assert.match(observed[7], /inside the review playground/);
 	assert(!existsSync(terminal));
 });
 
