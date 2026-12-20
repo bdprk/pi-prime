@@ -6,10 +6,15 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 
+// Pi recognizes only lowercase file://. Keep read, mutations and review checks on the same path.
+export function normalizeFileUrlScheme(input: string): string {
+	return input.replace(/^file:\/\//i, "file://");
+}
+
 /** Paths accepted by Pi file tools, including literal @ names and Windows shell drive paths. */
 export function resolveFilePath(input: string, cwd: string): string {
 	// Unicode spaces are valid filename characters. Only reads may try a pasted alias.
-	let path = input;
+	let path = normalizeFileUrlScheme(input);
 	if (process.platform === "win32" && !path.includes("\\")) {
 		path = path.replace(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/|$)/i, "$1:/");
 	}

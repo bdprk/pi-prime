@@ -6,7 +6,7 @@ import { createReadToolDefinition, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type Ex
 import { Type } from "typebox";
 import type { EditHistory } from "./edit-history.ts";
 import { abortable } from "./utils.ts";
-import { beginFileRead, decodeUtf8Text, hasUtf16Bom, openRegularForRead, resolveFilePath, validateDevicePath, validateWritePath } from "./file-contract.ts";
+import { beginFileRead, decodeUtf8Text, hasUtf16Bom, normalizeFileUrlScheme, openRegularForRead, resolveFilePath, validateDevicePath, validateWritePath } from "./file-contract.ts";
 
 const resizeOmission = "[Image omitted: could not be resized below the inline image size limit.]";
 const decodeOmission = "[Image omitted: file could not be decoded or processed as a valid image.]";
@@ -103,6 +103,7 @@ function assertPositiveInt(value: number | undefined, name: string): void {
 async function readInputPath(input: string, cwd: string, forEdit: boolean, reserve: (path: string) => Promise<void>): Promise<string> {
 	// Pi 1.10 strips a leading @. Make the relative path explicit, including on alias fallback.
 	if (input.startsWith("@")) input = "./" + input;
+	input = normalizeFileUrlScheme(input);
 	if (!forEdit && !/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/.test(input)) return input;
 	// Wait for a pending creation before deciding whether Pi may try a pasted alias.
 	const exact = resolveFilePath(input, cwd);

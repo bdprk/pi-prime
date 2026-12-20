@@ -4,6 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { Check } from "typebox/value";
 import { createWriteToolDefinition, type ExtensionAPI, type ExtensionToolContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { mutateFile } from "../src/file-contract.ts";
@@ -557,6 +558,25 @@ test("leading @ is literal for read, forEdit, edit and write, including missing 
 	await run("write", path, { content: "replaced" });
 	assert.equal(await readFile(join(ctx.cwd, path), "utf8"), "replaced");
 	assert.equal(await readFile(join(ctx.cwd, "types/global.d.ts"), "utf8"), "plain");
+});
+
+test("forEdit, edit and write use the same file for mixed-case file URLs", async t => {
+	const { ctx } = await fixture(t, "");
+	const file = join(ctx.cwd, "Case #1 %.txt");
+	await writeFile(file, "before");
+	const path = pathToFileURL(file).href.replace(/^file:/, "FiLe:");
+	const tools = new Map<string, ToolDefinition>();
+	const api = { getSettings: () => ({}), registerTool(definition: ToolDefinition) { tools.set(definition.name, definition); } } as ExtensionAPI;
+	read(api);
+	edit(api);
+	write(api);
+	const run = (name: string, args: object) => tools.get(name)!.execute(name, { path, ...args }, undefined, undefined, ctx);
+	const block = (await run("read", { forEdit: true })).structuredContent;
+	assert.deepEqual(block, { atLine: 1, oldText: "before" });
+	await run("edit", { edits: [{ ...block, newText: "edited" }] });
+	assert.equal(await readFile(file, "utf8"), "edited");
+	await run("write", { content: "replaced" });
+	assert.equal(await readFile(file, "utf8"), "replaced");
 });
 
 test("read, edit and write distinguish literal Unicode spaces from ASCII filenames", async t => {
