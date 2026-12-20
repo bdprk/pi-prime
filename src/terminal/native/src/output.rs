@@ -247,6 +247,14 @@ impl Output {
         self.append_run(&bytes[start..]);
     }
 
+    pub fn finish(&mut self) {
+        // A foldable CR waits for the next byte to distinguish a redraw from CRLF.
+        if self.fold_cr && self.last_byte == b'\r' && self.line_start.is_some() {
+            self.retain(b"\r");
+            self.last_byte = 0;
+        }
+    }
+
     fn append_run(&mut self, bytes: &[u8]) {
         let Some(&first) = bytes.first() else { return };
         if self.last_byte == b'\r' {

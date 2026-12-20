@@ -523,6 +523,24 @@ mod tests {
     use tokio::sync::mpsc;
 
     #[test]
+    fn last_pipe_reader_flushes_pending_carriage_return_after_poll() {
+        let state = Arc::new(Mutex::new(State {
+            pending: output::Output::new(true),
+            readers: 2,
+            ..State::default()
+        }));
+        {
+            let mut state = state.lock().unwrap();
+            state.pending.push(b"progress\r");
+            assert_eq!(state.pending.take().head, b"progress");
+        }
+        State::reader_closed(&state, 1);
+        assert!(state.lock().unwrap().pending.head.is_empty());
+        State::reader_closed(&state, 1);
+        assert_eq!(state.lock().unwrap().pending.head, b"\r");
+    }
+
+    #[test]
     fn error_bound_counts_unicode_characters() {
         let short = "中😀".repeat(MAX_ERROR_CHARS / 2);
         assert_eq!(bounded(&short, MAX_ERROR_CHARS), short);

@@ -67,6 +67,7 @@ impl State {
             let mut state = state.lock().unwrap();
             state.readers -= 1;
             if state.readers == 0 {
+                state.pending.finish();
                 state.finish_log();
             }
         }
