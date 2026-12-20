@@ -489,6 +489,21 @@ test("a search inside codemode cannot find itself or follow an earlier search's 
 	assert.match(textOf(await call({ entryId: live })), /tools\.session_recall/);
 });
 
+test("error searches find handled failures in recall-only batches", async () => {
+	const { tool } = setupRecall();
+	const session = SessionManager.inMemory();
+	const call = (args: Record<string, unknown>) => tool.execute("now", args, undefined, undefined, { sessionManager: session } as never);
+	const batch = session.appendMessage({ role: "toolResult", toolName: "codemode", toolCallId: "batch", isError: false,
+		content: [{ type: "text", text: "Caught and handled." }], timestamp: 1,
+		nestedCalls: { complete: true, calls: [
+			{ id: "batch/1", name: "session_recall", status: "error", error: "Unknown citation" },
+		] } });
+	assert.deepEqual((await call({ isError: true })).details, { matches: 1, entries: [batch], nextOffset: undefined });
+	assert.match(textOf(await call({ query: "Caught" })), /No matching entries/);
+	session.appendContextEdit(batch, { content: "Redacted" });
+	assert.match(textOf(await call({ isError: true })), /No matching entries/);
+});
+
 test("tool filters use the same call's recorded name and outcome, including visible nested calls", async () => {
 	const { tool } = setupRecall();
 	const session = SessionManager.inMemory();
