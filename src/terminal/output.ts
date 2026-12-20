@@ -115,7 +115,7 @@ export function plainText(text: string, conPty = false, previous = ""): string {
   let outputRow: number | undefined;
   let moved = false;
   let indent = 0;
-  for (const [index, part] of text.split(/(\x1b\[(?:\d*(?:;\d{0,3})?[Hf]|1?G))/g).entries()) {
+  for (const [index, part] of text.split(/(\x1b\[(?:\d*(?:;\d{0,3})?[Hf]|0*1?G))/g).entries()) {
     if (index % 2) {
       if (!part.endsWith("G")) row = Number.parseInt(part.slice(2), 10) || 1;
       indent = (Number(part.slice(2, -1).split(";")[1]) || 1) - 1;
