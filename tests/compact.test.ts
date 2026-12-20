@@ -11,6 +11,7 @@ import { AgentSession, createAgentSession, DefaultResourceLoader, ModelRegistry,
 	type ExtensionContext, type ExtensionHandler, type SessionBeforeCompactEvent, type SessionBeforeCompactResult,
 	type ToolDefinition, type ToolExposure } from "@earendil-works/pi-coding-agent";
 import compact from "../src/compact.ts";
+import { createCitations } from "../src/compact-references.ts";
 import google from "../src/google.ts";
 import { constraintFooter } from "../src/constraint-memory.ts";
 import sessionRecall from "../src/session-recall.ts";
@@ -1306,6 +1307,16 @@ test("a rewrite may reorder, repeat and drop citations while ranges keep only ex
 		assert.doesNotMatch(isolated.calls[0].system, /\[@number\]|entryId|session_recall/);
 		assert.doesNotMatch(isolated.calls[0].source, /\[entryId=/);
 	}
+});
+
+test("grouped citations in a previous handoff cannot point to newly numbered messages", () => {
+	const session = SessionManager.inMemory();
+	const id = session.appendMessage(user("New message"));
+	const cut = session.appendMessage(user("Continue.", 1));
+	const citations = createCitations(session.getBranch(), cut);
+	const previous = citations.previous("Old claim [@1, @2]");
+	citations.tag(id);
+	assert.deepEqual(citations.resolve(previous), { summary: "Old claim", references: [] });
 });
 
 test("a section citation stops before the next peer and ignores fenced code headings", async () => {

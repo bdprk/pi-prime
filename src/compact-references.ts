@@ -116,10 +116,10 @@ export function createCitations(branch: SessionEntry[], firstKeptEntryId: string
 	}
 
 	function previous(text: string): string {
-		return text.replace(/\[@(\d+)\]/g, (_, n) => {
-			const ref = prior.get(Number(n));
+		return text.replace(TAGS, (_, group: string) => tagNumbers(group).map(n => {
+			const ref = prior.get(n);
 			return ref && ref.editId === edits.get(ref.entryId)?.id ? tag(ref.entryId, ref.offset) : "";
-		});
+		}).join(""));
 	}
 
 	// Only reopen user documents in the new turns or the preceding handoff.
