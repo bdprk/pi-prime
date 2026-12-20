@@ -344,6 +344,12 @@ test("ordinary edits adding or removing lines use the local ending for the repla
 	assert.equal(await f.read(), "a\r\nc\nd\ne\nextra\nf\r\n");
 });
 
+test("adding lines uses the local bare CR even when a later line ends in LF", async t => {
+	const f = await fixture(t, "a\rb\rc\nd");
+	await f.run([{ oldText: "b", newText: "b\nextra" }]);
+	assert.equal(await f.read(), "a\rb\rextra\rc\nd");
+});
+
 test("removing text between a bare CR and an LF keeps two line breaks", async t => {
 	const f = await fixture(t, "a\rb\nc");
 	await f.run([{ oldText: "a\nb\nc", newText: "a\n\nc" }]);

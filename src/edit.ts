@@ -468,13 +468,13 @@ function replaceExact(original: string, edits: Edit[], path: string, hasBom: boo
 				continue;
 			}
 		}
-		let lf = original.indexOf("\n", from);
-		if (lf < 0) lf = original.lastIndexOf("\n", from);
-		let ending = "\n";
-		if (lf < 0 && original.includes("\r")) {
-			ending = "\r";
-		} else if (original[lf - 1] === "\r") {
-			ending = "\r\n";
+		const breaks = /\r\n?|\n/g;
+		breaks.lastIndex = from;
+		let ending = breaks.exec(original)?.[0];
+		if (!ending) {
+			// The final unterminated line inherits the preceding line ending.
+			const last = Math.max(original.lastIndexOf("\r"), original.lastIndexOf("\n"));
+			ending = original[last] === "\r" ? "\r" : original[last - 1] === "\r" ? "\r\n" : "\n";
 		}
 		append(newText.replaceAll("\n", ending));
 	}
