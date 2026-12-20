@@ -4,6 +4,7 @@ import { setImmediate as nextTick } from "node:timers/promises";
 import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { Readable } from "node:stream";
 import { InMemoryCredentialStore, InMemoryModelsStore, type Api, type Model, type Provider } from "@earendil-works/pi-ai";
 import { getModel, getModels, normalizeContext, type FetchFunction } from "@earendil-works/pi-ai/compat";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -90,20 +91,25 @@ test("only structured temporary 402 retries; body, effort and successful respons
 	assert.equal(calls, 1);
 });
 
-test("a retryable 402 does not replay a ReadableStream supplied in init", async () => {
-	let calls = 0;
-	const fetch = openRouterFetch({ fetch: async (_input, init) => {
-		calls++;
-		assert.equal(await new Response(init?.body).text(), "payload");
-		return limited();
-	} });
-	const body = new Response("payload").body!;
-	const response = await fetch("https://openrouter.ai/api/v1/messages", { method: "POST", body });
-	assert.equal(calls, 1);
-	assert.equal(response.status, 402);
-	assert.equal(response.headers.get("x-should-retry"), "false");
-	assert.deepEqual(await response.json(), await limited().json());
-});
+for (const [kind, makeBody] of [
+	["Web ReadableStream", () => new Response("payload").body!],
+	["Node Readable", () => Readable.from([Buffer.from("payload")])],
+	["async generator", async function* () { yield Buffer.from("payload"); }],
+] as const) {
+	test(`a retryable 402 does not replay the ${kind} supplied in init`, async () => {
+		const received: string[] = [];
+		const fetch = openRouterFetch({ fetch: async (_input, init) => {
+			received.push(await new Response(init?.body).text());
+			return limited();
+		} });
+		// Node fetch accepts async iterables in addition to the DOM BodyInit types.
+		const response = await fetch("https://openrouter.ai/api/v1/messages", { method: "POST", body: makeBody() as BodyInit });
+		assert.deepEqual(received, ["payload"]);
+		assert.equal(response.status, 402);
+		assert.equal(response.headers.get("x-should-retry"), "false");
+		assert.deepEqual(await response.json(), await limited().json());
+	});
+}
 
 test("reservation retries respect Pi's smaller retry and per-wait budgets", async () => {
 	for (const [options, expected] of [[{ maxRetries: 1 }, 2], [{ maxRetries: 2 }, 3], [{ maxRetryDelayMs: 1 }, 1], [{ maxRetryDelayMs: 0 }, 4]] as const) {

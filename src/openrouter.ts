@@ -80,8 +80,11 @@ export function openRouterFetch(options: Pick<StreamOptions, "fetch" | "signal" 
 			const response = await fetch(input instanceof Request ? input.clone() : input, init);
 			if (response.status !== 402) return response;
 			// Cloning the input Request doesn't clone a stream supplied separately in init.
-			const canRetry = retries < limit && !(init?.body instanceof ReadableStream);
-			const wait = canRetry ? await reservationRetryDelay(response) : undefined;
+			// Node also accepts async iterables, which can silently yield an empty body on replay.
+			const body = init?.body;
+			const streamed = body instanceof ReadableStream
+				|| (typeof body === "object" && body !== null && Symbol.asyncIterator in body);
+			const wait = retries < limit && !streamed ? await reservationRetryDelay(response) : undefined;
 			if (wait === undefined || wait > maxDelay || waited + wait > 360_000) {
 				// Prevent native retries of credit errors or a spent reservation budget,
 				// including servers that return x-should-retry: true for all failures.
