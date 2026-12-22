@@ -865,24 +865,26 @@ test("a read through the real directory waits while an alias writer creates pare
 	await mkdir(real);
 	await symlink(real, alias, process.platform === "win32" ? "junction" : "dir");
 	const path = join(alias, "nested", "new.txt");
-	const started = Promise.withResolvers<void>();
-	const finish = Promise.withResolvers<void>();
+	let markStarted!: () => void;
+	const started = new Promise<void>(resolve => { markStarted = resolve; });
+	let releaseWriter!: () => void;
+	const finish = new Promise<void>(resolve => { releaseWriter = resolve; });
 	const writer = mutateFile(path, async () => {
 		await mkdir(join(alias, "nested"));
-		started.resolve();
-		await finish.promise;
+		markStarted();
+		await finish;
 		await writeFile(path, "complete");
 	});
-	await Promise.race([started.promise, writer]);
+	await Promise.race([started, writer]);
 	const reader = beginFileRead(join(real, "nested", "new.txt"));
 	try {
 		assert.ok(reader.ready, "reader must wait for the active writer");
-		finish.resolve();
+		releaseWriter();
 		await reader.ready;
 		assert.equal(await readFile(reader.path, "utf8"), "complete");
 	} finally {
 		reader.release();
-		finish.resolve();
+		releaseWriter();
 		await writer;
 	}
 });
