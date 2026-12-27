@@ -4,7 +4,7 @@
   <p><strong>THE BEST YOU CAN GET.</strong> <em>Until you build your own.</em></p>
   <p>A one-command <a href="https://pi.dev">Pi</a> extension that delivers native tools without third-party runtime npm dependencies and leaves room to customize your agent.<br>All source code and tests are fully open source—issue reports, reproductions, and feedback are always welcome.</p>
   <p>
-    <a href="https://arena.frontierharness.org/review/#run-70"><img alt="FrontierHarness Arena Lite 92% #1" src="https://img.shields.io/badge/FrontierHarness_Arena_Lite-92%25_%231-C4321D?style=flat&labelColor=101419"></a>
+    <a href="https://arena.frontierharness.org/review/#run-70"><img alt="FrontierHarness Arena Lite 92%" src="https://img.shields.io/badge/FrontierHarness_Arena_Lite-92%25-C4321D?style=flat&labelColor=101419"></a>
     <a href="https://www.npmjs.com/package/pi-prime"><img alt="npm version" src="https://img.shields.io/npm/v/pi-prime?style=flat&label=npm&color=1D3557&labelColor=101419"></a>
     <a href="https://pi.dev"><img alt="Pi Extension" src="https://img.shields.io/badge/Pi-extension-1D3557?style=flat&labelColor=101419"></a>
     <a href="https://github.com/l1ngzi/pi-prime/blob/main/LICENSE"><img alt="Apache-2.0 License" src="https://img.shields.io/badge/license-Apache--2.0-565B61?style=flat&labelColor=101419"></a>
