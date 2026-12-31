@@ -42,11 +42,26 @@ function anchors(text: string, quoted: Set<string>, pairs: string[]): string[] {
 	return best;
 }
 
+// Unicode lowercasing can expand a character (for example, İ to i + combining dot).
+// Match against the folded string, but slice and report offsets in the original.
+function originalOffset(text: string, lower: string, offset: number): number {
+	if (text.length === lower.length || !Number.isFinite(offset)) return offset;
+	let source = 0, folded = 0;
+	for (const char of text) {
+		const next = folded + char.toLowerCase().length;
+		if (offset < next) return source;
+		source += char.length;
+		folded = next;
+	}
+	return text.length;
+}
+
 function excerptStart(text: string, terms: string[], focus: string[], clues: Set<string>, length: number): number {
 	if (text.length <= length) return 0;
 	const lower = text.toLowerCase();
 	// A very long quoted phrase can straddle every window. Still show its start.
-	let best = Math.min(text.length - length, ...terms.map(term => lower.indexOf(term)).filter(at => at >= 0));
+	const earliest = Math.min(...terms.map(term => lower.indexOf(term)).filter(at => at >= 0));
+	let best = Math.min(text.length - length, originalOffset(text, lower, earliest));
 	let support = 0, matches = 0, score = 0;
 	const stride = Math.max(1, Math.floor(length / 3));
 	for (let start = 0; ; start = Math.min(start + stride, text.length - length)) {
@@ -58,7 +73,8 @@ function excerptStart(text: string, terms: string[], focus: string[], clues: Set
 		if (/\d/.test(text.charAt(to))) {
 			while (to > from && /\d/.test(text[to - 1])) to--;
 		}
-		const window = text.slice(from, to).toLowerCase();
+		const original = text.slice(from, to);
+		const window = original.toLowerCase();
 		let local = 0, hits = 0, density = 0, first = length;
 		// The same label may appear both in the outline and on the line
 		// containing the requested detail. Use the surrounding text to break ties.
@@ -72,7 +88,7 @@ function excerptStart(text: string, terms: string[], focus: string[], clues: Set
 			let count = 0;
 			const position = findTerm(window, term);
 			if (position < 0) continue;
-			first = Math.min(first, position + from - start);
+			first = Math.min(first, originalOffset(original, window, position) + from - start);
 			for (let at = position; at >= 0; at = findTerm(window, term, at + term.length)) count++;
 			hits++;
 			density += count / (count + 1.2);
