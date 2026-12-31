@@ -628,15 +628,19 @@ test("recall uses original offsets when Unicode lowercasing expands text", async
 
 test("recall excerpt windows preserve source-relative context after Unicode expansion", async () => {
 	const { tool } = setupRecall();
-	const recall = async (prefix: string) => {
+	const recall = async (prefix: string, query = "UNIQUE-HIT") => {
 		const session = SessionManager.inMemory();
-		session.appendMessage({ role: "user", content: prefix.repeat(2000) + " UNIQUE-HIT " + "x".repeat(4500), timestamp: 1 });
-		const result = await tool.execute("recall", { query: "UNIQUE-HIT" }, undefined, undefined, { sessionManager: session } as never);
+		const content = prefix.repeat(2000) + " UNIQUE-HIT " + "x".repeat(400) + " LATER " + "x".repeat(4500);
+		session.appendMessage({ role: "user", content, timestamp: 1 });
+		const result = await tool.execute("recall", { query }, undefined, undefined, { sessionManager: session } as never);
 		const text = textOf(result);
 		assert.match(text, /UNIQUE-HIT/);
 		const range = text.match(/excerpt at chars (\d+)–(\d+) \/ \d+/);
 		assert.ok(range, "expected a bounded excerpt");
 		return [Number(range[1]), Number(range[2])];
 	};
-	assert.deepEqual(await recall("İ"), await recall("I"));
+	const expected = await recall("I");
+	assert.deepEqual(await recall("İ"), expected);
+	// Both folded positions exceed the source window length. The earlier hit comes second in the query.
+	assert.deepEqual(await recall("İ", "LATER UNIQUE-HIT"), expected);
 });
